@@ -160,10 +160,10 @@ index 0000000..40da24a
 +obj-$(CONFIG_DRM_VITA) += vita_drm.o
 diff --git a/drivers/gpu/drm/vita/vita_drm.c b/drivers/gpu/drm/vita/vita_drm.c
 new file mode 100644
-index 000000000..53606b974
+index 000000000..2bd9cfd09
 --- /dev/null
 +++ b/drivers/gpu/drm/vita/vita_drm.c
-@@ -0,0 +1,2257 @@
+@@ -0,0 +1,2244 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PlayStation Vita IFTU / DSI Atomic DRM/KMS & SGX543MP4+ PTLA 2D Driver
@@ -573,12 +573,8 @@ index 000000000..53606b974
 +		writel(vita_csc1_studio_regs[i], regs + IFTU_PLANE_CSC1_BASE + i * 4U);
 +
 +	writel(0x108U, regs + IFTU_PLANE_DITHER_CTRL);
-+	writel(0U, regs + IFTU_PLANE_BG_Y);
-+	writel(0U, regs + IFTU_PLANE_BG_CB);
-+	writel(0U, regs + IFTU_PLANE_BG_CR);
-+	/* Constant plane alpha = 0xFF (YUV formats lack a per-pixel alpha byte) */
-+	writel(0xFFU, regs + IFTU_PLANE_ALPHA_VALUE);
-+	writel(0U, regs + IFTU_PLANE_ALPHA_CTRL);
++	writel(0U, regs + IFTU_PLANE_ALPHA_VALUE);
++	writel(1U, regs + IFTU_PLANE_ALPHA_CTRL);
 +	writel(1U, regs + IFTU_PLANE_CSC_CTRL);
 +	writel(0U, regs + IFTU_PLANE_CSC_MODE);
 +	writel(3U, regs + IFTU_PLANE_CSC_COMMIT);
@@ -592,7 +588,6 @@ index 000000000..53606b974
 +static void vita_iftu_disable_plane(struct vita_drm_device *vdev, unsigned int idx)
 +{
 +	void __iomem *regs = vdev->plane_regs + IFTU_PLANE_OFFSET(idx);
-+	void __iomem *p0_regs = vdev->plane_regs + IFTU_PLANE_OFFSET(0);
 +	unsigned long flags;
 +	u32 stat, active_cfg, next_cfg, ctrl2;
 +
@@ -604,13 +599,16 @@ index 000000000..53606b974
 +
 +	writel(1U, regs + IFTU_CFG_BASE(next_cfg) + IFTU_CFG_CTRL);
 +	writel(1U, regs + IFTU_CFG_BASE(active_cfg) + IFTU_CFG_CTRL);
++	if (idx == 1U) {
++		/* Never touch Plane A (P0) alpha; reset only Plane B (P1) to 0% alpha */
++		writel(0U, regs + IFTU_PLANE_ALPHA_VALUE);
++		writel(1U, regs + IFTU_PLANE_ALPHA_CTRL);
++		writel(3U, regs + IFTU_PLANE_CSC_COMMIT);
++	}
 +	wmb();
 +
 +	writel(next_cfg, vdev->creg_regs + IFTU_CREG_CFG_SEL(idx));
 +	if (idx == 1U) {
-+		/* Restore Plane A-only merge mode (SceDisplay merge mode 0) */
-+		writel(0U, p0_regs + IFTU_PLANE_ALPHA_VALUE);
-+		writel(1U, p0_regs + IFTU_PLANE_ALPHA_CTRL);
 +		writel(IFTU_BLEND_PLANE_A_ONLY, vdev->creg_regs + IFTU_CREG_ALPHA_BLEND);
 +		ctrl2 = (readl(vdev->creg_regs + IFTU_CREG_CTRL2) & ~IFTU_CREG_CTRL2_P1_EN) |
 +			IFTU_CREG_CTRL2_ALPHA_EN;
@@ -768,36 +766,25 @@ index 000000000..53606b974
 +	writel(0U, regs + base + IFTU_CFG_CTRL);
 +
 +	if (idx == 1U) {
-+		void __iomem *p0_regs = vdev->plane_regs + IFTU_PLANE_OFFSET(0);
 +		u32 alpha8 = pstate->alpha >> 8;
 +		bool is_yuv = (fourcc == DRM_FORMAT_NV12 ||
 +			       fourcc == DRM_FORMAT_YUV420 ||
 +			       fourcc == DRM_FORMAT_YVU420);
 +
 +		/*
-+		 * Sony SceDisplay Plane B over Plane A merge sequence:
-+		 *   - Plane A constant alpha = 0 (ALPHA_CTRL=0, ALPHA_VALUE=0)
-+		 *   - Plane B constant alpha = alpha8 (0xFF opaque, ALPHA_CTRL=0)
-+		 *   - Plane B CSC0 BT.709 YCbCr->RGB enabled for YUV formats
-+		 *   - CREG+0x20 = 0x04 (Plane B over Plane A) and CREG+0x04 |= 0x15
++		 * Keep Plane A (P0) alpha registers untouched (+0x8C=0, +0xA0=0
++		 * for XRGB8888 scanout); configure Plane B constant alpha and
++		 * CREG merge mode 0x04 (Plane B over Plane A).
 +		 */
-+		writel(0U, p0_regs + IFTU_PLANE_ALPHA_VALUE);
-+		writel(0U, p0_regs + IFTU_PLANE_ALPHA_CTRL);
-+
 +		writel(is_yuv ? 1U : 0U, regs + IFTU_PLANE_CSC_CTRL);
 +		writel(0U, regs + IFTU_PLANE_CSC_MODE);
 +		writel(alpha8, regs + IFTU_PLANE_ALPHA_VALUE);
 +		writel(0U, regs + IFTU_PLANE_ALPHA_CTRL);
 +		writel(3U, regs + IFTU_PLANE_CSC_COMMIT);
 +
-+		writel(0U, vdev->creg_regs + IFTU_CREG_PLANE_SYNC(1));
 +		writel(IFTU_BLEND_PLANE_B_OVER_A, vdev->creg_regs + IFTU_CREG_ALPHA_BLEND);
-+		ctrl2 = readl(vdev->creg_regs + IFTU_CREG_CTRL2) |
-+			IFTU_CREG_CTRL2_ALPHA_EN |
-+			IFTU_CREG_CTRL2_P0_EN |
-+			IFTU_CREG_CTRL2_P1_EN;
++		ctrl2 = readl(vdev->creg_regs + IFTU_CREG_CTRL2) | IFTU_CREG_CTRL2_ALPHA_EN;
 +		writel(ctrl2, vdev->creg_regs + IFTU_CREG_CTRL2);
-+		writel(1U, vdev->creg_regs + IFTU_CREG_CTRL);
 +	}
 +
 +	wmb();

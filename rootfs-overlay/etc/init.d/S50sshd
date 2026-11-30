@@ -1,5 +1,5 @@
 #!/bin/sh
-# S50sshd: Starts OpenSSH server with guaranteed PTY support
+# S50sshd: Starts OpenSSH server with persistent host keys and PTY support
 
 DAEMON="sshd"
 PIDFILE="/var/run/$DAEMON.pid"
@@ -7,6 +7,51 @@ PIDFILE="/var/run/$DAEMON.pid"
 [ -f /usr/bin/ssh-keygen ] || exit 0
 
 umask 077
+
+sync_host_keys() {
+    mkdir -p /etc/ssh
+    chmod 755 /etc/ssh 2>/dev/null || true
+
+    restored=0
+    for dir in /mnt/ux0/linux/ssh /mnt/ur0/linux/ssh; do
+        if [ -s "${dir}/ssh_host_ed25519_key" ] || \
+           [ -s "${dir}/ssh_host_rsa_key" ] || \
+           [ -s "${dir}/ssh_host_ecdsa_key" ]; then
+            cp -f "${dir}"/ssh_host_*_key* /etc/ssh/ 2>/dev/null || true
+            restored=1
+            break
+        fi
+    done
+
+    # Generate any missing host key types and enforce strict OpenSSH permissions
+    /usr/bin/ssh-keygen -A >/dev/null 2>&1 || true
+    chown 0:0 /etc/ssh/ssh_host_* 2>/dev/null || true
+    chmod 600 /etc/ssh/ssh_host_*_key 2>/dev/null || true
+    chmod 644 /etc/ssh/ssh_host_*_key.pub 2>/dev/null || true
+
+    # Persist generated keys on first boot so reboots keep the same SSH identity
+    if [ "$restored" -eq 0 ] && command -v vita-storage >/dev/null 2>&1; then
+        for part in ux0 ur0; do
+            if vita-storage is-mounted "$part"; then
+                was_ro=0
+                if vita-storage is-ro "$part"; then
+                    vita-storage rw "$part" -q >/dev/null 2>&1 && was_ro=1
+                fi
+                mkdir -p "/mnt/${part}/linux/ssh" 2>/dev/null || true
+                if cp -f /etc/ssh/ssh_host_*_key* "/mnt/${part}/linux/ssh/" 2>/dev/null; then
+                    sync
+                    if [ "$was_ro" -eq 1 ]; then
+                        vita-storage ro "$part" -q >/dev/null 2>&1 || true
+                    fi
+                    break
+                fi
+                if [ "$was_ro" -eq 1 ]; then
+                    vita-storage ro "$part" -q >/dev/null 2>&1 || true
+                fi
+            fi
+        done
+    fi
+}
 
 start() {
     # Ensure devpts is mounted and /dev/ptmx is accessible for SSH PTY allocation
@@ -17,8 +62,8 @@ start() {
     chmod 666 /dev/ptmx 2>/dev/null || true
     chmod 755 /var/empty 2>/dev/null || true
 
-    # Create any missing host keys
-    /usr/bin/ssh-keygen -A >/dev/null 2>&1 || true
+    # Restore or persist OpenSSH host keys across reboots
+    sync_host_keys
 
     if pidof sshd >/dev/null 2>&1; then
         return 0

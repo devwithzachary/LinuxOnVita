@@ -351,6 +351,31 @@ X11Window *x11_open(int width, int height, const char *title) {
         x11_change_prop(w, 39, 31, 8, title, (uint32_t)strlen(title));
     }
 
+    /* Set crisp 16x16 ARGB _NET_WM_ICON (CARDINAL = 6) */
+    {
+        uint32_t atom_icon = x11_intern_atom(w, "_NET_WM_ICON");
+        if (atom_icon) {
+            uint32_t icon[2 + 16 * 16];
+            icon[0] = 16;
+            icon[1] = 16;
+            for (int iy = 0; iy < 16; iy++) {
+                for (int ix = 0; ix < 16; ix++) {
+                    uint32_t px = 0x00000000u;
+                    int dx0 = (ix < 2) ? (2 - ix) : ((ix > 13) ? (ix - 13) : 0);
+                    int dy0 = (iy < 2) ? (2 - iy) : ((iy > 13) ? (iy - 13) : 0);
+                    if (ix >= 1 && ix <= 14 && iy >= 1 && iy <= 14 && (dx0 + dy0) <= 2) {
+                        px = (ix == 1 || ix == 14 || iy == 1 || iy == 14 || (dx0 + dy0) == 2) ?
+                             0xFF38BDF8u : 0xFF1D4ED8u;
+                        if (iy >= 5 && iy <= 10 && ix >= 4 && ix <= 11)
+                            px = 0xFFF8FAFCu;
+                    }
+                    icon[2 + iy * 16 + ix] = px;
+                }
+            }
+            x11_change_prop(w, atom_icon, 6 /* CARDINAL */, 32, icon, 2 + 16 * 16);
+        }
+    }
+
     /* Register WM_DELETE_WINDOW */
     w->atom_wm_protocols = x11_intern_atom(w, "WM_PROTOCOLS");
     w->atom_wm_delete = x11_intern_atom(w, "WM_DELETE_WINDOW");
