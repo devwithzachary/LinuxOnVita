@@ -2,8 +2,8 @@
 # alpine-desktop: Turnkey Graphical Desktop for Alpine Linux on PlayStation Vita
 #
 # Launches a lightweight, memory-efficient graphical environment (IceWM)
-# directly on the Linux framebuffer (/dev/fb0) using Xfbdev / Xorg fbdev,
-# without requiring 3D GPU acceleration.
+# accelerated by vita-drm KMS, PowerVR SGX543MP4+ PTLA 2D EXA, and Sony
+# IFTU Plane B hardware YUV420/NV12 XVideo scaling.
 #
 # Integrates:
 #   - Analog stick mouse cursor emulation (Left Stick = Mouse, R/Cross = Left Click, L/Circle = Right Click)
@@ -39,9 +39,9 @@ show_usage() {
     cat << 'EOF'
 Usage: alpine-desktop [OPTIONS]
 
-Turnkey Lightweight Graphical Desktop for Alpine Linux (IceWM on Framebuffer).
-Runs directly on /dev/fb0 without requiring 3D GPU acceleration.
-Ultra-low memory footprint (~25 MB RAM idle vs ~140 MB for XFCE).
+Turnkey Lightweight Graphical Desktop for Alpine Linux (IceWM + SGX543 2D GPU).
+Accelerated by vita-drm KMS, SGX543 PTLA 2D EXA, and IFTU Plane B XVideo.
+Ultra-low memory footprint (~25 MB system RAM idle + 32 MB CDRAM GPU pool).
 
 Desktop Controls:
   * Left Analog Stick   : Move Mouse Cursor (calibrated half-speed)
@@ -335,10 +335,9 @@ if [ ! -f "${TARGET}/bin/sh" ]; then
     echo ""
 fi
 
-# Ensure APK repositories point to v3.24 (upgrading any older v3.20 configs)
-if [ -f "${TARGET}/etc/apk/repositories" ]; then
-    sed -i 's/v3\.[0-9]*/v3.24/g' "${TARGET}/etc/apk/repositories" 2>/dev/null || true
-fi
+# Ensure APK repositories point to v3.24 with both main and community enabled
+mkdir -p "${TARGET}/etc/apk"
+printf 'http://dl-cdn.alpinelinux.org/alpine/v3.24/main\nhttp://dl-cdn.alpinelinux.org/alpine/v3.24/community\n' > "${TARGET}/etc/apk/repositories"
 
 # Sync DNS resolution
 [ -f /etc/resolv.conf ] && cp /etc/resolv.conf "${TARGET}/etc/resolv.conf" 2>/dev/null || true
@@ -352,6 +351,13 @@ grep -qs " ${TARGET}/dev/pts " /proc/mounts || mount -t devpts devpts "${TARGET}
 grep -qs " ${TARGET}/dev/shm " /proc/mounts || mount -t tmpfs tmpfs "${TARGET}/dev/shm" -o mode=1777 2>/dev/null || true
 grep -qs " ${TARGET}/run " /proc/mounts || mount -t tmpfs tmpfs "${TARGET}/run" -o mode=0755 2>/dev/null || true
 grep -qs " ${TARGET}/tmp " /proc/mounts || mount --bind /tmp "${TARGET}/tmp" 2>/dev/null || true
+if grep -qs ' /mnt/ux0 ' /proc/mounts; then
+    mkdir -p "${TARGET}/mnt/ux0"
+    if ! grep -qs " ${TARGET}/mnt/ux0 " /proc/mounts; then
+        mount --bind /mnt/ux0 "${TARGET}/mnt/ux0" 2>/dev/null || true
+        mount -o remount,ro,bind "${TARGET}/mnt/ux0" 2>/dev/null || true
+    fi
+fi
 if [ -d /var/run/wpa_supplicant ]; then
     mkdir -p "${TARGET}/run/wpa_supplicant"
     grep -qs " ${TARGET}/run/wpa_supplicant " /proc/mounts || mount --bind /var/run/wpa_supplicant "${TARGET}/run/wpa_supplicant" 2>/dev/null || true
@@ -379,6 +385,7 @@ cleanup_chroot() {
     chroot "${TARGET}" killall udevd 2>/dev/null || true
 
     # Unmount bind mounts
+    umount "${TARGET}/mnt/ux0" 2>/dev/null || true
     umount "${TARGET}/var/run/wpa_supplicant" 2>/dev/null || true
     umount "${TARGET}/run/wpa_supplicant" 2>/dev/null || true
     umount "${TARGET}/tmp"     2>/dev/null || true
@@ -429,6 +436,19 @@ deploy_desktop_helpers() {
     [ -f /usr/bin/vita-cpu-gui ] && cp /usr/bin/vita-cpu-gui "${TARGET}/usr/bin/vita-cpu-gui" 2>/dev/null || true
     [ -f /usr/bin/vita-reboot-gui ] && cp /usr/bin/vita-reboot-gui "${TARGET}/usr/bin/vita-reboot-gui" 2>/dev/null || true
     [ -f /usr/bin/vita-welcome-gui ] && cp /usr/bin/vita-welcome-gui "${TARGET}/usr/bin/vita-welcome-gui" 2>/dev/null || true
+    [ -f /usr/bin/vita-gpu-gui ] && cp /usr/bin/vita-gpu-gui "${TARGET}/usr/bin/vita-gpu-gui" 2>/dev/null || true
+    [ -f /usr/bin/vita-drm-test ] && cp /usr/bin/vita-drm-test "${TARGET}/usr/bin/vita-drm-test" 2>/dev/null || true
+    [ -f /usr/bin/vita-gpu ] && cp /usr/bin/vita-gpu "${TARGET}/usr/bin/vita-gpu" 2>/dev/null || true
+    if [ -f /usr/share/alpine/vita-gpu-demo.mp4 ]; then
+        mkdir -p "${TARGET}/root/Videos" "${TARGET}/usr/share/alpine"
+        cp /usr/share/alpine/vita-gpu-demo.mp4 "${TARGET}/root/Videos/vita-gpu-demo.mp4" 2>/dev/null || true
+        cp /usr/share/alpine/vita-gpu-demo.mp4 "${TARGET}/usr/share/alpine/vita-gpu-demo.mp4" 2>/dev/null || true
+    fi
+    if [ -f /usr/share/alpine/vita_drv.so ]; then
+        mkdir -p "${TARGET}/usr/lib/xorg/modules/drivers"
+        cp /usr/share/alpine/vita_drv.so "${TARGET}/usr/lib/xorg/modules/drivers/vita_drv.so"
+        chmod 0755 "${TARGET}/usr/lib/xorg/modules/drivers/vita_drv.so"
+    fi
     chmod +x "${TARGET}/usr/bin/vita-"* 2>/dev/null || true
     chmod +x "${TARGET}/usr/bin/vita-desktop-welcome" \
              "${TARGET}/usr/bin/toggle-keyboard" \
@@ -439,10 +459,10 @@ deploy_desktop_helpers() {
              "${TARGET}/usr/bin/vita-storage" \
              "${TARGET}/usr/bin/vita-autostart" 2>/dev/null || true
 
-    # Install Xfbdev Xorg launcher wrapper inside container
+    # Install Xfbdev Xorg launcher wrapper inside container (auto-selects vita GPU driver)
     cat << 'EOF' > "${TARGET}/usr/bin/Xfbdev"
 #!/bin/sh
-# Xfbdev: Standalone Lightweight X11 on /dev/fb0 for LinuxOnVita
+# Xfbdev: X11 Server Launcher for LinuxOnVita (vita-drm SGX543 EXA/Xv + fbdev fallback)
 HAS_DISP=0
 for arg in "$@"; do
     case "$arg" in
@@ -452,7 +472,10 @@ done
 if [ $HAS_DISP -eq 0 ]; then
     set -- :0 "$@"
 fi
-exec /usr/bin/Xorg "$@" -config /etc/X11/xorg.conf.d/10-fbdev.conf -dpi 96 -retro -nolisten tcp
+if [ -e /dev/dri/card0 ] && [ -f /usr/lib/xorg/modules/drivers/vita_drv.so ]; then
+    exec /usr/bin/Xorg "$@" -config /etc/X11/xorg.conf.d/10-vita-gpu.conf -dpi 96 -retro -nolisten tcp
+fi
+exec /usr/bin/Xorg "$@" -config /etc/X11/xorg-fbdev-fallback.conf -dpi 96 -retro -nolisten tcp
 EOF
     chmod +x "${TARGET}/usr/bin/Xfbdev"
 
@@ -588,13 +611,39 @@ Icon=preferences-system-network
 Terminal=false
 Categories=Settings;System;Network;
 EOF
+
+    cat << 'EOF' > "${TARGET}/usr/share/applications/vita-mpv.desktop"
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Media Player (mpv)
+Comment=Hardware-scaled YUV video playback via IFTU Plane B and SGX543 PTLA
+Exec=mpv --player-operation-mode=pseudo-gui
+Icon=multimedia-video-player
+Terminal=false
+Categories=AudioVideo;Video;Player;
+EOF
+
+    cat << 'EOF' > "${TARGET}/usr/share/applications/vita-gpu.desktop"
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=GPU Acceleration
+Comment=View SGX543MP4+ PTLA 2D and IFTU overlay status and run benchmarks
+Exec=/usr/bin/vita-gpu gui
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;Monitor;
+EOF
 }
 
-# Configure X11 Framebuffer & Input Devices (Touchscreen, Buttons, Mouse)
+# Configure X11 KMS + SGX543 PTLA 2D EXA + IFTU Xv & Input Devices
 configure_xorg() {
     mkdir -p "${TARGET}/etc/X11/xorg.conf.d"
-    cat << 'EOF' > "${TARGET}/etc/X11/xorg.conf.d/10-fbdev.conf"
-# LinuxOnVita Framebuffer & Input Device Configuration
+    rm -f "${TARGET}/etc/X11/xorg.conf.d/10-fbdev.conf"
+
+    cat << 'EOF' > "${TARGET}/etc/X11/xorg.conf.d/10-vita-gpu.conf"
+# LinuxOnVita KMS + SGX543MP4+ PTLA 2D EXA + IFTU Xv Configuration
 
 Section "ServerFlags"
     Option "AutoAddDevices" "true"
@@ -602,11 +651,16 @@ Section "ServerFlags"
     Option "DontVTSwitch" "true"
 EndSection
 
+Section "OutputClass"
+    Identifier "VitaDRM"
+    MatchDriver "vita-drm"
+    Driver "vita"
+EndSection
+
 Section "Device"
-    Identifier "VitaFB"
-    Driver     "fbdev"
-    Option     "fbdev" "/dev/fb0"
-    Option     "ShadowFB" "true"
+    Identifier "VitaGPU"
+    Driver     "vita"
+    Option     "kmsdev" "/dev/dri/card0"
 EndSection
 
 Section "Monitor"
@@ -617,12 +671,11 @@ EndSection
 
 Section "Screen"
     Identifier "Screen0"
-    Device     "VitaFB"
+    Device     "VitaGPU"
     Monitor    "VitaDisplay"
     DefaultDepth 24
     SubSection "Display"
         Depth 24
-        Modes "960x544"
     EndSubSection
 EndSection
 
@@ -663,6 +716,38 @@ Section "InputClass"
     MatchDevicePath "/dev/input/event*"
     Driver "evdev"
     Option "SendCoreEvents" "true"
+EndSection
+EOF
+
+    cat << 'EOF' > "${TARGET}/etc/X11/xorg-fbdev-fallback.conf"
+Section "ServerFlags"
+    Option "AutoAddDevices" "true"
+    Option "AutoEnableDevices" "true"
+    Option "DontVTSwitch" "true"
+EndSection
+
+Section "Device"
+    Identifier "VitaFB"
+    Driver     "fbdev"
+    Option     "fbdev" "/dev/fb0"
+    Option     "ShadowFB" "true"
+EndSection
+
+Section "Monitor"
+    Identifier "VitaDisplay"
+    Option     "DPI" "96 x 96"
+    DisplaySize 254 144
+EndSection
+
+Section "Screen"
+    Identifier "Screen0"
+    Device     "VitaFB"
+    Monitor    "VitaDisplay"
+    DefaultDepth 24
+    SubSection "Display"
+        Depth 24
+        Modes "960x544"
+    EndSubSection
 EndSection
 EOF
 }
@@ -793,8 +878,11 @@ prog "Bluetooth Manager" "preferences-system-bluetooth" /usr/bin/vita-bluetooth 
 prog "CPU Power & Frequency" "utilities-system-monitor" /usr/bin/vita-cpu gui
 prog "On-Screen Keyboard" "input-keyboard" /usr/bin/toggle-keyboard
 prog "File Manager" "system-file-manager" pcmanfm
+prog "GPU Video Demo" "multimedia-video-player" /usr/bin/vita-gpu demo
+prog "Media Player (mpv)" "multimedia-video-player" mpv --player-operation-mode=pseudo-gui
 prog "Web Browser" "web-browser" badwolf
 prog "Text Editor" "text-editor" mousepad
+prog "GPU Benchmark" "utilities-system-monitor" /usr/bin/vita-gpu gui
 prog "Activity Monitor" "utilities-system-monitor" /usr/bin/taskmanager
 prog "Terminal" "utilities-terminal" sakura
 separator
@@ -893,6 +981,19 @@ scroll_lines=1000
 use_palette=1
 word_delimiters=-A-Za-z0-9:./?%_~&#
 EOF
+
+    # 5c. mpv Hardware Video Overlay configuration (IFTU Plane B + SGX543 PTLA Xv/DRM)
+    mkdir -p "${TARGET}/root/.config/mpv" "${TARGET}/etc/mpv"
+    cat << 'EOF' > "${TARGET}/root/.config/mpv/mpv.conf"
+# Hardware YUV420/NV12 CSC & bilinear scaling via XVideo (inside X11) or DRM Plane B
+vo=xv,drm,x11
+profile=fast
+hwdec=no
+vd-lavc-threads=4
+keep-open=yes
+osc=yes
+EOF
+    cp "${TARGET}/root/.config/mpv/mpv.conf" "${TARGET}/etc/mpv/mpv.conf" 2>/dev/null || true
 
     # 6. PCManFM Desktop background & font configuration
     cat << 'EOF' > "${TARGET}/root/.config/pcmanfm/default/desktop-items-0.conf"
@@ -1069,6 +1170,30 @@ Terminal=false
 Categories=Network;Settings;
 EOF
 
+    cat << 'EOF' > "${TARGET}/root/Desktop/mpv.desktop"
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=GPU Video Demo
+Comment=Play Big Buck Bunny H.264 clip via IFTU Plane B + SGX543 PTLA
+Exec=/usr/bin/vita-gpu demo
+Icon=multimedia-video-player
+Terminal=false
+Categories=AudioVideo;Video;Player;
+EOF
+
+    cat << 'EOF' > "${TARGET}/root/Desktop/vita-gpu.desktop"
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=GPU Benchmark
+Comment=CPU Framebuffer vs SGX543+IFTU GPU Speed Benchmark
+Exec=/usr/bin/vita-gpu gui
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;Monitor;
+EOF
+
     cat << 'EOF' > "${TARGET}/root/Desktop/reboot.desktop"
 [Desktop Entry]
 Version=1.0
@@ -1237,7 +1362,9 @@ if [ $NEEDS_SETUP -eq 1 ]; then
             librsvg \
             gdk-pixbuf \
             gtk-update-icon-cache \
-            wpa_supplicant
+            wpa_supplicant \
+            mpv \
+            xvinfo
     "
 
     # Generate D-Bus machine ID
@@ -1272,16 +1399,25 @@ if ! chroot "${TARGET}" sh -c "command -v wpa_cli >/dev/null 2>&1"; then
     chroot "${TARGET}" apk add --no-cache wpa_supplicant >/dev/null 2>&1 || true
 fi
 
+# Ensure mpv and xvinfo are available inside existing containers for GPU video playback
+if ! chroot "${TARGET}" sh -c "command -v mpv >/dev/null 2>&1 && command -v xvinfo >/dev/null 2>&1"; then
+    if ip -4 route show 2>/dev/null | grep -q default; then
+        echo "[alpine-desktop] Installing mpv and xvinfo for hardware-accelerated video..."
+        chroot "${TARGET}" apk add --no-cache mpv xvinfo || true
+    fi
+fi
+
 # Ensure Swap is active for smooth desktop multitasking
 /etc/init.d/S00mount start >/dev/null 2>&1 || true
 
 echo "========================================================="
 echo "  Launching Alpine Linux Desktop on PlayStation Vita     "
 echo "========================================================="
-echo " Environment:  IceWM on Linux Framebuffer (/dev/fb0)"
-echo " Memory Usage: ~25 MB RAM (Ultra-Lightweight)"
-echo " Display Res:  960x544 (32-bit color, 96 DPI)"
-echo " Hardware:     ARMv7 Cortex-A9"
+echo " Environment:  IceWM on vita-drm KMS + SGX543 PTLA 2D EXA"
+echo " Video Engine: IFTU Plane B YUV420/NV12 XVideo Scaling"
+echo " Memory Usage: ~25 MB RAM (+ 32 MB CDRAM GPU Pixmap Pool)"
+echo " Display Res:  960x544 / 1280x720 (32-bit color, 96 DPI)"
+echo " Hardware:     ARMv7 Cortex-A9 + PowerVR SGX543MP4+"
 echo ""
 echo " Controls:"
 echo "   * Left Analog Stick   : Move Mouse Cursor (calibrated speed)"

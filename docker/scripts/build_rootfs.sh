@@ -63,6 +63,7 @@ if [ -d "${TOOLS_DIR}" ]; then
     cp "${TOOLS_DIR}/vita-gui/vita-cpu-gui" "${ROOTFS_OVERLAY}/usr/bin/"
     cp "${TOOLS_DIR}/vita-gui/vita-reboot-gui" "${ROOTFS_OVERLAY}/usr/bin/"
     cp "${TOOLS_DIR}/vita-gui/vita-welcome-gui" "${ROOTFS_OVERLAY}/usr/bin/"
+    cp "${TOOLS_DIR}/vita-gui/vita-gpu-gui" "${ROOTFS_OVERLAY}/usr/bin/"
     cp "${TOOLS_DIR}/vita-drm-test/vita-drm-test" "${ROOTFS_OVERLAY}/usr/bin/"
     arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-drm-test" 2>/dev/null || true
     arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-powerd" 2>/dev/null || true
@@ -71,10 +72,15 @@ if [ -d "${TOOLS_DIR}" ]; then
     arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-cpu-gui" 2>/dev/null || true
     arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-reboot-gui" 2>/dev/null || true
     arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-welcome-gui" 2>/dev/null || true
+    arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-gpu-gui" 2>/dev/null || true
     if [ -f "${TOOLS_DIR}/fbdoom/fbdoom" ]; then
         arm-linux-gnueabihf-strip "${TOOLS_DIR}/fbdoom/fbdoom" 2>/dev/null || true
         cp "${TOOLS_DIR}/fbdoom/fbdoom" "${ROOTFS_OVERLAY}/usr/bin/"
     fi
+    if [ -x "${TOOLS_DIR}/xf86-video-vita/build_vita_drv.sh" ]; then
+        "${TOOLS_DIR}/xf86-video-vita/build_vita_drv.sh" "${ROOTFS_OVERLAY}/usr/share/alpine/vita_drv.so"
+    fi
+    chmod +x "${ROOTFS_OVERLAY}/usr/bin/vita-gpu" 2>/dev/null || true
     echo "Tools compiled and staged to ${ROOTFS_OVERLAY}/usr/bin/"
 fi
 
