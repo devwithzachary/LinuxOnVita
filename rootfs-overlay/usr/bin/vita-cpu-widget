@@ -71,7 +71,7 @@ YAD_PID=$!
             icon="battery"
         fi
 
-        printf "tooltip:PlayStation Vita CPU: %d MHz (%s)\nClick or tap to change performance profile\n" "$mhz" "$gov" >&3 2>/dev/null || break
+        printf 'tooltip:PlayStation Vita CPU: %d MHz (%s) - Click or tap to change profile\n' "$mhz" "$gov" >&3 2>/dev/null || break
         printf "icon:%s\n" "$icon" >&3 2>/dev/null || break
 
         sleep 3

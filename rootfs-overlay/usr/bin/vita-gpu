@@ -1,0 +1,116 @@
+#!/bin/sh
+# vita-gpu: PlayStation Vita SGX543MP4+ PTLA 2D & IFTU Overlay Utility
+#
+# Reports hardware GPU status, runs CPU Framebuffer vs SGX543+IFTU GPU
+# benchmarks, launches the native X11 GPU benchmark GUI, and plays the
+# bundled H.264 hardware overlay demo video.
+
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+
+show_help() {
+    cat << 'EOF'
+Usage: vita-gpu [COMMAND]
+
+PlayStation Vita SGX543MP4+ 2D GPU & IFTU Video Overlay Utility.
+
+Commands:
+  status      Show DRM/KMS, SGX543 PTLA 2D, IFTU YUV overlay, and X11 status
+  bench       Run head-to-head CPU Framebuffer vs SGX543+IFTU GPU benchmark
+  overlay     Run live IFTU Plane B YUV420 hardware scaling overlay test
+  demo        Play bundled H.264 demo video via mpv (Xv / DRM Plane B)
+  gui         Open native X11 GPU benchmark & telemetry window
+  help        Show this help message
+EOF
+}
+
+show_status() {
+    echo "========================================================="
+    echo " PlayStation Vita GPU & Display Acceleration Status"
+    echo "========================================================="
+    if [ -x /usr/bin/vita-drm-test ]; then
+        /usr/bin/vita-drm-test --info
+    elif [ -e /dev/dri/card0 ]; then
+        echo " DRM Device : /dev/dri/card0 present"
+    else
+        echo " DRM Device : /dev/dri/card0 not found"
+    fi
+
+    if [ -f /var/log/Xorg.0.log ]; then
+        echo "---------------------------------------------------------"
+        echo " X11 Desktop Acceleration (/var/log/Xorg.0.log):"
+        grep -E "PTLA|EXA|XVideo|IFTU" /var/log/Xorg.0.log 2>/dev/null | tail -n 6 | sed 's/^/   /'
+    fi
+
+    if [ -n "${DISPLAY:-}" ] && command -v xvinfo >/dev/null 2>&1; then
+        echo "---------------------------------------------------------"
+        echo " XVideo (Xv) Hardware Adaptor:"
+        xvinfo 2>/dev/null | grep -E "Adaptor #|number of ports|id: 0x" | head -n 6 | sed 's/^/   /'
+    fi
+    echo "========================================================="
+}
+
+play_demo() {
+    DEMO_VID=""
+    for p in /root/Videos/vita-gpu-demo.mp4 /usr/share/alpine/vita-gpu-demo.mp4 /mnt/alpine/root/Videos/vita-gpu-demo.mp4; do
+        if [ -f "$p" ]; then
+            DEMO_VID="$p"
+            break
+        fi
+    done
+
+    if [ -z "$DEMO_VID" ]; then
+        echo "[vita-gpu] Demo video not found at /usr/share/alpine/vita-gpu-demo.mp4"
+        exit 1
+    fi
+
+    if command -v mpv >/dev/null 2>&1; then
+        if [ -n "${DISPLAY:-}" ]; then
+            exec mpv --vo=xv --geometry=640x360+160+80 --loop-file=inf "$DEMO_VID"
+        else
+            exec mpv --vo=drm --loop-file=inf "$DEMO_VID"
+        fi
+    elif [ -x /mnt/alpine/usr/bin/mpv ]; then
+        exec chroot /mnt/alpine /usr/bin/mpv --vo=drm --loop-file=inf /root/Videos/vita-gpu-demo.mp4
+    else
+        echo "[vita-gpu] mpv is not installed yet. Launch 'alpine-desktop' while connected to Wi-Fi to install mpv automatically."
+        exit 1
+    fi
+}
+
+CMD="${1:-status}"
+case "$CMD" in
+    status|--status|-s)
+        show_status
+        ;;
+    bench|benchmark|--bench|--ptla)
+        show_status
+        exec /usr/bin/vita-drm-test --bench
+        ;;
+    overlay|--overlay)
+        if pidof Xorg >/dev/null 2>&1; then
+            echo "[vita-gpu] Xorg currently holds DRM master on /dev/dri/card0."
+            echo "           Testing hardware overlay inside X11 using 'vita-gpu demo'..."
+            play_demo
+        fi
+        exec /usr/bin/vita-drm-test --overlay
+        ;;
+    demo|video|--demo)
+        play_demo
+        ;;
+    gui|--gui)
+        export DISPLAY="${DISPLAY:-:0}"
+        if [ -x /usr/bin/vita-gpu-gui ]; then
+            exec /usr/bin/vita-gpu-gui
+        fi
+        show_status
+        exec /usr/bin/vita-drm-test --bench
+        ;;
+    help|--help|-h)
+        show_help
+        ;;
+    *)
+        echo "Unknown command: $CMD"
+        show_help
+        exit 1
+        ;;
+esac

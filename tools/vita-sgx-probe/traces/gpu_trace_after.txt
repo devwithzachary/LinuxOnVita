@@ -1,0 +1,6 @@
+LinuxOnVita v1.02 GPU Trace (AFTER SceGxmInitialize)
+
+=== ELMO PMIC POWER STATUS (ksceSysconCmdExec 0x0883, rc=0x00000000) ===
+RX hdr=[30 00 len=0A res=00] data: F9 97 40 00 11 C0 14 00
+Clocks (MHz): ARM=333 BUS=222 SYS=190 GPU_XBAR=111
+SMC 0x114: bus_lvl=0x00000006 gpu_xbar_lvl=0x00000003

@@ -36,9 +36,10 @@ GUIDE_TEXT="=======================================================
 
 System Overview:
 * OS: Alpine Linux v3.24 (ARMv7 Cortex-A9)
-* Desktop: IceWM on Direct Framebuffer (/dev/fb0)
-* Display: 960x544 at 96 DPI
-* Memory: ~25 MB RAM idle (over 400 MB available for apps)
+* Desktop: IceWM on vita-drm KMS + SGX543 PTLA 2D EXA
+* Video: Hardware IFTU Plane B YUV420/NV12 scaling overlay (mpv)
+* Display: 960x544 at 96 DPI (1280x720 on PlayStation TV)
+* Memory: ~25 MB RAM idle (32 MB dedicated CDRAM GPU pixmap pool)
 * Storage: Persistent ext4 container (/mnt/ux0/alpine.img)
 
 -------------------------------------------------------

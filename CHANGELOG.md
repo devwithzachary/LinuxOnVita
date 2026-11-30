@@ -3,6 +3,25 @@
 All notable changes to LinuxOnVita are documented here.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) conventions.
 
+## [v1.7.0] - 2026-11-30
+
+### What's New
+- Added hardware 2D graphics acceleration across the PlayStation Vita 1000, PlayStation Vita 2000, and PlayStation TV for faster window fills, scrolling, and dragging.
+- Added a custom X11 desktop display driver with dedicated video memory allocation and hardware-scaled video playback.
+- Bundled a 10-second Big Buck Bunny demo clip with desktop and menu shortcuts so you can test hardware video playback right away.
+- Added a desktop GPU benchmark window and command-line `vita-gpu` utility to compare CPU rendering against hardware 2D and video acceleration.
+
+### What's Changed
+- Switched the Alpine Linux graphical desktop (`alpine-desktop`) from software framebuffer rendering to hardware-accelerated display modesetting with automatic fallback.
+- Added window icons to the built-in Wi-Fi, CPU, Welcome, GPU Benchmark, and Reboot desktop apps so they appear clearly in titlebars and the taskbar.
+- Updated the desktop welcome guide and built-in `vita-help` reference with GPU status, benchmark, and video demo commands.
+
+### What's Fixed
+- Persisted SSH host keys on Vita storage so rebooting Linux no longer triggers remote host identification warnings when connecting over SSH.
+- Fixed boot-time Wi-Fi connection timing so saved wireless networks finish associating and obtain an IP address reliably during startup.
+- Fixed dynamic SD2Vita card slot detection so storage partitions mount reliably regardless of controller enumeration order at boot.
+- Prevented accidental console reboots when running `vita-reboot` from a shell without confirmation arguments.
+
 ## [v1.6.0] - 2026-11-13
 
 ### 📡 Wireless Freedom, Bluetooth & Peripherals

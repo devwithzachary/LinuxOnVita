@@ -66,9 +66,9 @@ static void render(X11Window *w, int show_welcome) {
     /* Intro card */
     x11_fill_round_rect(w, 16, 58, WIN_W - 32, 64, 6, COL_CARD);
     x11_draw_rect(w, 16, 58, WIN_W - 32, 64, COL_BORDER);
-    x11_draw_text(w, 28, 68, "Alpine Linux + XFCE4 Desktop", COL_TEXT, 2);
-    x11_draw_text(w, 28, 92, "Linux 6.12 LTS  |  PS Vita Hardware", COL_TEXT_DIM, 1);
-    x11_draw_text(w, 28, 105, "Native C/X11 system tools ready in panel & CLI", COL_GREEN, 1);
+    x11_draw_text(w, 28, 68, "Alpine Linux + IceWM GPU Desktop", COL_TEXT, 2);
+    x11_draw_text(w, 28, 92, "SGX543 PTLA 2D EXA + IFTU Video Overlay  |  Linux 6.12", COL_TEXT_DIM, 1);
+    x11_draw_text(w, 28, 105, "Hardware 2D desktop, mpv Xv video & native Vita tools", COL_GREEN, 1);
 
     /* Controls & shortcuts card */
     x11_fill_round_rect(w, 16, 132, WIN_W - 32, 128, 6, COL_CARD);
