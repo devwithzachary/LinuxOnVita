@@ -160,10 +160,10 @@ index 0000000..40da24a
 +obj-$(CONFIG_DRM_VITA) += vita_drm.o
 diff --git a/drivers/gpu/drm/vita/vita_drm.c b/drivers/gpu/drm/vita/vita_drm.c
 new file mode 100644
-index 000000000..2bd9cfd09
+index 0000000..1111111
 --- /dev/null
 +++ b/drivers/gpu/drm/vita/vita_drm.c
-@@ -0,0 +1,2244 @@
+@@ -0,0 +1,3396 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PlayStation Vita IFTU / DSI Atomic DRM/KMS & SGX543MP4+ PTLA 2D Driver
@@ -181,8 +181,10 @@ index 000000000..2bd9cfd09
 +
 +#include <linux/align.h>
 +#include <linux/atomic.h>
++#include <linux/bitops.h>
 +#include <linux/delay.h>
 +#include <linux/dma-mapping.h>
++#include <linux/init.h>
 +#include <linux/interrupt.h>
 +#include <linux/io.h>
 +#include <linux/mfd/vita-syscon.h>
@@ -193,11 +195,17 @@ index 000000000..2bd9cfd09
 +#include <linux/of_platform.h>
 +#include <linux/of_reserved_mem.h>
 +#include <linux/platform_device.h>
++#include <linux/signal.h>
 +#include <linux/spi/spi.h>
 +#include <linux/spinlock.h>
 +#include <linux/uaccess.h>
 +#include <linux/wait.h>
 +#include <linux/workqueue.h>
++
++#if defined(CONFIG_ARM)
++#include <asm/barrier.h>
++#include <asm/bug.h>
++#endif
 +
 +#include <drm/drm_aperture.h>
 +#include <drm/drm_atomic.h>
@@ -322,15 +330,94 @@ index 000000000..2bd9cfd09
 +
 +#define EUR_CR_CLKGATECTL		0x0000U
 +#define EUR_CR_CLKGATECTL2		0x0004U
++#define EUR_CR_CLKGATESTATUS		0x0008U
 +#define EUR_CR_POWER			0x001CU
 +#define EUR_CR_CORE_ID			0x0020U
 +#define EUR_CR_CORE_REVISION		0x0024U
 +#define EUR_CR_EVENT_HOST_ENABLE2	0x0110U
 +#define EUR_CR_EVENT_HOST_CLEAR2	0x0114U
++#define EUR_CR_EVENT_STATUS2		0x0118U
 +#define EUR_CR_EVENT_STATUS		0x012CU
 +#define EUR_CR_EVENT_HOST_ENABLE	0x0130U
 +#define EUR_CR_EVENT_HOST_CLEAR		0x0134U
++#define EUR_CR_PDS_CACHE_STATUS		0x0138U
++#define EUR_CR_PDS_CACHE_HOST_ENABLE	0x013CU
++#define EUR_CR_PDS_CACHE_HOST_CLEAR	0x0140U
++#define EUR_CR_DOUBLE_PIXEL_PARTITIONS	0x0148U
++
++#define EUR_CR_TE_AA			0x0204U
++#define EUR_CR_TE_MTILE1		0x0208U
++#define EUR_CR_TE_MTILE2		0x020CU
++#define EUR_CR_TE_SCREEN		0x0210U
++#define EUR_CR_TE_MTILE			0x0214U
++#define EUR_CR_TE_PSG			0x0218U
++#define EUR_CR_TE_PSGREGION_BASE	0x021CU
++#define EUR_CR_TA_CLK_GATE		0x0310U
++#define EUR_CR_TE_RGNHDR_INIT		0x0380U
++
++#define EUR_CR_PIXELBE			0x0400U
++#define EUR_CR_ISP_RENDER		0x0404U
++#define EUR_CR_ISP_RGN_BASE		0x0408U
++#define EUR_CR_ISP_RENDBOX1		0x040CU
++#define EUR_CR_ISP_RENDBOX2		0x0410U
++#define EUR_CR_ISP_IPFMISC		0x0414U
++#define EUR_CR_ISP_OGL_MODE		0x0418U
++#define EUR_CR_ISP_PERPENDICULAR	0x041CU
++#define EUR_CR_ISP_CULLVALUE		0x0420U
++#define EUR_CR_ISP_DBIAS		0x0424U
++#define EUR_CR_ISP_START_RENDER		0x0428U
++#define EUR_CR_3D_AA_MODE		0x042CU
++#define EUR_CR_TSP_PARAMETER_CACHE	0x043CU
++#define EUR_CR_4Kx4K_RENDER		0x044CU
++#define EUR_CR_ISP_ZLSCTL		0x0480U
++#define EUR_CR_ISP_ZLOAD_BASE		0x0484U
++#define EUR_CR_ISP_ZSTORE_BASE		0x0488U
++#define EUR_CR_ISP_STENCIL_LOAD_BASE	0x048CU
++#define EUR_CR_ISP_STENCIL_STORE_BASE	0x0490U
++#define EUR_CR_ISP_BGOBJDEPTH		0x04B8U
++#define EUR_CR_ISP_BGOBJ		0x04BCU
++#define EUR_CR_ISP_BGOBJTAG		0x04C4U
++#define EUR_CR_ISP_MULTISAMPLECTL	0x04C8U
++#define EUR_CR_ISP_MULTISAMPLECTL2	0x04CCU
++#define EUR_CR_ISP_TAGCTRL		0x04DCU
++#define EUR_CR_ISP_STATUS2		0x04E4U
++#define EUR_CR_ISP_ZLS_EXTZ_RGN_BASE	0x050CU
++#define EUR_CR_ISP_MTILE1		0x0520U
++#define EUR_CR_ISP_MTILE2		0x0524U
++#define EUR_CR_ISP_MTILE		0x0528U
++#define EUR_CR_DPM_3D_DEALLOCATE	0x063CU
++#define EUR_CR_DPM_PARTIAL_RENDER	0x0658U
++
++#define EUR_CR_TSP_CONFIG		0x0800U
++#define EUR_CR_TCU_CTRL			0x0804U
++#define EUR_CR_TCU_ICTRL		0x0808U
++#define EUR_CR_DCU_ICTRL		0x0810U
++#define EUR_CR_DCU_PCTRL		0x0814U
++#define EUR_CR_DCU_CTRL			0x0818U
++#define EUR_CR_USE_CTRL			0x0A00U
++#define EUR_CR_USE_CACHE		0x0A08U
++#define EUR_CR_USE_CODE_BASE_0		0x0A0CU
++#define EUR_CR_USE_CODE_BASE_4		0x0A1CU
++#define EUR_CR_EVENT_PDS_ENABLE2	0x0A50U
++#define EUR_CR_EVENT_PDS_ENABLE		0x0A58U
++#define EUR_CR_EVENT_PIXEL_PDS_EXEC	0x0A5CU
++#define EUR_CR_EVENT_PIXEL_PDS_DATA	0x0A60U
++#define EUR_CR_EVENT_PIXEL_PDS_INFO	0x0A64U
++#define EUR_CR_DMS_CTRL			0x0A74U
++#define EUR_CR_USE_G0			0x0A7CU
++#define EUR_CR_USE_G1			0x0A80U
++#define EUR_CR_USE0_DM_SLOT		0x0AA4U
++#define EUR_CR_PDS_DMS_CTRL2		0x0AB8U
++#define EUR_CR_PDS			0x0ABCU
 +#define EUR_CR_EVENT_TIMER		0x0ACCU
++#define EUR_CR_PDS_INV0			0x0AD0U
++#define EUR_CR_PDS_INV1			0x0AD4U
++#define EUR_CR_PDS_INV3			0x0ADCU
++#define EUR_CR_PDS_INV_CSC		0x0AE0U
++#define EUR_CR_PDS_PP_INDEPENDANT_STATE	0x0AE8U
++#define EUR_CR_USE_MOE			0x0B30U
++#define EUR_CR_PDS_STATUS		0x0BA4U
++#define EUR_CR_USE_CACHE_CTRL		0x0BB4U
 +
 +#define EUR_CR_BIF_CTRL			0x0C00U
 +#define EUR_CR_BIF_INT_STAT		0x0C04U
@@ -341,24 +428,56 @@ index 000000000..2bd9cfd09
 +#define EUR_CR_BIF_BANK_SET		0x0C74U
 +#define EUR_CR_BIF_BANK0		0x0C78U
 +#define EUR_CR_BIF_DIR_LIST_BASE0	0x0C84U
++#define EUR_CR_BIF_TA_REQ_BASE		0x0C90U
++#define EUR_CR_BIF_3D_REQ_BASE		0x0CACU
++#define EUR_CR_BIF_ZLS_REQ_BASE		0x0CB0U
++#define EUR_CR_BIF_MMU_CTRL		0x0CD0U
 +
 +#define SGX_CORE_BASE(c)		(0x8000U + (c) * 0x4000U)
 +#define STOCK_EUR_CR_CLKGATECTL		0x002AAAAAU
 +#define STOCK_EUR_CR_CLKGATECTL2	0x0A8A8AAAU
++#define FORCE_EUR_CR_CLKGATECTL		0x00155555U
++#define FORCE_EUR_CR_CLKGATECTL2	0x05454555U
 +
 +#define EUR_CR_MASTER_CORE		0x4000U
 +#define EUR_CR_MASTER_CLKGATECTL	0x4004U
++#define EUR_CR_MASTER_CLKGATESTATUS	0x4008U
 +#define EUR_CR_MASTER_CLKGATECTL2	0x4020U
 +#define EUR_CR_MASTER_SOFT_RESET	0x4080U
++#define EUR_CR_MASTER_EVENT_HOST_ENABLE2 0x4110U
++#define EUR_CR_MASTER_EVENT_HOST_CLEAR2	0x4114U
++#define EUR_CR_MASTER_EVENT_STATUS2	0x4118U
 +#define EUR_CR_MASTER_EVENT_STATUS	0x412CU
 +#define EUR_CR_MASTER_EVENT_HOST_ENABLE	0x4130U
 +#define EUR_CR_MASTER_EVENT_HOST_CLEAR	0x4134U
++#define EUR_CR_MASTER_PDS_CACHE_STATUS	0x4138U
++#define EUR_CR_MASTER_PDS_CACHE_HOST_ENABLE 0x413CU
++#define EUR_CR_MASTER_PDS_CACHE_HOST_CLEAR 0x4140U
++#define EUR_CR_MASTER_MP_PRIMITIVE	0x4144U
++#define EUR_CR_MASTER_MP_TILE		0x414CU
 +
 +#define EUR_CR_MASTER_PTLA_STATUS	0x4178U
 +#define EUR_CR_MASTER_PTLA_SLAVE_CMD_0	0x4180U
 +#define PTLA_STATUS_BUSY_MASK		0x00000001U
 +#define PTLA_STATUS_FIFO_SHIFT		1U
 +#define PTLA_STATUS_FIFO_MASK		0x0000007EU
++
++#define EUR_CR_MASTER_TE_AA		0x4204U
++#define EUR_CR_MASTER_TE_MTILE		0x4214U
++#define EUR_CR_MASTER_ISP_STATUS	0x4400U
++#define EUR_CR_MASTER_ISP_RENDER	0x4404U
++#define EUR_CR_MASTER_ISP_RGN_BASE	0x4408U
++#define EUR_CR_MASTER_ISP_RENDBOX1	0x440CU
++#define EUR_CR_MASTER_ISP_RENDBOX2	0x4410U
++#define EUR_CR_MASTER_ISP_START_RENDER	0x4428U
++#define EUR_CR_MASTER_3D_AA_MODE	0x442CU
++#define EUR_CR_MASTER_ISP_RGN_BASE1	0x4510U
++#define EUR_CR_MASTER_ISP_RGN_BASE2	0x4514U
++#define EUR_CR_MASTER_ISP_RGN_BASE3	0x4518U
++#define EUR_CR_MASTER_ISP_RGN		0x451CU
++#define EUR_CR_MASTER_DPM_PIMSHARE_RESERVE_PAGES 0x4808U
++#define EUR_CR_MASTER_EVENT_PDS_ENABLE2	0x4A50U
++#define EUR_CR_MASTER_EVENT_PDS_ENABLE	0x4A58U
 +
 +#define EUR_CR_MASTER_BIF_CTRL		0x4C00U
 +#define EUR_CR_MASTER_BIF_INT_STAT	0x4C04U
@@ -369,6 +488,7 @@ index 000000000..2bd9cfd09
 +#define EUR_CR_MASTER_BIF_BANK0		0x4C78U
 +#define EUR_CR_MASTER_BIF_DIR_LIST_BASE0 0x4C84U
 +#define EUR_CR_MASTER_BIF_MEM_REQ_STAT	0x4CA8U
++#define EUR_CR_MASTER_BIF_3D_REQ_BASE	0x4CACU
 +
 +#define EUR_CR_MASTER_SLC_CTRL		0x4D00U
 +#define EUR_CR_MASTER_SLC_CTRL_BYPASS	0x4D04U
@@ -381,6 +501,25 @@ index 000000000..2bd9cfd09
 +
 +#define SGX_EVT_MASTER_INTERRUPT	0x80000000U
 +#define SGX_EVT_TWOD_COMPLETE		0x08000000U
++#define SGX_EVT_TCU_INVALCOMPLETE	0x04000000U
++#define SGX_EVT_PIXELBE_END_RENDER	0x00040000U
++#define SGX_EVT2_DCU_INVALCOMPLETE	0x00000080U
++#define SGX_EVT2_TE_RGNHDR_INIT_DONE	0x00000020U
++
++/* SceGpuEs4Init + DoKickKM DMS_CTRL: 4 vtx parts, 8 pix parts, 32 tasks/DM */
++#define SGX_VITA_DMS_CTRL		0x12208200U
++#define SGX_VITA_USE_CTRL		0x0007C000U
++
++/* 256 KB dedicated 3D control/shader/region pool in free CDRAM (0x24400000) */
++#define SGX_3D_CTRL_PA			0x24400000UL
++#define SGX_3D_CTRL_VA			0x24400000U
++#define SGX_3D_CTRL_BYTES		0x00040000U
++#define SGX_3D_USSE_OFF			0x00000000U
++#define SGX_3D_PDS_PIXEV_OFF		0x00001000U
++#define SGX_3D_PDS_SA_OFF		0x00001100U
++#define SGX_3D_PDS_PRIM_OFF		0x00001200U
++#define SGX_3D_BGOBJ_OFF		0x00002000U
++#define SGX_3D_RGN_OFF(c)		(0x00010000U + (c) * 0x00008000U)
 +
 +/* 2-level SGX BIF MMU constants (4 KB PD + 4 KB PTs) */
 +#define SGX_MMU_PAGE_SIZE		4096U
@@ -467,6 +606,7 @@ index 000000000..2bd9cfd09
 +	int sgx_irq;
 +	wait_queue_head_t sgx_irq_wq;
 +	atomic_t twod_irqs;
++	atomic_t threed_irqs;
 +	atomic_t sgx_storm;
 +	u32 core_id;
 +	u32 core_rev;
@@ -481,6 +621,13 @@ index 000000000..2bd9cfd09
 +	dma_addr_t upload_dma;
 +	void *blit_scratch_cpu;
 +	dma_addr_t blit_scratch_dma;
++	void __iomem *threed_cpu;
++	u32 rgn_cached_w;
++	u32 rgn_cached_h;
++	u32 rgn_cached_flags;
++	u32 rgn_cached_size;
++	bool rgn_logged;
++	bool threed_logged;
 +};
 +
 +static inline struct vita_drm_device *drm_to_vita(struct drm_device *drm)
@@ -1137,6 +1284,105 @@ index 000000000..2bd9cfd09
 +	return syscon->transfer(syscon, tx, rx, sizeof(rx));
 +}
 +
++static atomic_t vita_sgx_mmio_guard = ATOMIC_INIT(0);
++static atomic_t vita_sgx_mmio_aborts = ATOMIC_INIT(0);
++static u32 vita_sgx_last_reg;
++
++#if defined(CONFIG_ARM) && !defined(MODULE)
++static int vita_sgx_abort_handler(unsigned long addr, unsigned int fsr,
++				  struct pt_regs *regs)
++{
++	if (atomic_read(&vita_sgx_mmio_guard) > 0) {
++		atomic_inc(&vita_sgx_mmio_aborts);
++		pr_err_ratelimited(
++			"vita-drm: caught SGX AXI external abort (fsr=0x%04x last_reg=0x%05x)\n",
++			fsr, READ_ONCE(vita_sgx_last_reg));
++		return 0;
++	}
++	return 1;
++}
++#endif
++
++static inline void vita_sgx_mmio_sync(void)
++{
++#if defined(CONFIG_ARM)
++	dsb(sy);
++	isb();
++#else
++	mb();
++#endif
++}
++
++static inline void vita_sgx_wr32(struct vita_drm_device *vdev, u32 reg, u32 val)
++{
++	WRITE_ONCE(vita_sgx_last_reg, reg);
++	writel(val, vdev->sgx_regs + reg);
++	vita_sgx_mmio_sync();
++}
++
++static inline u32 vita_sgx_rd32(struct vita_drm_device *vdev, u32 reg)
++{
++	u32 val;
++
++	WRITE_ONCE(vita_sgx_last_reg, reg);
++	val = readl(vdev->sgx_regs + reg);
++	vita_sgx_mmio_sync();
++	return val;
++}
++
++static void vita_sgx_3d_clocks_on(struct vita_drm_device *vdev)
++{
++	unsigned int c, spin;
++
++	/* Always keep all 4 MP slave cores enabled on the Hydra crossbar */
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_CORE, 0x00000003U);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_CLKGATECTL2, 0x00000155U);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_CLKGATECTL, 0x00000055U);
++	for (spin = 0; spin < 200U; spin++) {
++		if ((vita_sgx_rd32(vdev, EUR_CR_MASTER_CLKGATESTATUS) & 0x0FU) == 0x0FU)
++			break;
++		udelay(2);
++	}
++
++	vita_sgx_wr32(vdev, EUR_CR_CLKGATECTL, FORCE_EUR_CR_CLKGATECTL);
++	vita_sgx_wr32(vdev, EUR_CR_CLKGATECTL2, FORCE_EUR_CR_CLKGATECTL2);
++	for (c = 0; c < 4U; c++) {
++		u32 cb = SGX_CORE_BASE(c);
++
++		vita_sgx_wr32(vdev, cb + EUR_CR_CLKGATECTL, FORCE_EUR_CR_CLKGATECTL);
++		vita_sgx_wr32(vdev, cb + EUR_CR_CLKGATECTL2, FORCE_EUR_CR_CLKGATECTL2);
++		(void)vita_sgx_rd32(vdev, cb + EUR_CR_CLKGATESTATUS);
++	}
++}
++
++static void vita_sgx_3d_clocks_auto(struct vita_drm_device *vdev)
++{
++	unsigned int c;
++
++	for (c = 0; c < 4U; c++) {
++		u32 cb = SGX_CORE_BASE(c);
++
++		vita_sgx_wr32(vdev, cb + EUR_CR_CLKGATECTL, STOCK_EUR_CR_CLKGATECTL);
++		vita_sgx_wr32(vdev, cb + EUR_CR_CLKGATECTL2, STOCK_EUR_CR_CLKGATECTL2);
++	}
++	vita_sgx_wr32(vdev, EUR_CR_CLKGATECTL, STOCK_EUR_CR_CLKGATECTL);
++	vita_sgx_wr32(vdev, EUR_CR_CLKGATECTL2, STOCK_EUR_CR_CLKGATECTL2);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_CLKGATECTL2, 0x000002A9U);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_CLKGATECTL, 0x000000AAU);
++}
++
++static void vita_sgx_mask_clear_master_irqs(struct vita_drm_device *vdev)
++{
++	if (!vdev->sgx_regs)
++		return;
++
++	writel(0U, vdev->sgx_regs + EUR_CR_MASTER_EVENT_HOST_ENABLE);
++	writel(0U, vdev->sgx_regs + EUR_CR_MASTER_EVENT_HOST_ENABLE2);
++	writel(0xFFFFFFFFU, vdev->sgx_regs + EUR_CR_MASTER_EVENT_HOST_CLEAR);
++	writel(0xFFFFFFFFU, vdev->sgx_regs + EUR_CR_MASTER_EVENT_HOST_CLEAR2);
++	(void)readl(vdev->sgx_regs + EUR_CR_MASTER_EVENT_STATUS);
++}
++
 +static void vita_sgx_mask_clear_irqs(struct vita_drm_device *vdev)
 +{
 +	unsigned int c;
@@ -1144,61 +1390,87 @@ index 000000000..2bd9cfd09
 +	if (!vdev->sgx_regs)
 +		return;
 +
-+	writel(0U, vdev->sgx_regs + EUR_CR_EVENT_TIMER);
-+	writel(0U, vdev->sgx_regs + EUR_CR_MASTER_EVENT_HOST_ENABLE);
-+	writel(0U, vdev->sgx_regs + EUR_CR_EVENT_HOST_ENABLE);
-+	writel(0U, vdev->sgx_regs + EUR_CR_EVENT_HOST_ENABLE2);
++	vita_sgx_3d_clocks_on(vdev);
++
++	vita_sgx_wr32(vdev, EUR_CR_EVENT_TIMER, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_EVENT_HOST_ENABLE, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_EVENT_HOST_ENABLE2, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_EVENT_HOST_ENABLE, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_EVENT_HOST_ENABLE2, 0U);
 +
 +	for (c = 0; c < 4; c++) {
 +		u32 base = SGX_CORE_BASE(c);
 +
-+		writel(0U, vdev->sgx_regs + base + EUR_CR_EVENT_TIMER);
-+		writel(0U, vdev->sgx_regs + base + EUR_CR_EVENT_HOST_ENABLE);
-+		writel(0U, vdev->sgx_regs + base + EUR_CR_EVENT_HOST_ENABLE2);
-+		writel(0xFFFFFFFFU, vdev->sgx_regs + base + EUR_CR_EVENT_HOST_CLEAR);
-+		writel(0xFFFFFFFFU, vdev->sgx_regs + base + EUR_CR_EVENT_HOST_CLEAR2);
++		vita_sgx_wr32(vdev, base + EUR_CR_EVENT_TIMER, 0U);
++		vita_sgx_wr32(vdev, base + EUR_CR_EVENT_HOST_ENABLE, 0U);
++		vita_sgx_wr32(vdev, base + EUR_CR_EVENT_HOST_ENABLE2, 0U);
++		vita_sgx_wr32(vdev, base + EUR_CR_EVENT_HOST_CLEAR, 0xFFFFFFFFU);
++		vita_sgx_wr32(vdev, base + EUR_CR_EVENT_HOST_CLEAR2, 0xFFFFFFFFU);
 +	}
 +
-+	writel(0xFFFFFFFFU, vdev->sgx_regs + EUR_CR_MASTER_EVENT_HOST_CLEAR);
-+	writel(0xFFFFFFFFU, vdev->sgx_regs + EUR_CR_EVENT_HOST_CLEAR);
-+	writel(0xFFFFFFFFU, vdev->sgx_regs + EUR_CR_EVENT_HOST_CLEAR2);
-+	(void)readl(vdev->sgx_regs + EUR_CR_MASTER_EVENT_STATUS);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_EVENT_HOST_CLEAR, 0xFFFFFFFFU);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_EVENT_HOST_CLEAR2, 0xFFFFFFFFU);
++	vita_sgx_wr32(vdev, EUR_CR_EVENT_HOST_CLEAR, 0xFFFFFFFFU);
++	vita_sgx_wr32(vdev, EUR_CR_EVENT_HOST_CLEAR2, 0xFFFFFFFFU);
++	(void)vita_sgx_rd32(vdev, EUR_CR_MASTER_EVENT_STATUS);
 +}
 +
 +static irqreturn_t vita_sgx_isr(int irq, void *data)
 +{
 +	struct vita_drm_device *vdev = data;
-+	u32 m_stat, m_en, c_stat, c_en, c0_stat;
++	u32 m_stat, m_en, m_ev, m_stat2_raw, m_stat2;
++	bool handled_known = false;
 +
 +	if (!vdev->sgx_regs)
 +		return IRQ_NONE;
 +
-+	m_stat  = readl(vdev->sgx_regs + EUR_CR_MASTER_EVENT_STATUS);
-+	m_en    = readl(vdev->sgx_regs + EUR_CR_MASTER_EVENT_HOST_ENABLE);
-+	c_stat  = readl(vdev->sgx_regs + EUR_CR_EVENT_STATUS);
-+	c_en    = readl(vdev->sgx_regs + EUR_CR_EVENT_HOST_ENABLE);
-+	c0_stat = readl(vdev->sgx_regs + SGX_CORE_BASE(0) + EUR_CR_EVENT_STATUS);
++	/*
++	 * Hydra Master aggregates TWOD_COMPLETE and PIXELBE_END_RENDER across
++	 * all cores. Never read broadcast (0x0000) or slave banks (0x8000+)
++	 * in interrupt context because idle slave cores may be auto-clock-gated.
++	 */
++	m_stat      = readl(vdev->sgx_regs + EUR_CR_MASTER_EVENT_STATUS);
++	m_en        = readl(vdev->sgx_regs + EUR_CR_MASTER_EVENT_HOST_ENABLE);
++	m_ev        = m_stat & (m_en & ~SGX_EVT_MASTER_INTERRUPT);
++	m_stat2_raw = readl(vdev->sgx_regs + EUR_CR_MASTER_EVENT_STATUS2);
++	m_stat2     = m_stat2_raw &
++		      readl(vdev->sgx_regs + EUR_CR_MASTER_EVENT_HOST_ENABLE2);
 +
-+	if (!(m_stat | c_stat | c0_stat))
-+		return IRQ_NONE;
++	if (!(m_ev | m_stat2)) {
++		if (m_stat2_raw)
++			writel(m_stat2_raw,
++			       vdev->sgx_regs + EUR_CR_MASTER_EVENT_HOST_CLEAR2);
++		if (m_stat)
++			writel(m_stat | SGX_EVT_MASTER_INTERRUPT,
++			       vdev->sgx_regs + EUR_CR_MASTER_EVENT_HOST_CLEAR);
++		(void)readl(vdev->sgx_regs + EUR_CR_MASTER_EVENT_STATUS);
++		if (atomic_inc_return(&vdev->sgx_storm) > 1000) {
++			vita_sgx_mask_clear_master_irqs(vdev);
++			wake_up_all(&vdev->sgx_irq_wq);
++		}
++		return IRQ_HANDLED;
++	}
 +
-+	if (((m_stat & m_en) | (c_stat & c_en)) & SGX_EVT_TWOD_COMPLETE)
++	atomic_set(&vdev->sgx_storm, 0);
++
++	if (m_ev & SGX_EVT_TWOD_COMPLETE) {
 +		atomic_inc(&vdev->twod_irqs);
-+	else if (atomic_inc_return(&vdev->sgx_storm) > 1000) {
-+		vita_sgx_mask_clear_irqs(vdev);
++		handled_known = true;
++	}
++	if (m_ev & SGX_EVT_PIXELBE_END_RENDER) {
++		atomic_inc(&vdev->threed_irqs);
++		handled_known = true;
++	}
++	if (!handled_known && atomic_inc_return(&vdev->sgx_storm) > 1000) {
++		vita_sgx_mask_clear_master_irqs(vdev);
 +		wake_up_all(&vdev->sgx_irq_wq);
 +		return IRQ_HANDLED;
 +	}
 +
-+	if (m_stat)
-+		writel(m_stat | SGX_EVT_MASTER_INTERRUPT,
-+		       vdev->sgx_regs + EUR_CR_MASTER_EVENT_HOST_CLEAR);
-+	if (c_stat)
-+		writel(c_stat | SGX_EVT_MASTER_INTERRUPT,
-+		       vdev->sgx_regs + EUR_CR_EVENT_HOST_CLEAR);
-+	if (c0_stat)
-+		writel(c0_stat | SGX_EVT_MASTER_INTERRUPT,
-+		       vdev->sgx_regs + SGX_CORE_BASE(0) + EUR_CR_EVENT_HOST_CLEAR);
++	if (m_stat2_raw)
++		writel(m_stat2_raw, vdev->sgx_regs + EUR_CR_MASTER_EVENT_HOST_CLEAR2);
++	writel(m_ev | SGX_EVT_MASTER_INTERRUPT,
++	       vdev->sgx_regs + EUR_CR_MASTER_EVENT_HOST_CLEAR);
 +
 +	(void)readl(vdev->sgx_regs + EUR_CR_MASTER_EVENT_STATUS);
 +	wake_up_all(&vdev->sgx_irq_wq);
@@ -1288,6 +1560,194 @@ index 000000000..2bd9cfd09
 +	udelay(50);
 +
 +	vita_sgx_mask_clear_irqs(vdev);
++}
++
++static void vita_sgx_restore_mmu_and_3d_regs(struct vita_drm_device *vdev)
++{
++	u32 pd_pa = (u32)vdev->pd_dma & 0xFFFFF000U;
++	u32 code_base0 = ((SGX_3D_CTRL_VA >> 6) & 0x03FFFFFFU) | (1U << 26);
++	unsigned int c;
++
++	vita_sgx_3d_clocks_on(vdev);
++
++	writel(0x00000000U, vdev->sgx_regs + EUR_CR_MASTER_BIF_CTRL);
++	writel(0x00000000U, vdev->sgx_regs + EUR_CR_MASTER_BIF_BANK_SET);
++	writel(0x00000000U, vdev->sgx_regs + EUR_CR_MASTER_BIF_BANK0);
++	writel(pd_pa, vdev->sgx_regs + EUR_CR_MASTER_BIF_DIR_LIST_BASE0);
++	writel(VITA_CDRAM_BASE, vdev->sgx_regs + EUR_CR_MASTER_BIF_3D_REQ_BASE);
++
++	writel(0x00000000U, vdev->sgx_regs + EUR_CR_BIF_CTRL);
++	writel(0x00000000U, vdev->sgx_regs + EUR_CR_BIF_BANK_SET);
++	writel(0x00000000U, vdev->sgx_regs + EUR_CR_BIF_BANK0);
++	writel(pd_pa, vdev->sgx_regs + EUR_CR_BIF_DIR_LIST_BASE0);
++	writel(pd_pa, vdev->sgx_regs + EUR_CR_BIF_DIR_LIST_BASE7);
++	writel(VITA_CDRAM_BASE, vdev->sgx_regs + EUR_CR_BIF_TA_REQ_BASE);
++	writel(VITA_CDRAM_BASE, vdev->sgx_regs + EUR_CR_BIF_3D_REQ_BASE);
++	writel(VITA_CDRAM_BASE, vdev->sgx_regs + EUR_CR_BIF_ZLS_REQ_BASE);
++	writel(0x00000013U, vdev->sgx_regs + EUR_CR_BIF_MMU_CTRL);
++
++	/* SceGpuEs4Init part2 + InitConfigRegisters post-reset setup */
++	writel(0U, vdev->sgx_regs + EUR_CR_PDS_CACHE_HOST_ENABLE);
++	writel(0U, vdev->sgx_regs + EUR_CR_MASTER_PDS_CACHE_HOST_ENABLE);
++	writel(0U, vdev->sgx_regs + EUR_CR_MASTER_EVENT_PDS_ENABLE);
++	writel(0U, vdev->sgx_regs + EUR_CR_MASTER_EVENT_PDS_ENABLE2);
++	writel(0U, vdev->sgx_regs + EUR_CR_EVENT_PDS_ENABLE);
++	writel(0U, vdev->sgx_regs + EUR_CR_EVENT_PDS_ENABLE2);
++
++	writel(0U, vdev->sgx_regs + EUR_CR_USE_G0);
++	writel(0U, vdev->sgx_regs + EUR_CR_USE_G1);
++	writel(SGX_VITA_DMS_CTRL, vdev->sgx_regs + EUR_CR_DMS_CTRL);
++	writel(0x00000040U, vdev->sgx_regs + EUR_CR_PDS);
++	writel(0U, vdev->sgx_regs + EUR_CR_PDS_DMS_CTRL2);
++	writel(0x00000010U, vdev->sgx_regs + EUR_CR_TSP_CONFIG);
++	writel(0U, vdev->sgx_regs + EUR_CR_DCU_CTRL);
++	writel(0x000005E0U, vdev->sgx_regs + EUR_CR_TCU_CTRL);
++	writel(0x0000FFFFU, vdev->sgx_regs + EUR_CR_DCU_PCTRL);
++	writel(SGX_VITA_USE_CTRL, vdev->sgx_regs + EUR_CR_USE_CTRL);
++	writel(0x00000100U, vdev->sgx_regs + EUR_CR_USE_MOE);
++	writel(0U, vdev->sgx_regs + EUR_CR_USE_CACHE_CTRL);
++	writel(code_base0, vdev->sgx_regs + EUR_CR_USE_CODE_BASE_0);
++	writel(code_base0, vdev->sgx_regs + EUR_CR_USE_CODE_BASE_4);
++
++	writel(4U, vdev->sgx_regs + EUR_CR_MASTER_DPM_PIMSHARE_RESERVE_PAGES);
++	writel(0x000103E8U, vdev->sgx_regs + EUR_CR_MASTER_MP_PRIMITIVE);
++	writel(0U, vdev->sgx_regs + EUR_CR_MASTER_MP_TILE);
++
++	for (c = 0; c < 4; c++) {
++		u32 cb = SGX_CORE_BASE(c);
++
++		vita_sgx_wr32(vdev, cb + EUR_CR_TA_CLK_GATE, 1U);
++		vita_sgx_wr32(vdev, cb + EUR_CR_BIF_DIR_LIST_BASE0, pd_pa);
++		vita_sgx_wr32(vdev, cb + EUR_CR_BIF_TA_REQ_BASE, VITA_CDRAM_BASE);
++		vita_sgx_wr32(vdev, cb + EUR_CR_BIF_3D_REQ_BASE, VITA_CDRAM_BASE);
++		vita_sgx_wr32(vdev, cb + EUR_CR_BIF_ZLS_REQ_BASE, VITA_CDRAM_BASE);
++		vita_sgx_wr32(vdev, cb + EUR_CR_BIF_MMU_CTRL, 0x00000013U);
++		vita_sgx_wr32(vdev, cb + EUR_CR_EVENT_PDS_ENABLE, 0U);
++		vita_sgx_wr32(vdev, cb + EUR_CR_EVENT_PDS_ENABLE2, 0U);
++		vita_sgx_wr32(vdev, cb + EUR_CR_USE_G0, 0U);
++		vita_sgx_wr32(vdev, cb + EUR_CR_USE_G1, 0U);
++		vita_sgx_wr32(vdev, cb + EUR_CR_DMS_CTRL, SGX_VITA_DMS_CTRL);
++		vita_sgx_wr32(vdev, cb + EUR_CR_PDS, 0x00000040U);
++		vita_sgx_wr32(vdev, cb + EUR_CR_PDS_DMS_CTRL2, 0U);
++		vita_sgx_wr32(vdev, cb + EUR_CR_TSP_CONFIG, 0x00000010U);
++		vita_sgx_wr32(vdev, cb + EUR_CR_DCU_CTRL, 0U);
++		vita_sgx_wr32(vdev, cb + EUR_CR_TCU_CTRL, 0x000005E0U);
++		vita_sgx_wr32(vdev, cb + EUR_CR_DCU_PCTRL, 0x0000FFFFU);
++		vita_sgx_wr32(vdev, cb + EUR_CR_USE_CTRL, SGX_VITA_USE_CTRL);
++		vita_sgx_wr32(vdev, cb + EUR_CR_USE_MOE, 0x00000100U);
++		vita_sgx_wr32(vdev, cb + EUR_CR_USE_CACHE_CTRL, 0U);
++		vita_sgx_wr32(vdev, cb + EUR_CR_USE_CODE_BASE_0, code_base0);
++		vita_sgx_wr32(vdev, cb + EUR_CR_USE_CODE_BASE_4, code_base0);
++	}
++
++	vita_sgx_bif_invalidate_tlb(vdev);
++	vita_sgx_3d_clocks_auto(vdev);
++
++	/* Keep TWOD_COMPLETE and PIXELBE_END_RENDER armed only on Hydra Master */
++	writel(0U, vdev->sgx_regs + EUR_CR_EVENT_HOST_ENABLE);
++	writel(SGX_EVT_MASTER_INTERRUPT | SGX_EVT_TWOD_COMPLETE |
++	       SGX_EVT_PIXELBE_END_RENDER,
++	       vdev->sgx_regs + EUR_CR_MASTER_EVENT_HOST_ENABLE);
++	wmb();
++}
++
++/* Verified SGX543MP4+ rev 216 USSE & PDS static shader/event programs */
++static const u32 sgx543_usse_ptoff_dummy[2] = {
++	0x00000000U, 0xFA4C0700U
++};
++
++static const u32 sgx543_usse_eor[8] = {
++	0x00000000U, 0xFA440700U, 0x00000000U, 0xFCA00000U,
++	0x00200000U, 0xFCA00000U, 0x81200000U, 0xFB260000U
++};
++
++static const u32 sgx543_usse_frag_solid[14] = {
++	0x00000000U, 0xFA440700U, 0x00000000U, 0xFCA00000U,
++	0x30400001U, 0x00802100U, 0x30400001U, 0x00800080U,
++	0x30000000U, 0x00802100U, 0x30000000U, 0x00800080U,
++	0x001D8002U, 0x40840C3DU
++};
++
++static const u32 sgx543_usse_frag_gradient[18] = {
++	0x00000000U, 0xFA440700U, 0xF0900000U, 0x00800084U,
++	0xD0040040U, 0x00810104U, 0x408020C0U, 0x00822100U,
++	0x00842082U, 0x08A44184U, 0x500020C0U, 0x00830080U,
++	0x504420C0U, 0x00830080U, 0x00600000U, 0xFCA0F1C0U,
++	0x001D8002U, 0x40840C3DU
++};
++
++static const u32 sgx543_usse_frag_3d_tunnel[44] = {
++	0x00000000U, 0xFA440700U, 0xF0900001U, 0x00800084U,
++	0xF0940001U, 0x00802104U, 0x00D5C28FU, 0xFCA0F0F0U,
++	0x00C02083U, 0x00800080U, 0x00D42083U, 0x00800080U,
++	0x00600181U, 0x30800200U, 0x00E00000U, 0xFCA0F180U,
++	0x700030C0U, 0x00820080U, 0x300020C0U, 0x00800100U,
++	0x304420C0U, 0x00800088U, 0x00042000U, 0x08A44184U,
++	0x00442041U, 0x08A44084U, 0x50000103U, 0x00830088U,
++	0x50040103U, 0x00830108U, 0x50401103U, 0x00830088U,
++	0x10D030C0U, 0x00810100U, 0x10043000U, 0x008100C0U,
++	0x10143000U, 0x00810140U, 0x10443040U, 0x008100C0U,
++	0x00600000U, 0xFCA0F1C0U, 0x001D8002U, 0x40840C3DU
++};
++
++static const u32 sgx543_pds_pixelevent[25] = {
++	0x02000100U, 0x00000000U, 0x01000080U, 0x00000000U,
++	0x00000000U, 0x00000000U, 0x00000000U, 0xFFFEFFFFU,
++	0x00000100U, 0x00030000U, 0x00020000U, 0x00000000U,
++	0x93800003U, 0x07020185U, 0xAF000000U, 0x9480000BU,
++	0xCF088230U, 0x87600000U, 0xCF800630U, 0xC7600830U,
++	0x10000A60U, 0x07600B05U, 0xAF000000U, 0x07041185U,
++	0xAF000000U
++};
++
++static void vita_sgx_write_words(void __iomem *dst, const u32 *src, size_t n)
++{
++	size_t i;
++
++	for (i = 0; i < n; i++)
++		writel(src[i], dst + i * 4U);
++}
++
++static void vita_sgx_init_3d_programs(struct vita_drm_device *vdev)
++{
++	if (!vdev->threed_cpu)
++		return;
++
++	memset_io(vdev->threed_cpu, 0, SGX_3D_CTRL_BYTES);
++
++	/* USSE code layout inside SGX_3D_CTRL_VA (64-byte aligned offsets):
++	 * +0x0000: PTOff / Dummy (exe=0x00)
++	 * +0x0040: EndOfRender   (exe=0x08)
++	 * +0x0080: EndOfTile     (exe=0x10, patched per render)
++	 * +0x0100: Solid shader  (exe=0x20)
++	 * +0x0180: Gradient      (exe=0x30)
++	 * +0x0200: 3D Tunnel     (exe=0x40)
++	 */
++	vita_sgx_write_words(vdev->threed_cpu + 0x0000U,
++			     sgx543_usse_ptoff_dummy,
++			     ARRAY_SIZE(sgx543_usse_ptoff_dummy));
++	vita_sgx_write_words(vdev->threed_cpu + 0x0040U,
++			     sgx543_usse_eor,
++			     ARRAY_SIZE(sgx543_usse_eor));
++	vita_sgx_write_words(vdev->threed_cpu + 0x0100U,
++			     sgx543_usse_frag_solid,
++			     ARRAY_SIZE(sgx543_usse_frag_solid));
++	vita_sgx_write_words(vdev->threed_cpu + 0x0180U,
++			     sgx543_usse_frag_gradient,
++			     ARRAY_SIZE(sgx543_usse_frag_gradient));
++	vita_sgx_write_words(vdev->threed_cpu + 0x0200U,
++			     sgx543_usse_frag_3d_tunnel,
++			     ARRAY_SIZE(sgx543_usse_frag_3d_tunnel));
++
++	vita_sgx_write_words(vdev->threed_cpu + SGX_3D_PDS_PIXEV_OFF,
++			     sgx543_pds_pixelevent,
++			     ARRAY_SIZE(sgx543_pds_pixelevent));
++
++	vdev->rgn_cached_w = 0;
++	vdev->rgn_cached_h = 0;
++	vdev->rgn_cached_flags = 0;
++	vdev->rgn_cached_size = 0;
++	wmb();
 +}
 +
 +static int vita_sgx_init_locked(struct vita_drm_device *vdev)
@@ -1412,8 +1872,10 @@ index 000000000..2bd9cfd09
 +			vdev->blit_scratch_cpu = dma_alloc_wc(drm_dev, SGX_BLIT_SCRATCH_BYTES,
 +							      &vdev->blit_scratch_dma, GFP_KERNEL);
 +		}
++		if (!vdev->threed_cpu)
++			vdev->threed_cpu = ioremap_wc(SGX_3D_CTRL_PA, SGX_3D_CTRL_BYTES);
 +		if (!vdev->pd_cpu || !vdev->pt_cdram_cpu ||
-+		    !vdev->pt_dram_cpu || !vdev->upload_cpu)
++		    !vdev->pt_dram_cpu || !vdev->upload_cpu || !vdev->threed_cpu)
 +			return -ENOMEM;
 +	}
 +
@@ -1451,32 +1913,12 @@ index 000000000..2bd9cfd09
 +
 +	wmb();
 +
-+	writel(0x00000000U, vdev->sgx_regs + EUR_CR_MASTER_BIF_CTRL);
-+	writel(0x00000000U, vdev->sgx_regs + EUR_CR_MASTER_BIF_BANK_SET);
-+	writel(0x00000000U, vdev->sgx_regs + EUR_CR_MASTER_BIF_BANK0);
-+	writel((u32)vdev->pd_dma & 0xFFFFF000U,
-+	       vdev->sgx_regs + EUR_CR_MASTER_BIF_DIR_LIST_BASE0);
-+
-+	writel(0x00000000U, vdev->sgx_regs + EUR_CR_BIF_CTRL);
-+	writel(0x00000000U, vdev->sgx_regs + EUR_CR_BIF_BANK_SET);
-+	writel(0x00000000U, vdev->sgx_regs + EUR_CR_BIF_BANK0);
-+	writel((u32)vdev->pd_dma & 0xFFFFF000U,
-+	       vdev->sgx_regs + EUR_CR_BIF_DIR_LIST_BASE0);
-+	writel((u32)vdev->pd_dma & 0xFFFFF000U,
-+	       vdev->sgx_regs + EUR_CR_BIF_DIR_LIST_BASE7);
-+
-+	vita_sgx_bif_invalidate_tlb(vdev);
-+
-+	/* Keep TWOD_COMPLETE interrupt armed on Hydra Master & Core */
-+	writel(SGX_EVT_MASTER_INTERRUPT | SGX_EVT_TWOD_COMPLETE,
-+	       vdev->sgx_regs + EUR_CR_MASTER_EVENT_HOST_ENABLE);
-+	writel(SGX_EVT_MASTER_INTERRUPT | SGX_EVT_TWOD_COMPLETE,
-+	       vdev->sgx_regs + EUR_CR_EVENT_HOST_ENABLE);
-+	wmb();
++	vita_sgx_init_3d_programs(vdev);
++	vita_sgx_restore_mmu_and_3d_regs(vdev);
 +
 +	vdev->sgx_online = true;
 +	dev_info(drm_dev,
-+		 "SGX543MP4+ PTLA 2D & BIF MMU online (CORE_ID=0x%08x REV=0x%08x irq=%d)\n",
++		 "SGX543MP4+ PTLA 2D, 3D ISP/USSE & BIF MMU online (CORE_ID=0x%08x REV=0x%08x irq=%d)\n",
 +		 vdev->core_id, vdev->core_rev, vdev->sgx_irq);
 +	return 0;
 +}
@@ -1506,6 +1948,11 @@ index 000000000..2bd9cfd09
 +	if (vdev->sgx_online && vdev->sgx_irq > 0)
 +		free_irq(vdev->sgx_irq, vdev);
 +	vdev->sgx_online = false;
++
++	if (vdev->threed_cpu) {
++		iounmap(vdev->threed_cpu);
++		vdev->threed_cpu = NULL;
++	}
 +
 +	if (vdev->blit_scratch_cpu) {
 +		dma_free_wc(vdev->drm.dev, SGX_BLIT_SCRATCH_BYTES,
@@ -1559,7 +2006,8 @@ index 000000000..2bd9cfd09
 +	u32 ptla_st, bif_st;
 +
 +	atomic_set(&vdev->sgx_storm, 0);
-+	writel(SGX_EVT_MASTER_INTERRUPT | SGX_EVT_TWOD_COMPLETE,
++	writel(SGX_EVT_MASTER_INTERRUPT | SGX_EVT_TWOD_COMPLETE |
++	       SGX_EVT_PIXELBE_END_RENDER,
 +	       vdev->sgx_regs + EUR_CR_MASTER_EVENT_HOST_ENABLE);
 +	writel(SGX_EVT_MASTER_INTERRUPT | SGX_EVT_TWOD_COMPLETE,
 +	       vdev->sgx_regs + EUR_CR_EVENT_HOST_ENABLE);
@@ -1603,13 +2051,8 @@ index 000000000..2bd9cfd09
 +				    bif_st,
 +				    readl(vdev->sgx_regs + EUR_CR_MASTER_BIF_FAULT));
 +		vita_sgx_hw_start_reset(vdev);
-+		writel((u32)vdev->pd_dma & 0xFFFFF000U,
-+		       vdev->sgx_regs + EUR_CR_MASTER_BIF_DIR_LIST_BASE0);
-+		writel((u32)vdev->pd_dma & 0xFFFFF000U,
-+		       vdev->sgx_regs + EUR_CR_BIF_DIR_LIST_BASE0);
-+		writel((u32)vdev->pd_dma & 0xFFFFF000U,
-+		       vdev->sgx_regs + EUR_CR_BIF_DIR_LIST_BASE7);
-+		vita_sgx_bif_invalidate_tlb(vdev);
++		vita_sgx_restore_mmu_and_3d_regs(vdev);
++		vdev->rgn_cached_w = 0;
 +		return -EFAULT;
 +	}
 +
@@ -1694,6 +2137,9 @@ index 000000000..2bd9cfd09
 +		break;
 +	case VITA_PARAM_PTLA_IRQS:
 +		arg->value = (u32)atomic_read(&vdev->twod_irqs);
++		break;
++	case VITA_PARAM_3D_IRQS:
++		arg->value = (u32)atomic_read(&vdev->threed_irqs);
 +		break;
 +	case VITA_PARAM_PANEL_TYPE:
 +		arg->value = (u32)vdev->panel;
@@ -2145,12 +2591,707 @@ index 000000000..2bd9cfd09
 +	return ret;
 +}
 +
++/* -------------------------------------------------------------------------- */
++/* PowerVR SGX543MP4+ 3D Tile, ISP, PDS, USSE & PBE Render Pipeline           */
++/* -------------------------------------------------------------------------- */
++
++static u32 vita_u32_to_f32_bits(u32 v)
++{
++	unsigned int msb;
++	u32 mant;
++
++	if (v == 0U)
++		return 0U;
++	msb = (unsigned int)fls(v) - 1U;
++	if (msb <= 23U)
++		mant = (v << (23U - msb)) & 0x007FFFFFU;
++	else
++		mant = (v >> (msb - 23U)) & 0x007FFFFFU;
++	return ((127U + msb) << 23) | mant;
++}
++
++static void sgx543_write_limm(void __iomem *dst, u32 reg_idx, u32 val)
++{
++	u32 w0 = (reg_idx << 21) | (val & 0x001FFFFFU);
++	u32 w1 = 0xFCA00000U | (((val >> 21) & 0x1FU) << 4) |
++		 (((val >> 26) & 0x3FU) << 12);
++
++	writel(w0, dst + 0U);
++	writel(w1, dst + 4U);
++}
++
++static void vita_3d_calc_mtiles(u32 width, u32 height,
++				u32 *out_tiles_x, u32 *out_tiles_y,
++				u32 *out_mtiles, u32 *out_t_mtx, u32 *out_t_mty,
++				u32 *out_mtile1, u32 *out_mtile2,
++				u32 *out_stride, u32 *out_screen,
++				u32 *out_rgn_bytes)
++{
++	u32 tx = DIV_ROUND_UP(width, 32U);
++	u32 ty = DIV_ROUND_UP(height, 32U);
++	u32 mt, t_mtx, t_mty, mt1, mt2;
++
++	if ((width * height) > (640U * 480U)) {
++		mt = 4U;
++		t_mtx = ALIGN(DIV_ROUND_UP(tx, 4U), 4U);
++		t_mty = ALIGN(DIV_ROUND_UP(ty, 4U), 4U);
++		mt1 = (1U << 31) | (t_mtx << 22) | ((2U * t_mtx) << 12) | (3U * t_mtx);
++		mt2 = (t_mty << 22) | ((2U * t_mty) << 12) | (3U * t_mty);
++	} else {
++		mt = 2U;
++		t_mtx = ALIGN(DIV_ROUND_UP(tx, 2U), 4U);
++		t_mty = ALIGN(DIV_ROUND_UP(ty, 2U), 4U);
++		mt1 = (t_mtx << 22) | (t_mtx << 12) | t_mtx;
++		mt2 = (t_mty << 22) | (t_mty << 12) | t_mty;
++	}
++
++	*out_tiles_x = tx;
++	*out_tiles_y = ty;
++	*out_mtiles = mt;
++	*out_t_mtx = t_mtx;
++	*out_t_mty = t_mty;
++	*out_mtile1 = mt1;
++	*out_mtile2 = mt2;
++	*out_stride = t_mtx * t_mty;
++	*out_screen = ((ty - 1U) << 12) | (tx - 1U);
++	*out_rgn_bytes = (mt * t_mtx) * (mt * t_mty) * 12U;
++}
++
++static void vita_3d_build_sw_regions(struct vita_drm_device *vdev,
++				     u32 tiles_x, u32 tiles_y,
++				     u32 mtiles, u32 t_mtx, u32 t_mty,
++				     bool single_core)
++{
++	u32 num_mt = mtiles * mtiles;
++	u32 mt, ly, lx, c, idx = 0;
++
++	for (mt = 0; mt < num_mt; mt++) {
++		u32 mtx = mt % mtiles;
++		u32 mty = mt / mtiles;
++
++		for (ly = 0; ly < t_mty; ly++) {
++			for (lx = 0; lx < t_mtx; lx++) {
++				u32 tx = mtx * t_mtx + lx;
++				u32 ty = mty * t_mty + ly;
++				u32 w0 = ((tx & 0xFFU) << 16) |
++					 (ty & 0xFFU) |
++					 0x00000400U | /* EMPTY */
++					 ((mt & 0xFU) << 12);
++
++				if (!single_core)
++					w0 |= ((mt & 3U) << 24);
++				if (mt == 0U)
++					w0 |= 0x04000000U; /* FIRSTMACROTILE */
++				if (tx >= tiles_x || ty >= tiles_y)
++					w0 |= 0x00000200U; /* INVALID */
++				if (lx == (t_mtx - 1U) && ly == (t_mty - 1U)) {
++					w0 |= 0x10000000U; /* LASTINMACROTILE */
++					if (mt == (num_mt - 1U))
++						w0 |= 0x80000000U; /* LASTREGION */
++				}
++
++				for (c = 0; c < 4U; c++) {
++					void __iomem *rgn = vdev->threed_cpu +
++							    SGX_3D_RGN_OFF(c) +
++							    idx * 12U;
++					writel(w0, rgn + 0U);
++					writel(0U, rgn + 4U);
++					writel(0U, rgn + 8U);
++				}
++				idx++;
++			}
++		}
++	}
++	wmb();
++}
++
++static int vita_3d_prepare_regions_locked(struct vita_drm_device *vdev,
++					  u32 width, u32 height, u32 flags,
++					  u32 *out_tiles_x, u32 *out_tiles_y,
++					  u32 *out_mtile1, u32 *out_mtile2,
++					  u32 *out_stride, u32 *out_rgn_bytes)
++{
++	u32 tiles_x, tiles_y, mtiles, t_mtx, t_mty;
++	u32 mtile1, mtile2, stride, screen, rgn_bytes;
++	u32 rgn_flags = flags & (VITA_3D_FLAG_SINGLE_CORE | VITA_3D_FLAG_SW_RGNHDR);
++	bool single_core = !!(flags & VITA_3D_FLAG_SINGLE_CORE);
++	bool use_sw = !!(flags & VITA_3D_FLAG_SW_RGNHDR) || single_core;
++	unsigned int c, spin;
++	const char *mode_str = "hw-te";
++
++	vita_3d_calc_mtiles(width, height, &tiles_x, &tiles_y, &mtiles,
++			    &t_mtx, &t_mty, &mtile1, &mtile2, &stride,
++			    &screen, &rgn_bytes);
++	if (rgn_bytes > 0x8000U)
++		return -EINVAL;
++
++	*out_tiles_x = tiles_x;
++	*out_tiles_y = tiles_y;
++	*out_mtile1 = mtile1;
++	*out_mtile2 = mtile2;
++	*out_stride = stride;
++	*out_rgn_bytes = rgn_bytes;
++
++	if (flags & VITA_3D_FLAG_FASTSCALE)
++		return 0;
++
++	if (vdev->rgn_cached_w == width &&
++	    vdev->rgn_cached_h == height &&
++	    vdev->rgn_cached_flags == rgn_flags &&
++	    vdev->rgn_cached_size == rgn_bytes)
++		return 0;
++
++	for (c = 0; c < 4U; c++)
++		memset_io(vdev->threed_cpu + SGX_3D_RGN_OFF(c), 0, rgn_bytes);
++	wmb();
++
++	/* Keep all 4 slave cores bus-enabled; never write 0 to MASTER_CORE */
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_CORE, 3U);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_TE_AA, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_TE_MTILE, stride);
++	vita_sgx_wr32(vdev, EUR_CR_TE_AA, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_TE_MTILE1, mtile1);
++	vita_sgx_wr32(vdev, EUR_CR_TE_MTILE2, mtile2);
++	vita_sgx_wr32(vdev, EUR_CR_TE_SCREEN, screen);
++	vita_sgx_wr32(vdev, EUR_CR_TE_MTILE, stride);
++	vita_sgx_wr32(vdev, EUR_CR_TE_PSG, 0U);
++
++	for (c = 0; c < 4U; c++) {
++		u32 cb = SGX_CORE_BASE(c);
++
++		vita_sgx_wr32(vdev, cb + EUR_CR_TE_AA, 0U);
++		vita_sgx_wr32(vdev, cb + EUR_CR_TE_MTILE1, mtile1);
++		vita_sgx_wr32(vdev, cb + EUR_CR_TE_MTILE2, mtile2);
++		vita_sgx_wr32(vdev, cb + EUR_CR_TE_SCREEN, screen);
++		vita_sgx_wr32(vdev, cb + EUR_CR_TE_MTILE, stride);
++		vita_sgx_wr32(vdev, cb + EUR_CR_TE_PSG, 0U);
++		vita_sgx_wr32(vdev, cb + EUR_CR_TE_PSGREGION_BASE,
++			      SGX_3D_CTRL_VA + SGX_3D_RGN_OFF(c));
++	}
++
++	if (!use_sw) {
++		vita_sgx_wr32(vdev, EUR_CR_EVENT_HOST_CLEAR2,
++			      SGX_EVT2_TE_RGNHDR_INIT_DONE);
++		vita_sgx_wr32(vdev, EUR_CR_MASTER_EVENT_HOST_CLEAR2,
++			      SGX_EVT2_TE_RGNHDR_INIT_DONE);
++		vita_sgx_wr32(vdev, EUR_CR_TE_RGNHDR_INIT, 1U);
++		for (spin = 0; spin < 800U; spin++) {
++			u32 st2 = vita_sgx_rd32(vdev, EUR_CR_MASTER_EVENT_STATUS2) |
++				  vita_sgx_rd32(vdev, EUR_CR_EVENT_STATUS2);
++
++			if (st2 & SGX_EVT2_TE_RGNHDR_INIT_DONE)
++				break;
++			udelay(5);
++		}
++		vita_sgx_wr32(vdev, EUR_CR_EVENT_HOST_CLEAR2,
++			      SGX_EVT2_TE_RGNHDR_INIT_DONE);
++		vita_sgx_wr32(vdev, EUR_CR_MASTER_EVENT_HOST_CLEAR2,
++			      SGX_EVT2_TE_RGNHDR_INIT_DONE);
++		vita_sgx_slc_flush_inv(vdev);
++		rmb();
++	}
++
++	if (use_sw ||
++	    readl(vdev->threed_cpu + SGX_3D_RGN_OFF(0)) == 0U ||
++	    readl(vdev->threed_cpu + SGX_3D_RGN_OFF(1)) == 0U ||
++	    readl(vdev->threed_cpu + SGX_3D_RGN_OFF(2)) == 0U ||
++	    readl(vdev->threed_cpu + SGX_3D_RGN_OFF(3)) == 0U) {
++		mode_str = use_sw ? "sw-explicit" : "sw-fallback";
++		vita_3d_build_sw_regions(vdev, tiles_x, tiles_y, mtiles,
++					 t_mtx, t_mty, single_core);
++	}
++
++	if (!vdev->rgn_logged) {
++		void __iomem *r0 = vdev->threed_cpu + SGX_3D_RGN_OFF(0);
++		void __iomem *r3 = vdev->threed_cpu + SGX_3D_RGN_OFF(3);
++
++		dev_info(vdev->drm.dev,
++			 "SGX543 3D region headers (%s): c0[0]=0x%08x c0[1]=0x%08x c3[0]=0x%08x (%ux%u, %u bytes)\n",
++			 mode_str, readl(r0 + 0U), readl(r0 + 12U),
++			 readl(r3 + 0U), width, height, rgn_bytes);
++		vdev->rgn_logged = true;
++	}
++
++	vdev->rgn_cached_w = width;
++	vdev->rgn_cached_h = height;
++	vdev->rgn_cached_flags = rgn_flags;
++	vdev->rgn_cached_size = rgn_bytes;
++	return 0;
++}
++
++static void vita_sgx_invalidate_3d_caches(struct vita_drm_device *vdev)
++{
++	unsigned int spin, c;
++
++	vita_sgx_slc_flush_inv(vdev);
++
++	vita_sgx_wr32(vdev, EUR_CR_TSP_PARAMETER_CACHE, 1U);
++
++	vita_sgx_wr32(vdev, EUR_CR_EVENT_HOST_CLEAR2, SGX_EVT2_DCU_INVALCOMPLETE);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_EVENT_HOST_CLEAR2, SGX_EVT2_DCU_INVALCOMPLETE);
++	vita_sgx_wr32(vdev, EUR_CR_DCU_ICTRL, 1U);
++	for (spin = 0; spin < 400U; spin++) {
++		u32 st2 = vita_sgx_rd32(vdev, EUR_CR_MASTER_EVENT_STATUS2) |
++			  vita_sgx_rd32(vdev, EUR_CR_EVENT_STATUS2);
++
++		if (st2 & SGX_EVT2_DCU_INVALCOMPLETE)
++			break;
++		udelay(2);
++	}
++	vita_sgx_wr32(vdev, EUR_CR_EVENT_HOST_CLEAR2, SGX_EVT2_DCU_INVALCOMPLETE);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_EVENT_HOST_CLEAR2, SGX_EVT2_DCU_INVALCOMPLETE);
++
++	vita_sgx_wr32(vdev, EUR_CR_EVENT_HOST_CLEAR, SGX_EVT_TCU_INVALCOMPLETE);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_EVENT_HOST_CLEAR, SGX_EVT_TCU_INVALCOMPLETE);
++	vita_sgx_wr32(vdev, EUR_CR_TCU_ICTRL, 1U);
++	for (spin = 0; spin < 400U; spin++) {
++		u32 st = vita_sgx_rd32(vdev, EUR_CR_MASTER_EVENT_STATUS) |
++			 vita_sgx_rd32(vdev, EUR_CR_EVENT_STATUS);
++
++		if (st & SGX_EVT_TCU_INVALCOMPLETE)
++			break;
++		udelay(2);
++	}
++	vita_sgx_wr32(vdev, EUR_CR_EVENT_HOST_CLEAR, SGX_EVT_TCU_INVALCOMPLETE);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_EVENT_HOST_CLEAR, SGX_EVT_TCU_INVALCOMPLETE);
++	(void)vita_sgx_rd32(vdev, SGX_CORE_BASE(0) + 0x0B7CU);
++
++	vita_sgx_wr32(vdev, EUR_CR_USE_CACHE, 1U);
++	for (c = 0; c < 4U; c++)
++		vita_sgx_wr32(vdev, SGX_CORE_BASE(c) + EUR_CR_USE_CACHE, 1U);
++
++	vita_sgx_wr32(vdev, EUR_CR_PDS_CACHE_HOST_CLEAR, 0x1FU);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_PDS_CACHE_HOST_CLEAR, 0x1FU);
++	vita_sgx_wr32(vdev, EUR_CR_PDS_INV0, 1U);
++	vita_sgx_wr32(vdev, EUR_CR_PDS_INV1, 1U);
++	vita_sgx_wr32(vdev, EUR_CR_PDS_INV3, 1U);
++	vita_sgx_wr32(vdev, EUR_CR_PDS_INV_CSC, 1U);
++	for (spin = 0; spin < 400U; spin++) {
++		u32 pst = vita_sgx_rd32(vdev, EUR_CR_MASTER_PDS_CACHE_STATUS) |
++			  vita_sgx_rd32(vdev, EUR_CR_PDS_CACHE_STATUS);
++
++		if ((pst & 0x5U) == 0x5U)
++			break;
++		udelay(2);
++	}
++	vita_sgx_wr32(vdev, EUR_CR_PDS_CACHE_HOST_CLEAR, 0x1FU);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_PDS_CACHE_HOST_CLEAR, 0x1FU);
++}
++
++static int vita_3d_render_locked(struct vita_drm_device *vdev,
++				 const struct drm_vita_3d_render *req,
++				 u32 dst_va, u32 bpp)
++{
++	u32 tiles_x, tiles_y, mtile1, mtile2, mtile_stride, rgn_bytes;
++	u32 stride_pixels = req->dst_stride / bpp;
++	u32 pbe_fmt, pbe_words[6];
++	u32 shader_off, trc_blocks, dms_info;
++	u32 pds_sa[20], pds_prim[7], bgobj[17];
++	size_t pds_prim_words;
++	u32 sa_va = SGX_3D_CTRL_VA + SGX_3D_PDS_SA_OFF;
++	u32 prim_va = SGX_3D_CTRL_VA + SGX_3D_PDS_PRIM_OFF;
++	u32 pixev_va = SGX_3D_CTRL_VA + SGX_3D_PDS_PIXEV_OFF;
++	u32 bgobj_va = SGX_3D_CTRL_VA + SGX_3D_BGOBJ_OFF;
++	u32 bgobj_tag = (((bgobj_va - VITA_CDRAM_BASE) >> 4) & 0x00FFFFFFU) |
++			(2U << 24);
++	bool fastscale = !!(req->flags & VITA_3D_FLAG_FASTSCALE);
++	bool proc_empty = fastscale || !!(req->flags & VITA_3D_FLAG_PROCESS_EMPTY);
++	u32 isp_render_type = fastscale ? 3U : 0U;
++	u32 ipf_misc = 0x000F0000U | (proc_empty ? 0x00000100U : 0U);
++	u32 rendbox2, rendbox2_hw, rgn_base0, bif_st, core_bif = 0U;
++	void __iomem *eot_dst = vdev->threed_cpu + 0x0080U;
++	int before_3d, ret = 0;
++	unsigned int i, c;
++
++	if ((stride_pixels & 1U) != 0U || stride_pixels < req->width)
++		return -EINVAL;
++
++	if (req->dst_fmt == VITA_PTLA_FMT_ARGB8888)
++		pbe_fmt = 0x00110000U; /* PACKMODE_U8888 | SWIZ_ARGB | COUNT=256 */
++	else if (req->dst_fmt == VITA_PTLA_FMT_RGB565)
++		pbe_fmt = 0x30110000U; /* PACKMODE_R5G6B5 | SWIZ_RGB | COUNT=256 */
++	else
++		return -EINVAL;
++
++	switch (req->shader_id) {
++	case VITA_3D_SHADER_SOLID:
++		shader_off = 0x0100U;
++		trc_blocks = 1U;
++		dms_info = 0x08038000U;
++		break;
++	case VITA_3D_SHADER_GRADIENT:
++		shader_off = 0x0180U;
++		trc_blocks = 2U;
++		dms_info = (req->flags & VITA_3D_FLAG_POS3D) ?
++			   0x1A438000U : 0x13438000U;
++		break;
++	case VITA_3D_SHADER_TUNNEL:
++		shader_off = 0x0200U;
++		trc_blocks = 2U;
++		dms_info = 0x1A438000U;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	atomic_set(&vita_sgx_mmio_aborts, 0);
++	atomic_inc(&vita_sgx_mmio_guard);
++	vita_sgx_3d_clocks_on(vdev);
++
++	/*
++	 * Mask host interrupts while synchronous TE_RGNHDR_INIT, DCU_ICTRL,
++	 * and TCU_ICTRL operations poll EVENT_STATUS / EVENT_STATUS2 directly.
++	 */
++	vita_sgx_wr32(vdev, EUR_CR_EVENT_HOST_ENABLE, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_EVENT_HOST_ENABLE2, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_EVENT_HOST_ENABLE, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_EVENT_HOST_ENABLE2, 0U);
++
++	if (!vdev->threed_logged) {
++		dev_info(vdev->drm.dev,
++			 "SGX543 3D clocks online: m_clk=0x%08x c0_clk=0x%08x use_ctrl=0x%08x dms_ctrl=0x%08x\n",
++			 vita_sgx_rd32(vdev, EUR_CR_MASTER_CLKGATESTATUS),
++			 vita_sgx_rd32(vdev, SGX_CORE_BASE(0) + EUR_CR_CLKGATESTATUS),
++			 vita_sgx_rd32(vdev, SGX_CORE_BASE(0) + EUR_CR_USE_CTRL),
++			 vita_sgx_rd32(vdev, SGX_CORE_BASE(0) + EUR_CR_DMS_CTRL));
++		vdev->threed_logged = true;
++	}
++
++	ret = vita_3d_prepare_regions_locked(vdev, req->width, req->height,
++					     req->flags, &tiles_x, &tiles_y,
++					     &mtile1, &mtile2, &mtile_stride,
++					     &rgn_bytes);
++	if (ret)
++		goto out_clocks;
++
++	if (atomic_read(&vita_sgx_mmio_aborts) > 0) {
++		ret = -EIO;
++		goto out_clocks;
++	}
++
++	rendbox2 = ((tiles_x - 1U) << 16) | (tiles_y - 1U);
++	rendbox2_hw = fastscale ? rendbox2 : 0U;
++	rgn_base0 = fastscale ? 0U : (SGX_3D_CTRL_VA + SGX_3D_RGN_OFF(0));
++
++	/* 1. Patch EndOfTile USSE program (+0x0080) for target CDRAM surface */
++	pbe_words[0] = pbe_fmt;
++	pbe_words[1] = dst_va & ~0x3U;
++	pbe_words[2] = (stride_pixels - 1U) >> 1;
++	pbe_words[3] = 0U;
++	pbe_words[4] = 0U;
++	pbe_words[5] = ((req->height - 1U) << 12) | (req->width - 1U);
++
++	writel(0x00000000U, eot_dst + 0U);
++	writel(0xFA440700U, eot_dst + 4U);
++	for (i = 0; i < 6U; i++)
++		sgx543_write_limm(eot_dst + 8U + i * 8U, i, pbe_words[i]);
++	writel(0x01200082U, eot_dst + 56U);
++	writel(0xFB240000U, eot_dst + 60U);
++
++	/* 2. Write Secondary PDS program (+0x1100): DOUTA sa0..sa3 + dummy USSE kick */
++	memset(pds_sa, 0, sizeof(pds_sa));
++	pds_sa[4]  = req->uniforms[0];
++	pds_sa[5]  = 0x00000000U;
++	pds_sa[6]  = req->uniforms[1];
++	pds_sa[7]  = 0x00000100U;
++	pds_sa[8]  = req->uniforms[2];
++	pds_sa[9]  = 0x00000200U;
++	pds_sa[10] = req->uniforms[3];
++	pds_sa[11] = 0x00000300U;
++	pds_sa[12] = 0x070001A5U;
++	pds_sa[13] = 0x070581A6U;
++	pds_sa[14] = 0x07601B06U;
++	pds_sa[15] = 0x070981A6U;
++	pds_sa[16] = 0x07602B06U;
++	pds_sa[17] = 0x07602B06U;
++	pds_sa[18] = 0x07602B06U;
++	pds_sa[19] = 0xAF000000U;
++	vita_sgx_write_words(vdev->threed_cpu + SGX_3D_PDS_SA_OFF,
++			     pds_sa, ARRAY_SIZE(pds_sa));
++
++	/* 3. Write Primary PDS program (+0x1200): KickOnly (Solid) or TC0/Pos3D */
++	memset(pds_prim, 0, sizeof(pds_prim));
++	pds_prim[0] = (trc_blocks << 24) | ((shader_off >> 3) << 4);
++	if (req->shader_id == VITA_3D_SHADER_SOLID) {
++		pds_prim[1] = 0x00000002U; /* MODE_PARALLEL | SDSOFT */
++		pds_prim[4] = 0x070001B5U; /* DOUTU */
++		pds_prim[5] = 0xAF000000U; /* HALT */
++		pds_prim_words = 6U;
++	} else {
++		pds_prim[1] = 0x00000006U; /* ITERATORSDEPENDENCY | MODE_PARALLEL | SDSOFT */
++		pds_prim[3] = (req->flags & VITA_3D_FLAG_POS3D) ?
++			      0x0F80D00FU : 0x0E40000FU;
++		pds_prim[4] = 0x070001B5U; /* DOUTU */
++		pds_prim[5] = 0x07040C02U; /* DOUTI */
++		pds_prim[6] = 0xAF000000U; /* HALT */
++		pds_prim_words = 7U;
++	}
++	vita_sgx_write_words(vdev->threed_cpu + SGX_3D_PDS_PRIM_OFF,
++			     pds_prim, pds_prim_words);
++
++	/* 4. Write Sony SceGpuEs4 17-dword Hardware Background Object (+0x2000) */
++	bgobj[0]  = ((sa_va >> 4) & 0x07FFFFFFU) | (3U << 27);
++	bgobj[1]  = dms_info;
++	bgobj[2]  = ((prim_va >> 4) & 0x07FFFFFFU) | (1U << 27);
++	bgobj[3]  = 0x00000000U; /* U0 = 0.0f */
++	bgobj[4]  = 0x00000000U; /* V0 = 0.0f */
++	bgobj[5]  = vita_u32_to_f32_bits(req->width);  /* U1 = width */
++	bgobj[6]  = 0x00000000U; /* V1 = 0.0f */
++	bgobj[7]  = 0x00000000U; /* U2 = 0.0f */
++	bgobj[8]  = vita_u32_to_f32_bits(req->height); /* V2 = height */
++	bgobj[9]  = 0x00000002U; /* EURASIA_PARAM_VF_TSP_SIZE = 2 */
++	bgobj[10] = 0x00000000U;
++	bgobj[11] = 0x40004000U; /* X0 = 0, Y0 = 0 (+1024 in 12.4) */
++	bgobj[12] = 0x3F800000U; /* 1.0f */
++	bgobj[13] = (((req->width + 1024U) << 4) << 16) | 0x4000U;
++	bgobj[14] = 0x3F800000U; /* 1.0f */
++	bgobj[15] = 0x40000000U | ((req->height + 1024U) << 4);
++	bgobj[16] = 0x3F800000U; /* 1.0f */
++	vita_sgx_write_words(vdev->threed_cpu + SGX_3D_BGOBJ_OFF,
++			     bgobj, ARRAY_SIZE(bgobj));
++	wmb();
++
++	/* 5. Program broadcast + per-core 3D registers (KickRender / KickTransferRender) */
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_CORE, 3U);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_MP_TILE, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_DPM_3D_DEALLOCATE, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_DPM_PARTIAL_RENDER, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_USE_CTRL, SGX_VITA_USE_CTRL);
++	vita_sgx_wr32(vdev, EUR_CR_DMS_CTRL, SGX_VITA_DMS_CTRL);
++	vita_sgx_wr32(vdev, EUR_CR_DOUBLE_PIXEL_PARTITIONS, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_BIF_3D_REQ_BASE, VITA_CDRAM_BASE);
++	vita_sgx_wr32(vdev, EUR_CR_BIF_ZLS_REQ_BASE, VITA_CDRAM_BASE);
++	vita_sgx_wr32(vdev, EUR_CR_PIXELBE, 0x00000080U);
++	vita_sgx_wr32(vdev, EUR_CR_4Kx4K_RENDER, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_ISP_IPFMISC, ipf_misc);
++	vita_sgx_wr32(vdev, EUR_CR_3D_AA_MODE, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_3D_AA_MODE, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_ISP_DBIAS, 0x000000E9U);
++	vita_sgx_wr32(vdev, EUR_CR_ISP_OGL_MODE, 1U);
++	vita_sgx_wr32(vdev, EUR_CR_ISP_PERPENDICULAR, 0x1E3CE508U);
++	vita_sgx_wr32(vdev, EUR_CR_ISP_CULLVALUE, 0x1E3CE508U);
++	vita_sgx_wr32(vdev, EUR_CR_ISP_ZLSCTL, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_ISP_ZLOAD_BASE, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_ISP_ZSTORE_BASE, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_ISP_STENCIL_LOAD_BASE, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_ISP_STENCIL_STORE_BASE, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_ISP_MULTISAMPLECTL, 0x00000088U);
++	vita_sgx_wr32(vdev, EUR_CR_ISP_MULTISAMPLECTL2, 0x00000088U);
++	vita_sgx_wr32(vdev, EUR_CR_ISP_TAGCTRL, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_TSP_CONFIG, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_ISP_MTILE, mtile_stride);
++	vita_sgx_wr32(vdev, EUR_CR_ISP_MTILE1, mtile1);
++	vita_sgx_wr32(vdev, EUR_CR_ISP_MTILE2, mtile2);
++	vita_sgx_wr32(vdev, EUR_CR_ISP_BGOBJDEPTH, 0x3F800000U);
++	vita_sgx_wr32(vdev, EUR_CR_ISP_BGOBJ, 0x00000300U);
++	vita_sgx_wr32(vdev, EUR_CR_ISP_BGOBJTAG, bgobj_tag);
++	vita_sgx_wr32(vdev, EUR_CR_EVENT_PIXEL_PDS_EXEC, pixev_va);
++	vita_sgx_wr32(vdev, EUR_CR_EVENT_PIXEL_PDS_DATA, 3U);
++	vita_sgx_wr32(vdev, EUR_CR_EVENT_PIXEL_PDS_INFO, 0x00004000U);
++
++	for (c = 0; c < 4U; c++) {
++		u32 cb = SGX_CORE_BASE(c);
++
++		vita_sgx_wr32(vdev, cb + EUR_CR_USE_CTRL, SGX_VITA_USE_CTRL);
++		vita_sgx_wr32(vdev, cb + EUR_CR_DMS_CTRL, SGX_VITA_DMS_CTRL);
++		vita_sgx_wr32(vdev, cb + EUR_CR_ISP_ZLS_EXTZ_RGN_BASE, 0U);
++		vita_sgx_wr32(vdev, cb + EUR_CR_PDS_PP_INDEPENDANT_STATE, 0U);
++		vita_sgx_wr32(vdev, cb + EUR_CR_ISP_RGN_BASE,
++			      fastscale ? 0U : (SGX_3D_CTRL_VA + SGX_3D_RGN_OFF(c)));
++		vita_sgx_wr32(vdev, cb + EUR_CR_EVENT_HOST_CLEAR,
++			      SGX_EVT_PIXELBE_END_RENDER);
++	}
++
++	vita_sgx_wr32(vdev, EUR_CR_ISP_RENDBOX1, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_ISP_RENDBOX2, rendbox2_hw);
++	vita_sgx_wr32(vdev, EUR_CR_ISP_RENDER, isp_render_type);
++	vita_sgx_wr32(vdev, EUR_CR_ISP_RGN_BASE, rgn_base0);
++
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_ISP_RENDBOX1, 0U);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_ISP_RENDBOX2, rendbox2_hw);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_ISP_RENDER, isp_render_type);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_ISP_RGN_BASE, rgn_base0);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_ISP_RGN_BASE1,
++		      fastscale ? 0U : (SGX_3D_CTRL_VA + SGX_3D_RGN_OFF(1)));
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_ISP_RGN_BASE2,
++		      fastscale ? 0U : (SGX_3D_CTRL_VA + SGX_3D_RGN_OFF(2)));
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_ISP_RGN_BASE3,
++		      fastscale ? 0U : (SGX_3D_CTRL_VA + SGX_3D_RGN_OFF(3)));
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_ISP_RGN, fastscale ? 0U : rgn_bytes);
++
++	/* 6. Invalidate SLC, TSP parameter, DCU, TCU, USSE, and PDS caches */
++	vita_sgx_invalidate_3d_caches(vdev);
++
++	if (atomic_read(&vita_sgx_mmio_aborts) > 0) {
++		ret = -EIO;
++		goto out_clocks;
++	}
++
++	/* 7. Clear pending status, arm Hydra Master IRQ, and kick ISP_START_RENDER */
++	atomic_set(&vdev->sgx_storm, 0);
++	before_3d = atomic_read(&vdev->threed_irqs);
++	vita_sgx_wr32(vdev, EUR_CR_EVENT_HOST_CLEAR2, 0xFFFFFFFFU);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_EVENT_HOST_CLEAR2, 0xFFFFFFFFU);
++	vita_sgx_wr32(vdev, EUR_CR_EVENT_HOST_CLEAR,
++		      SGX_EVT_PIXELBE_END_RENDER | SGX_EVT_MASTER_INTERRUPT);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_EVENT_HOST_CLEAR,
++		      SGX_EVT_PIXELBE_END_RENDER | SGX_EVT_MASTER_INTERRUPT);
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_EVENT_HOST_ENABLE,
++		      SGX_EVT_MASTER_INTERRUPT | SGX_EVT_TWOD_COMPLETE |
++		      SGX_EVT_PIXELBE_END_RENDER);
++
++	vita_sgx_wr32(vdev, EUR_CR_ISP_START_RENDER, 1U);
++
++	if (vdev->sgx_irq > 0) {
++		wait_event_timeout(vdev->sgx_irq_wq,
++				   atomic_read(&vdev->threed_irqs) > before_3d,
++				   msecs_to_jiffies(250));
++	} else {
++		for (i = 0; i < 50000U; i++) {
++			u32 ms = vita_sgx_rd32(vdev, EUR_CR_MASTER_EVENT_STATUS);
++
++			if (ms & SGX_EVT_PIXELBE_END_RENDER) {
++				vita_sgx_wr32(vdev, EUR_CR_MASTER_EVENT_HOST_CLEAR,
++					      SGX_EVT_PIXELBE_END_RENDER |
++					      SGX_EVT_MASTER_INTERRUPT);
++				atomic_inc(&vdev->threed_irqs);
++				break;
++			}
++			udelay(5);
++		}
++	}
++
++	/* Poll Hydra Master and clocked per-core status if IRQ raced */
++	if (atomic_read(&vdev->threed_irqs) == before_3d) {
++		for (i = 0; i < 2000U; i++) {
++			u32 ms = vita_sgx_rd32(vdev, EUR_CR_MASTER_EVENT_STATUS) |
++				 vita_sgx_rd32(vdev, EUR_CR_EVENT_STATUS);
++			u32 cs = 0U;
++
++			for (c = 0; c < 4U; c++)
++				cs |= vita_sgx_rd32(vdev, SGX_CORE_BASE(c) +
++						    EUR_CR_EVENT_STATUS);
++
++			if ((ms | cs) & SGX_EVT_PIXELBE_END_RENDER) {
++				for (c = 0; c < 4U; c++)
++					vita_sgx_wr32(vdev, SGX_CORE_BASE(c) +
++						      EUR_CR_EVENT_HOST_CLEAR,
++						      SGX_EVT_PIXELBE_END_RENDER);
++				vita_sgx_wr32(vdev, EUR_CR_EVENT_HOST_CLEAR,
++					      SGX_EVT_PIXELBE_END_RENDER |
++					      SGX_EVT_MASTER_INTERRUPT);
++				vita_sgx_wr32(vdev, EUR_CR_MASTER_EVENT_HOST_CLEAR,
++					      SGX_EVT_PIXELBE_END_RENDER |
++					      SGX_EVT_MASTER_INTERRUPT);
++				atomic_inc(&vdev->threed_irqs);
++				break;
++			}
++			udelay(5);
++		}
++	}
++
++	vita_sgx_slc_flush_inv(vdev);
++
++	bif_st = vita_sgx_rd32(vdev, EUR_CR_MASTER_BIF_INT_STAT);
++	for (c = 0; c < 4U; c++)
++		core_bif |= vita_sgx_rd32(vdev, SGX_CORE_BASE(c) + EUR_CR_BIF_INT_STAT);
++
++	if (((bif_st | core_bif) & BIF_INT_STAT_FAULT_REQ_MASK) ||
++	    atomic_read(&vdev->threed_irqs) == before_3d ||
++	    atomic_read(&vita_sgx_mmio_aborts) > 0) {
++		dev_err_ratelimited(
++			vdev->drm.dev,
++			"3D render %s (flags=0x%x): m_evt=0x%08x m_evt2=0x%08x m_isp=0x%08x m_bif=0x%08x c_bif=0x%08x fault=0x%08x c0_evt=0x%08x c0_isp2=0x%08x c0_pds=0x%08x c0_dm=0x%08x aborts=%d\n",
++			((bif_st | core_bif) & BIF_INT_STAT_FAULT_REQ_MASK) ? "BIF fault" : "timeout",
++			req->flags,
++			vita_sgx_rd32(vdev, EUR_CR_MASTER_EVENT_STATUS),
++			vita_sgx_rd32(vdev, EUR_CR_MASTER_EVENT_STATUS2),
++			vita_sgx_rd32(vdev, EUR_CR_MASTER_ISP_STATUS),
++			bif_st,
++			core_bif,
++			vita_sgx_rd32(vdev, EUR_CR_MASTER_BIF_FAULT),
++			vita_sgx_rd32(vdev, SGX_CORE_BASE(0) + EUR_CR_EVENT_STATUS),
++			vita_sgx_rd32(vdev, SGX_CORE_BASE(0) + EUR_CR_ISP_STATUS2),
++			vita_sgx_rd32(vdev, SGX_CORE_BASE(0) + EUR_CR_PDS_STATUS),
++			vita_sgx_rd32(vdev, SGX_CORE_BASE(0) + EUR_CR_USE0_DM_SLOT),
++			atomic_read(&vita_sgx_mmio_aborts));
++		vita_sgx_hw_start_reset(vdev);
++		vita_sgx_restore_mmu_and_3d_regs(vdev);
++		vdev->rgn_cached_w = 0;
++		ret = ((bif_st | core_bif) & BIF_INT_STAT_FAULT_REQ_MASK) ?
++		      -EFAULT : -ETIMEDOUT;
++		goto out_guard;
++	}
++
++out_clocks:
++	vita_sgx_wr32(vdev, EUR_CR_MASTER_EVENT_HOST_ENABLE,
++		      SGX_EVT_MASTER_INTERRUPT | SGX_EVT_TWOD_COMPLETE);
++	vita_sgx_3d_clocks_auto(vdev);
++out_guard:
++	atomic_dec(&vita_sgx_mmio_guard);
++	return ret;
++}
++
++static int vita_ioctl_3d_render(struct drm_device *drm, void *data,
++				struct drm_file *file_priv)
++{
++	struct vita_drm_device *vdev = drm_to_vita(drm);
++	struct drm_vita_3d_render *req = data;
++	struct drm_gem_object *obj;
++	struct drm_gem_dma_object *gem;
++	u32 bpp, dst_va;
++	int ret;
++
++	if (req->width < 32U || req->height < 32U ||
++	    req->width > 1920U || req->height > 1088U)
++		return -EINVAL;
++
++	bpp = vita_ptla_fmt_bpp(req->dst_fmt);
++	if (bpp != 4U && bpp != 2U)
++		return -EINVAL;
++
++	obj = drm_gem_object_lookup(file_priv, req->dst_handle);
++	if (!obj)
++		return -ENOENT;
++	gem = to_drm_gem_dma_obj(obj);
++
++	if (!vita_check_rect_bounds(obj->size, req->dst_offset, req->dst_stride,
++				    bpp, 0U, 0U, req->width, req->height)) {
++		drm_gem_object_put(obj);
++		return -EINVAL;
++	}
++
++	dst_va = (u32)gem->dma_addr + req->dst_offset;
++	if ((dst_va & 0x3FU) != 0U ||
++	    dst_va < VITA_CDRAM_BASE ||
++	    dst_va >= (VITA_CDRAM_BASE + VITA_CDRAM_SIZE)) {
++		drm_gem_object_put(obj);
++		return -EINVAL;
++	}
++
++	mutex_lock(&vdev->ptla_lock);
++	ret = vita_sgx_init_locked(vdev);
++	if (ret == 0)
++		ret = vita_3d_render_locked(vdev, req, dst_va, bpp);
++	mutex_unlock(&vdev->ptla_lock);
++
++	drm_gem_object_put(obj);
++	return ret;
++}
++
 +static int vita_drm_dumb_create(struct drm_file *file_priv,
 +				struct drm_device *drm,
 +				struct drm_mode_create_dumb *args)
 +{
-+	/* Align all CDRAM scanout, pixmap, and YUV pitches to 64 bytes */
-+	args->pitch = ALIGN(args->width * DIV_ROUND_UP(args->bpp, 8U), 64U);
++	/*
++	 * Use 32-byte pitch alignment for 8-bpp YUV luma/chroma planes so
++	 * 960x544, 1280x720, and 640x360 chroma pitches equal luma_pitch / 2
++	 * for IFTU Plane B (Moonlight / FFmpeg DRM direct-to-plane), and
++	 * 64-byte pitch alignment for 16/32-bpp RGB scanout and 3D targets.
++	 */
++	u32 align = (args->bpp == 8U) ? 32U : 64U;
++
++	args->pitch = ALIGN(args->width * DIV_ROUND_UP(args->bpp, 8U), align);
 +	return drm_gem_dma_dumb_create_internal(file_priv, drm, args);
 +}
 +
@@ -2159,6 +3300,7 @@ index 000000000..2bd9cfd09
 +	DRM_IOCTL_DEF_DRV(VITA_PTLA_FILL, vita_ioctl_ptla_fill, DRM_RENDER_ALLOW),
 +	DRM_IOCTL_DEF_DRV(VITA_PTLA_BLIT, vita_ioctl_ptla_blit, DRM_RENDER_ALLOW),
 +	DRM_IOCTL_DEF_DRV(VITA_PTLA_UPLOAD, vita_ioctl_ptla_upload, DRM_RENDER_ALLOW),
++	DRM_IOCTL_DEF_DRV(VITA_3D_RENDER, vita_ioctl_3d_render, DRM_RENDER_ALLOW),
 +};
 +
 +DEFINE_DRM_GEM_DMA_FOPS(vita_drm_fops);
@@ -2170,10 +3312,10 @@ index 000000000..2bd9cfd09
 +	.ioctls		 = vita_drm_ioctls,
 +	.num_ioctls	 = ARRAY_SIZE(vita_drm_ioctls),
 +	.name		 = "vita-drm",
-+	.desc		 = "Sony PlayStation Vita IFTU/DSI + SGX543 PTLA 2D Driver",
-+	.date		 = "20261127",
++	.desc		 = "Sony PlayStation Vita IFTU/DSI + SGX543 2D/3D Driver",
++	.date		 = "20261130",
 +	.major		 = 1,
-+	.minor		 = 1,
++	.minor		 = 2,
 +};
 +
 +static void vita_drm_release_rmem(void *dev)
@@ -2405,15 +3547,25 @@ index 000000000..2bd9cfd09
 +
 +drm_module_platform_driver(vita_drm_platform_driver);
 +
++#if defined(CONFIG_ARM) && !defined(MODULE)
++static int __init vita_sgx_install_abort_guard(void)
++{
++	hook_fault_code(16 + 6, vita_sgx_abort_handler, SIGBUS, BUS_OBJERR,
++			"SGX543 imprecise external abort");
++	return 0;
++}
++arch_initcall(vita_sgx_install_abort_guard);
++#endif
++
 +MODULE_AUTHOR("LinuxOnVita");
-+MODULE_DESCRIPTION("Sony PlayStation Vita IFTU/DSI + SGX543 PTLA 2D DRM Driver");
++MODULE_DESCRIPTION("Sony PlayStation Vita IFTU/DSI + SGX543 2D/3D DRM Driver");
 +MODULE_LICENSE("GPL");
 diff --git a/include/uapi/drm/vita_drm.h b/include/uapi/drm/vita_drm.h
 new file mode 100644
 index 0000000..143cdbb
 --- /dev/null
 +++ b/include/uapi/drm/vita_drm.h
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,154 @@
 +/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
 +/*
 + * PlayStation Vita DRM/KMS + SGX543MP4+ PTLA 2D Acceleration UAPI
@@ -2437,6 +3589,7 @@ index 0000000..143cdbb
 +#define VITA_PARAM_PANEL_TYPE		5 /* 0=OLED, 1=LCD, 2=HDMI */
 +#define VITA_PARAM_VRAM_SIZE		6 /* CDRAM scanout/pixmap pool bytes */
 +#define VITA_PARAM_UPLOAD_SIZE		7 /* Coherent DRAM PTLA staging bytes */
++#define VITA_PARAM_3D_IRQS		8 /* Total PIXELBE_END_RENDER 3D IRQs */
 +
 +/* SGX543 PTLA surface pixel format codes (matches EURASIA_PTLA_FORMAT_*) */
 +#define VITA_PTLA_FMT_U8		0x00U
@@ -2521,10 +3674,35 @@ index 0000000..143cdbb
 +	__u32 height;
 +};
 +
++/* Built-in SGX543MP4+ USSE fragment shaders for DRM_IOCTL_VITA_3D_RENDER */
++#define VITA_3D_SHADER_SOLID		0U
++#define VITA_3D_SHADER_GRADIENT		1U
++#define VITA_3D_SHADER_TUNNEL		2U
++
++/* Optional diagnostic flags for drm_vita_3d_render.flags */
++#define VITA_3D_FLAG_SINGLE_CORE	(1U << 0)
++#define VITA_3D_FLAG_SW_RGNHDR		(1U << 1)
++#define VITA_3D_FLAG_PROCESS_EMPTY	(1U << 2)
++#define VITA_3D_FLAG_FASTSCALE		(1U << 3)
++#define VITA_3D_FLAG_POS3D		(1U << 4)
++
++struct drm_vita_3d_render {
++	__u32 dst_handle;	/* Target CDRAM GEM handle */
++	__u32 dst_offset;	/* Byte offset inside target BO (64B-aligned) */
++	__u32 dst_stride;	/* Target pitch in bytes (64B-aligned) */
++	__u32 dst_fmt;		/* VITA_PTLA_FMT_ARGB8888 or VITA_PTLA_FMT_RGB565 */
++	__u32 width;		/* Render width in pixels */
++	__u32 height;		/* Render height in pixels */
++	__u32 shader_id;	/* VITA_3D_SHADER_* */
++	__u32 flags;		/* VITA_3D_FLAG_* (0 = 4-core MP + HW TE_RGNHDR) */
++	__u32 uniforms[4];	/* IEEE-754 float bit-patterns for sa0..sa3 */
++};
++
 +#define DRM_VITA_GET_PARAM	0x00
 +#define DRM_VITA_PTLA_FILL	0x01
 +#define DRM_VITA_PTLA_BLIT	0x02
 +#define DRM_VITA_PTLA_UPLOAD	0x03
++#define DRM_VITA_3D_RENDER	0x04
 +
 +#define DRM_IOCTL_VITA_GET_PARAM \
 +	DRM_IOWR(DRM_COMMAND_BASE + DRM_VITA_GET_PARAM, struct drm_vita_get_param)
@@ -2534,6 +3712,8 @@ index 0000000..143cdbb
 +	DRM_IOWR(DRM_COMMAND_BASE + DRM_VITA_PTLA_BLIT, struct drm_vita_ptla_blit)
 +#define DRM_IOCTL_VITA_PTLA_UPLOAD \
 +	DRM_IOWR(DRM_COMMAND_BASE + DRM_VITA_PTLA_UPLOAD, struct drm_vita_ptla_upload)
++#define DRM_IOCTL_VITA_3D_RENDER \
++	DRM_IOWR(DRM_COMMAND_BASE + DRM_VITA_3D_RENDER, struct drm_vita_3d_render)
 +
 +#if defined(__cplusplus)
 +}

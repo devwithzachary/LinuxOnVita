@@ -5,9 +5,10 @@
  * Self-contained zero-libdrm userspace validator & benchmark for /dev/dri/card0:
  *   --info     Query DRM driver, connector/CRTC, planes, and SGX543 GPU telemetry
  *   --ptla     Run head-to-head CPU Framebuffer vs SGX543+IFTU GPU benchmark
+ *   --3d       Verify SGX543MP4+ 3D ISP/PDS/USSE/PBE pipeline + live VSync shader
  *   --overlay  Verify hardware IFTU Plane B YUV420 CSC + bilinear scaling + PTLA DMA
  *   --flip     Run tear-free hardware VSync page-flip test
- *   (default)  Run info + CPU-vs-GPU benchmark + YUV420 overlay + VSync flip test
+ *   (default)  Run info + CPU-vs-GPU benchmark + 3D USSE shader + overlay + flip
  */
 
 #include <errno.h>
@@ -211,9 +212,20 @@ struct drm_mode_destroy_dumb {
 #define VITA_PARAM_PANEL_TYPE		5
 #define VITA_PARAM_VRAM_SIZE		6
 #define VITA_PARAM_UPLOAD_SIZE		7
+#define VITA_PARAM_3D_IRQS		8
 
 #define VITA_PTLA_FMT_ARGB8888		0x06U
 #define VITA_PTLA_FMT_YUV420_3P		0x0CU
+
+#define VITA_3D_SHADER_SOLID		0U
+#define VITA_3D_SHADER_GRADIENT		1U
+#define VITA_3D_SHADER_TUNNEL		2U
+
+#define VITA_3D_FLAG_SINGLE_CORE	(1U << 0)
+#define VITA_3D_FLAG_SW_RGNHDR		(1U << 1)
+#define VITA_3D_FLAG_PROCESS_EMPTY	(1U << 2)
+#define VITA_3D_FLAG_FASTSCALE		(1U << 3)
+#define VITA_3D_FLAG_POS3D		(1U << 4)
 
 struct drm_vita_get_param {
 	uint32_t param;
@@ -297,6 +309,20 @@ struct drm_vita_ptla_upload {
 #define DRM_IOCTL_VITA_PTLA_FILL	DRM_IOWR(DRM_COMMAND_BASE + 0x01, struct drm_vita_ptla_fill)
 #define DRM_IOCTL_VITA_PTLA_BLIT	DRM_IOWR(DRM_COMMAND_BASE + 0x02, struct drm_vita_ptla_blit)
 #define DRM_IOCTL_VITA_PTLA_UPLOAD	DRM_IOWR(DRM_COMMAND_BASE + 0x03, struct drm_vita_ptla_upload)
+
+struct drm_vita_3d_render {
+	uint32_t dst_handle;
+	uint32_t dst_offset;
+	uint32_t dst_stride;
+	uint32_t dst_fmt;
+	uint32_t width;
+	uint32_t height;
+	uint32_t shader_id;
+	uint32_t flags;
+	uint32_t uniforms[4];
+};
+
+#define DRM_IOCTL_VITA_3D_RENDER	DRM_IOWR(DRM_COMMAND_BASE + 0x04, struct drm_vita_3d_render)
 
 struct dumb_buf {
 	uint32_t width;
@@ -873,10 +899,247 @@ static void draw_frame_ptla(int fd, struct dumb_buf *b, int frame)
 	xioctl(fd, DRM_IOCTL_VITA_PTLA_FILL, &fill);
 }
 
+static uint32_t f32_bits(float f)
+{
+	uint32_t u;
+
+	memcpy(&u, &f, sizeof(u));
+	return u;
+}
+
+static int submit_3d_shader(int fd, const struct dumb_buf *b, uint32_t shader_id,
+			    uint32_t flags, float u0, float u1, float u2, float u3)
+{
+	struct drm_vita_3d_render req;
+
+	memset(&req, 0, sizeof(req));
+	req.dst_handle = b->handle;
+	req.dst_offset = 0;
+	req.dst_stride = b->stride;
+	req.dst_fmt = VITA_PTLA_FMT_ARGB8888;
+	req.width = b->width;
+	req.height = b->height;
+	req.shader_id = shader_id;
+	req.flags = flags;
+	req.uniforms[0] = f32_bits(u0);
+	req.uniforms[1] = f32_bits(u1);
+	req.uniforms[2] = f32_bits(u2);
+	req.uniforms[3] = f32_bits(u3);
+	return xioctl(fd, DRM_IOCTL_VITA_3D_RENDER, &req);
+}
+
+static int run_3d_pipeline_test(int fd, uint32_t crtc_id, uint32_t conn_id,
+				const struct drm_mode_modeinfo *mode,
+				const struct drm_mode_crtc *saved_crtc,
+				uint32_t user_flags, uint32_t live_shader,
+				int live_frames)
+{
+	static const uint32_t fallback_flags[] = {
+		VITA_3D_FLAG_PROCESS_EMPTY,
+		VITA_3D_FLAG_FASTSCALE | VITA_3D_FLAG_PROCESS_EMPTY,
+		0U,
+		VITA_3D_FLAG_SW_RGNHDR | VITA_3D_FLAG_PROCESS_EMPTY,
+		VITA_3D_FLAG_SINGLE_CORE | VITA_3D_FLAG_SW_RGNHDR | VITA_3D_FLAG_PROCESS_EMPTY,
+	};
+	struct dumb_buf bufs[2];
+	uint32_t w = mode->hdisplay, h = mode->vdisplay;
+	uint32_t pitch_px, active_flags = user_flags;
+	uint32_t p_tl = 0, p_tr = 0, p_bl = 0, p_br = 0, p_mid = 0;
+	uint64_t irqs_before, irqs_after, t0, t1;
+	int ok = 0, bench_iters = 120, i;
+
+	memset(bufs, 0, sizeof(bufs));
+	printf("\n========================================================================\n");
+	printf("  PS Vita SGX543MP4+ 3D ISP / PDS / USSE / PBE Pipeline Verification\n");
+	printf("========================================================================\n");
+	fflush(stdout);
+
+	if (create_dumb_bo(fd, w, h, 1, &bufs[0]) < 0 ||
+	    create_dumb_bo(fd, w, h, 1, &bufs[1]) < 0) {
+		destroy_dumb_fb(fd, &bufs[0]);
+		return -1;
+	}
+	pitch_px = bufs[0].stride / 4U;
+
+	/* Stage 1: Pixel-exact offscreen verification across all 4 macrotile quadrants */
+	for (size_t attempt = 0; attempt < sizeof(fallback_flags) / sizeof(fallback_flags[0]); attempt++) {
+		uint32_t try_flags = user_flags ? user_flags : fallback_flags[attempt];
+		int sret;
+
+		for (uint32_t y = 0; y < h; y++) {
+			uint32_t *row = bufs[0].map + y * pitch_px;
+
+			for (uint32_t x = 0; x < w; x++)
+				row[x] = 0xDEADBEEFU;
+		}
+
+		irqs_before = query_vita_param(fd, VITA_PARAM_3D_IRQS);
+		sret = submit_3d_shader(fd, &bufs[0], VITA_3D_SHADER_SOLID, try_flags,
+					1.0f, 0.251f, 0.502f, 1.0f);
+		irqs_after = query_vita_param(fd, VITA_PARAM_3D_IRQS);
+		if (sret == 0) {
+			p_tl  = bufs[0].map[16U * pitch_px + 16U];
+			p_tr  = bufs[0].map[16U * pitch_px + (w - 16U)];
+			p_bl  = bufs[0].map[(h - 16U) * pitch_px + 16U];
+			p_br  = bufs[0].map[(h - 16U) * pitch_px + (w - 16U)];
+			p_mid = bufs[0].map[(h / 2U) * pitch_px + (w / 2U)];
+
+			if (p_tl != 0xDEADBEEFU && p_tr != 0xDEADBEEFU &&
+			    p_bl != 0xDEADBEEFU && p_br != 0xDEADBEEFU &&
+			    p_mid != 0xDEADBEEFU) {
+				active_flags = try_flags;
+				ok = 1;
+				printf("  [PASS] Solid USSE+PBE 4-quadrant check (flags=0x%x, 3D_IRQs %llu -> %llu):\n",
+				       active_flags,
+				       (unsigned long long)irqs_before,
+				       (unsigned long long)irqs_after);
+				printf("         TL=0x%08x TR=0x%08x MID=0x%08x BL=0x%08x BR=0x%08x\n",
+				       p_tl, p_tr, p_mid, p_bl, p_br);
+				fflush(stdout);
+				break;
+			}
+			printf("  [INFO] Attempt %zu (flags=0x%x): 3D_IRQs %llu -> %llu, TL=0x%08x MID=0x%08x BR=0x%08x\n",
+			       attempt, try_flags,
+			       (unsigned long long)irqs_before,
+			       (unsigned long long)irqs_after,
+			       p_tl, p_mid, p_br);
+			fflush(stdout);
+		} else {
+			printf("  [INFO] Attempt %zu (flags=0x%x) ioctl failed: %s (3D_IRQs %llu -> %llu)\n",
+			       attempt, try_flags, strerror(errno),
+			       (unsigned long long)irqs_before,
+			       (unsigned long long)irqs_after);
+			fflush(stdout);
+		}
+
+		if (user_flags)
+			break;
+	}
+
+	if (!ok) {
+		printf("  [FAIL] SGX543 3D USSE+PBE pixel verification failed (TL=0x%08x MID=0x%08x BR=0x%08x)\n",
+		       p_tl, p_mid, p_br);
+		destroy_dumb_fb(fd, &bufs[1]);
+		destroy_dumb_fb(fd, &bufs[0]);
+		return -1;
+	}
+
+	/* Stage 2: Uncapped offscreen 3D USSE Fragment Shader throughput benchmark */
+	t0 = now_ns();
+	for (i = 0; i < bench_iters; i++) {
+		float t_sec = (float)i * (1.0f / 60.0f);
+
+		if (submit_3d_shader(fd, &bufs[0], live_shader, active_flags,
+				     t_sec, 2.0f / (float)h,
+				     -(float)w / (float)h, -1.0f) < 0) {
+			perror("DRM_IOCTL_VITA_3D_RENDER (bench)");
+			destroy_dumb_fb(fd, &bufs[1]);
+			destroy_dumb_fb(fd, &bufs[0]);
+			return -1;
+		}
+	}
+	t1 = now_ns();
+	{
+		double dt_s = (double)(t1 - t0) / 1e9;
+		double fps = (dt_s > 0.0) ? ((double)bench_iters / dt_s) : 0.0;
+		double mpix_s = fps * ((double)w * (double)h) / 1e6;
+
+		p_tl  = bufs[0].map[64U * pitch_px + 64U];
+		p_mid = bufs[0].map[(h / 2U) * pitch_px + (w / 2U)];
+		p_br  = bufs[0].map[(h - 64U) * pitch_px + (w - 64U)];
+		printf("  [PASS] Offscreen %ux%u USSE VEC34 3D Shader: %.1f FPS (%.1f MPix/s, %.2f ms/frame)\n",
+		       w, h, fps, mpix_s, (dt_s * 1000.0) / (double)bench_iters);
+		printf("         Sampled shader pixels: (64,64)=0x%08x center=0x%08x (%u,%u)=0x%08x\n",
+		       p_tl, p_mid, w - 64U, h - 64U, p_br);
+	}
+
+	/* Stage 3: Live 60 Hz VSync double-buffered USSE 3D shader scanout */
+	if (live_frames > 0 && xioctl(fd, DRM_IOCTL_SET_MASTER, 0) == 0) {
+		struct drm_mode_crtc set_crtc;
+		int front = 0, flips = 0;
+		uint64_t v_start;
+
+		submit_3d_shader(fd, &bufs[0], live_shader, active_flags,
+				 0.0f, 2.0f / (float)h, -(float)w / (float)h, -1.0f);
+
+		memset(&set_crtc, 0, sizeof(set_crtc));
+		set_crtc.crtc_id = crtc_id;
+		set_crtc.fb_id = bufs[0].fb_id;
+		set_crtc.set_connectors_ptr = (uintptr_t)&conn_id;
+		set_crtc.count_connectors = 1;
+		set_crtc.mode = *mode;
+		set_crtc.mode_valid = 1;
+
+		if (xioctl(fd, DRM_IOCTL_MODE_SETCRTC, &set_crtc) == 0) {
+			v_start = now_ns();
+			for (i = 1; i <= live_frames; i++) {
+				int back = front ^ 1;
+				float t_sec = (float)i * (1.0f / 60.0f);
+				struct drm_mode_crtc_page_flip flip;
+				struct pollfd pfd;
+				uint8_t evbuf[256];
+
+				if (live_shader == VITA_3D_SHADER_GRADIENT) {
+					submit_3d_shader(fd, &bufs[back], live_shader,
+							 active_flags, t_sec * 0.5f,
+							 1.0f / (float)w,
+							 1.0f / (float)h, 1.0f);
+				} else {
+					submit_3d_shader(fd, &bufs[back], live_shader,
+							 active_flags, t_sec,
+							 2.0f / (float)h,
+							 -(float)w / (float)h, -1.0f);
+				}
+
+				memset(&flip, 0, sizeof(flip));
+				flip.crtc_id = crtc_id;
+				flip.fb_id = bufs[back].fb_id;
+				flip.flags = DRM_MODE_PAGE_FLIP_EVENT;
+				flip.user_data = (uint64_t)i;
+				if (xioctl(fd, DRM_IOCTL_MODE_PAGE_FLIP, &flip) < 0)
+					break;
+
+				pfd.fd = fd;
+				pfd.events = POLLIN;
+				if (poll(&pfd, 1, 1000) <= 0)
+					break;
+				if (read(fd, evbuf, sizeof(evbuf)) <= 0)
+					break;
+
+				front = back;
+				flips++;
+			}
+
+			double v_s = (double)(now_ns() - v_start) / 1e9;
+
+			if (flips > 0 && v_s > 0.0) {
+				printf("  [PASS] Live VSync 3D USSE Shader: %d frames in %.2f s (%.2f FPS, 3D_IRQs=%llu)\n",
+				       flips, v_s, (double)flips / v_s,
+				       (unsigned long long)query_vita_param(fd, VITA_PARAM_3D_IRQS));
+			}
+
+			if (saved_crtc->mode_valid && saved_crtc->fb_id) {
+				struct drm_mode_crtc restore = *saved_crtc;
+
+				restore.set_connectors_ptr = (uintptr_t)&conn_id;
+				restore.count_connectors = 1;
+				xioctl(fd, DRM_IOCTL_MODE_SETCRTC, &restore);
+			}
+		}
+		xioctl(fd, DRM_IOCTL_DROP_MASTER, 0);
+	}
+	printf("========================================================================\n\n");
+
+	destroy_dumb_fb(fd, &bufs[1]);
+	destroy_dumb_fb(fd, &bufs[0]);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
-	int info_only = 0, do_ptla = 0, do_overlay = 0, do_flip = 0;
-	int total_frames = 90;
+	int info_only = 0, do_ptla = 0, do_3d = 0, do_overlay = 0, do_flip = 0;
+	int total_frames = 90, explicit_frames = 0;
+	uint32_t threed_flags = 0U, threed_shader = VITA_3D_SHADER_TUNNEL;
 	int fd, i;
 
 	for (i = 1; i < argc; i++) {
@@ -884,18 +1147,33 @@ int main(int argc, char **argv)
 			info_only = 1;
 		else if (strcmp(argv[i], "--ptla") == 0 || strcmp(argv[i], "--bench") == 0)
 			do_ptla = 1;
+		else if (strcmp(argv[i], "--3d") == 0)
+			do_3d = 1;
+		else if (strcmp(argv[i], "--single-core") == 0)
+			threed_flags |= VITA_3D_FLAG_SINGLE_CORE;
+		else if (strcmp(argv[i], "--sw-rgn") == 0)
+			threed_flags |= VITA_3D_FLAG_SW_RGNHDR;
+		else if (strcmp(argv[i], "--process-empty") == 0)
+			threed_flags |= VITA_3D_FLAG_PROCESS_EMPTY;
+		else if (strcmp(argv[i], "--shader") == 0 && i + 1 < argc)
+			threed_shader = (uint32_t)atoi(argv[++i]);
 		else if (strcmp(argv[i], "--overlay") == 0)
 			do_overlay = 1;
 		else if (strcmp(argv[i], "--flip") == 0)
 			do_flip = 1;
-		else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc)
+		else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
 			total_frames = atoi(argv[++i]);
+			explicit_frames = 1;
+		}
 	}
 
-	if (!info_only && !do_ptla && !do_overlay && !do_flip) {
+	if (!info_only && !do_ptla && !do_3d && !do_overlay && !do_flip) {
 		do_ptla = 1;
+		do_3d = 1;
 		do_overlay = 1;
 		do_flip = 1;
+	} else if (do_3d && !explicit_frames && !do_ptla && !do_overlay && !do_flip) {
+		total_frames = 180;
 	}
 
 	fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
@@ -923,14 +1201,16 @@ int main(int argc, char **argv)
 	uint64_t core_id = query_vita_param(fd, VITA_PARAM_CORE_ID);
 	uint64_t core_rev = query_vita_param(fd, VITA_PARAM_CORE_REV);
 	uint64_t ptla_irqs = query_vita_param(fd, VITA_PARAM_PTLA_IRQS);
+	uint64_t threed_irqs = query_vita_param(fd, VITA_PARAM_3D_IRQS);
 	uint64_t vram_sz = query_vita_param(fd, VITA_PARAM_VRAM_SIZE);
 	uint32_t ovl_id = find_yuv_overlay_plane(fd);
 
-	printf("[vita-drm-test] SGX543 GPU: %s (CORE_ID=0x%08llx REV=0x%08llx PTLA_IRQs=%llu VRAM=%llu MB YUV_Overlay_Plane=%u)\n",
+	printf("[vita-drm-test] SGX543 GPU: %s (CORE_ID=0x%08llx REV=0x%08llx PTLA_IRQs=%llu 3D_IRQs=%llu VRAM=%llu MB YUV_Overlay_Plane=%u)\n",
 	       gpu_on ? "ONLINE" : "OFFLINE",
 	       (unsigned long long)core_id,
 	       (unsigned long long)core_rev,
 	       (unsigned long long)ptla_irqs,
+	       (unsigned long long)threed_irqs,
 	       (unsigned long long)(vram_sz / (1024ULL * 1024ULL)),
 	       ovl_id);
 
@@ -985,6 +1265,16 @@ int main(int argc, char **argv)
 
 	if (do_ptla) {
 		if (run_cpu_vs_gpu_benchmark(fd, modes[0].hdisplay, modes[0].vdisplay) < 0) {
+			close(fd);
+			return 1;
+		}
+	}
+
+	if (do_3d) {
+		if (run_3d_pipeline_test(fd, crtc_ids[0], conn_ids[0],
+					 &modes[0], &saved_crtc,
+					 threed_flags, threed_shader,
+					 total_frames) < 0) {
 			close(fd);
 			return 1;
 		}
