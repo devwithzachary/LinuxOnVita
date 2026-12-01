@@ -39,7 +39,7 @@ vita-gui/vita-gpu-gui: vita-gui/vita-gpu-gui.c vita-gui/x11_mini.c ../app/debugS
 	$(CC) $(CFLAGS) -o $@ vita-gui/vita-gpu-gui.c vita-gui/x11_mini.c ../app/debugScreenFont.c
 
 vita-drm-test/vita-drm-test: vita-drm-test/vita-drm-test.c
-	$(CC) $(CFLAGS) -o $@ $<
+	$(CC) $(CFLAGS) -o $@ $< -lm
 
 fbdoom/fbdoom:
 	$(MAKE) -C fbdoom CROSS_COMPILE=$(CROSS_COMPILE) NOSDL=1
