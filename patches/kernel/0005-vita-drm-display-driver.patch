@@ -158,12 +158,12 @@ index 0000000..40da24a
 @@ -0,0 +1,2 @@
 +# SPDX-License-Identifier: GPL-2.0-only
 +obj-$(CONFIG_DRM_VITA) += vita_drm.o
-diff --git a/drivers/gpu/drm/vita/vita_drm.c b/drivers/gpu/drm/vita/vita_drm.c
+diff --git a/home/zachary/Code/vita-linux/sources/vita-linux-port/linux_vita/drivers/gpu/drm/vita/vita_drm.c b/drivers/gpu/drm/vita/vita_drm.c
 new file mode 100644
-index 0000000..1111111
+index 0000000..7402df6
 --- /dev/null
 +++ b/drivers/gpu/drm/vita/vita_drm.c
-@@ -0,0 +1,5976 @@
+@@ -0,0 +1,6025 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PlayStation Vita IFTU / DSI Atomic DRM/KMS & SGX543MP4+ PTLA 2D Driver
@@ -728,6 +728,8 @@ index 0000000..1111111
 +	u32 gpu_clock_mhz;
 +	u32 xbar_clock_mhz;
 +	u32 gpu_volt_088e;
++	u32 manual_clk_mhz;
++	u32 auto_clk_refs;
 +
 +	struct gen_pool *threed_pool;
 +	u64 fence_context;
@@ -2640,17 +2642,62 @@ index 0000000..1111111
 +{
 +	struct vita_drm_device *vdev = drm_to_vita(drm);
 +	struct drm_vita_set_gpu_clk *req = data;
-+	int ret;
++	u32 eff_mhz;
++	int ret = 0;
 +
-+	if (req->flags != 0U || req->target_mhz > 222U)
++	if ((req->flags & ~VITA_GPU_CLK_AUTO_RESTORE) != 0U ||
++	    req->target_mhz > 222U)
 +		return -EINVAL;
 +
 +	mutex_lock(&vdev->ptla_lock);
-+	ret = vita_sgx_set_clock_locked(vdev, req->target_mhz);
++	if (req->target_mhz == 0U) {
++		if (!vdev->sgx_online)
++			ret = vita_sgx_init_locked(vdev);
++	} else if (req->flags & VITA_GPU_CLK_AUTO_RESTORE) {
++		if (req->target_mhz > 111U) {
++			if (!file_priv->driver_priv) {
++				file_priv->driver_priv = (void *)1UL;
++				vdev->auto_clk_refs++;
++			}
++			eff_mhz = max(req->target_mhz, vdev->manual_clk_mhz);
++		} else {
++			if (file_priv->driver_priv) {
++				file_priv->driver_priv = NULL;
++				if (vdev->auto_clk_refs > 0U)
++					vdev->auto_clk_refs--;
++			}
++			eff_mhz = (vdev->auto_clk_refs > 0U) ? 222U :
++				  (vdev->manual_clk_mhz ? vdev->manual_clk_mhz :
++				   req->target_mhz);
++		}
++		ret = vita_sgx_set_clock_locked(vdev, eff_mhz);
++	} else {
++		vdev->manual_clk_mhz = (req->target_mhz == 111U) ? 0U :
++				       req->target_mhz;
++		ret = vita_sgx_set_clock_locked(vdev, req->target_mhz);
++	}
 +	req->actual_mhz = vdev->gpu_clock_mhz;
 +	req->xbar_mhz   = vdev->xbar_clock_mhz;
 +	mutex_unlock(&vdev->ptla_lock);
 +	return ret;
++}
++
++static void vita_drm_postclose(struct drm_device *drm, struct drm_file *file_priv)
++{
++	struct vita_drm_device *vdev = drm_to_vita(drm);
++
++	if (!file_priv->driver_priv)
++		return;
++	file_priv->driver_priv = NULL;
++
++	mutex_lock(&vdev->ptla_lock);
++	if (vdev->auto_clk_refs > 0U && --vdev->auto_clk_refs == 0U &&
++	    vdev->sgx_online) {
++		u32 idle_mhz = vdev->manual_clk_mhz ? vdev->manual_clk_mhz : 111U;
++
++		(void)vita_sgx_set_clock_locked(vdev, idle_mhz);
++	}
++	mutex_unlock(&vdev->ptla_lock);
 +}
 +
 +static int vita_ioctl_get_param(struct drm_device *drm, void *data,
@@ -4111,7 +4158,7 @@ index 0000000..1111111
 +				    (((req->tex_width - 1U) & 0xFFFU) << 12) |
 +				    ((req->tex_height - 1U) & 0xFFFU);
 +		pds_mesh_prim[6]  = tex_va & ~0x3U;
-+		pds_mesh_prim[7]  = 0x10000000U; /* SWIZ_ARGB */
++		pds_mesh_prim[7]  = 0x90000000U; /* FCNORM | SWIZ_ARGB */
 +		pds_mesh_prim[8]  = 0x0FC0100FU; /* DOUTI TC1 4D Gouraud+Persp */
 +		pds_mesh_prim[12] = 0x070001B5U; /* DOUTU */
 +		pds_mesh_prim[13] = 0x07040CF2U; /* DOUTI TC0 */
@@ -5027,8 +5074,8 @@ index 0000000..1111111
 +		/* 4b. Fragment Primary PDS (+0x060) */
 +		memset(d_prim, 0, sizeof(d_prim));
 +		if (c_tex) {
-+			u32 tex_bpp = (cmd->tex_fmt == VITA_PTLA_FMT_RGB565) ? 2U : 4U;
-+			u32 tex_stride_px = (cmd->tex_stride / tex_bpp) - 1U;
++			/* EURASIA_PDS_DOUTT0_STRIDE is in 32-bit units minus 1 */
++			u32 tex_stride_dw = (cmd->tex_stride >> 2) - 1U;
 +			u32 addr_mode = (cmd->flags & VITA_3D_CMD_TEX_CLAMP) ?
 +					((2U << 6) | (2U << 3)) : 0U;
 +			u32 flt = (cmd->flags & VITA_3D_CMD_TEX_LINEAR) ?
@@ -5036,19 +5083,20 @@ index 0000000..1111111
 +			u32 tag_w0 = (flt | addr_mode) & 0xF801F1F9U;
 +			u32 tag_w1, tag_w3;
 +
-+			tag_w0 |= ((tex_stride_px & 0x7U) << 9) |
-+				  (((tex_stride_px >> 3) & 0x3FFU) << 17) |
-+				  (((tex_stride_px >> 13) & 0x3U) << 1);
++			tag_w0 |= ((tex_stride_dw & 0x7U) << 9) |
++				  (((tex_stride_dw >> 3) & 0x3FFU) << 17) |
++				  (((tex_stride_dw >> 13) & 0x3U) << 1);
 +
++			/* EURASIA_PDS_DOUTT3_FCNORM (bit 31) normalizes U8/565 to [0..1] F32 */
 +			if (cmd->tex_fmt == VITA_PTLA_FMT_RGB565) {
 +				tag_w1 = 0xC5000000U;
-+				tag_w3 = 0x10000000U; /* SWIZ_RGB */
++				tag_w3 = 0x90000000U; /* FCNORM | SWIZ_RGB */
 +			} else if (cmd->tex_fmt == VITA_TEX_FMT_ABGR8888) {
 +				tag_w1 = 0xCC000000U;
-+				tag_w3 = 0x00000000U; /* SWIZ_ABGR (GL_RGBA) */
++				tag_w3 = 0x80000000U; /* FCNORM | SWIZ_ABGR (GL_RGBA) */
 +			} else {
 +				tag_w1 = 0xCC000000U;
-+				tag_w3 = 0x10000000U; /* SWIZ_ARGB */
++				tag_w3 = 0x90000000U; /* FCNORM | SWIZ_ARGB */
 +			}
 +			tag_w1 |= (((cmd->tex_width - 1U) & 0xFFFU) << 12) |
 +				  ((cmd->tex_height - 1U) & 0xFFFU);
@@ -5763,7 +5811,7 @@ index 0000000..1111111
 +			}
 +			if (cmd->tex_width < 1U || cmd->tex_height < 1U ||
 +			    cmd->tex_width > 2048U || cmd->tex_height > 2048U ||
-+			    (cmd->tex_stride & (tex_bpp - 1U)) != 0U ||
++			    (cmd->tex_stride & 3U) != 0U ||
 +			    cmd->tex_stride < cmd->tex_width * tex_bpp) {
 +				ret = -EINVAL;
 +				goto out_put;
@@ -5877,6 +5925,7 @@ index 0000000..1111111
 +static const struct drm_driver vita_drm_driver = {
 +	.driver_features = DRIVER_MODESET | DRIVER_GEM | DRIVER_ATOMIC | DRIVER_RENDER,
 +	.fops		 = &vita_drm_fops,
++	.postclose	 = vita_drm_postclose,
 +	DRM_GEM_DMA_DRIVER_OPS_WITH_DUMB_CREATE(vita_drm_dumb_create),
 +	.ioctls		 = vita_drm_ioctls,
 +	.num_ioctls	 = ARRAY_SIZE(vita_drm_ioctls),
@@ -6140,12 +6189,12 @@ index 0000000..1111111
 +MODULE_AUTHOR("LinuxOnVita");
 +MODULE_DESCRIPTION("Sony PlayStation Vita IFTU/DSI + SGX543 2D/3D DRM Driver");
 +MODULE_LICENSE("GPL");
-diff --git a/include/uapi/drm/vita_drm.h b/include/uapi/drm/vita_drm.h
+diff --git a/home/zachary/Code/vita-linux/sources/vita-linux-port/linux_vita/include/uapi/drm/vita_drm.h b/include/uapi/drm/vita_drm.h
 new file mode 100644
-index 0000000..2222222
+index 0000000..d67d11b
 --- /dev/null
 +++ b/include/uapi/drm/vita_drm.h
-@@ -0,0 +1,308 @@
+@@ -0,0 +1,310 @@
 +/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
 +/*
 + * PlayStation Vita DRM/KMS + SGX543MP4+ PTLA 2D Acceleration UAPI
@@ -6348,9 +6397,11 @@ index 0000000..2222222
 +	__u32 pad;
 +};
 +
++#define VITA_GPU_CLK_AUTO_RESTORE	(1U << 0) /* Auto-drop to idle on FD close */
++
 +struct drm_vita_set_gpu_clk {
 +	__u32 target_mhz;	/* In: 0=query, or 41 / 83 / 111 / 166 / 222 MHz */
-+	__u32 flags;		/* In: reserved (0) */
++	__u32 flags;		/* In: 0 or VITA_GPU_CLK_AUTO_RESTORE */
 +	__u32 actual_mhz;	/* Out: active SGX543 core/MP clock in MHz */
 +	__u32 xbar_mhz;		/* Out: active SGX543 XBAR clock in MHz */
 +};

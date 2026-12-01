@@ -449,6 +449,33 @@ deploy_desktop_helpers() {
         cp /usr/share/alpine/vita_drv.so "${TARGET}/usr/lib/xorg/modules/drivers/vita_drv.so"
         chmod 0755 "${TARGET}/usr/lib/xorg/modules/drivers/vita_drv.so"
     fi
+    if [ -f /usr/share/alpine/libGLESv2.so.2 ] && [ -f /usr/share/alpine/libEGL.so.1 ]; then
+        mkdir -p "${TARGET}/usr/local/lib" "${TARGET}/usr/local/bin" "${TARGET}/usr/share/glvnd/egl_vendor.d"
+        for so in libgbm.so.1 libGLESv2.so.2 libEGL.so.1 libGL.so.1; do
+            if [ -f "/usr/share/alpine/${so}" ]; then
+                cp "/usr/share/alpine/${so}" "${TARGET}/usr/local/lib/${so}"
+                chmod 0755 "${TARGET}/usr/local/lib/${so}"
+            fi
+        done
+        ln -sf libgbm.so.1    "${TARGET}/usr/local/lib/libgbm.so"
+        ln -sf libGLESv2.so.2 "${TARGET}/usr/local/lib/libGLESv2.so"
+        ln -sf libEGL.so.1    "${TARGET}/usr/local/lib/libEGL.so"
+        ln -sf libGL.so.1     "${TARGET}/usr/local/lib/libGL.so"
+        ln -sf libGL.so.1     "${TARGET}/usr/local/lib/libGLESv1_CM.so.1"
+        printf '/lib:/usr/local/lib:/usr/lib\n' > "${TARGET}/etc/ld-musl-armhf.path"
+        cat << 'VND_EOF' > "${TARGET}/usr/share/glvnd/egl_vendor.d/10_vita.json"
+{
+    "file_format_version" : "1.0.0",
+    "ICD" : {
+        "library_path" : "/usr/local/lib/libEGL.so.1"
+    }
+}
+VND_EOF
+        if [ -f /usr/share/alpine/vita-gl-test ]; then
+            cp /usr/share/alpine/vita-gl-test "${TARGET}/usr/local/bin/vita-gl-test"
+            chmod 0755 "${TARGET}/usr/local/bin/vita-gl-test"
+        fi
+    fi
     chmod +x "${TARGET}/usr/bin/vita-"* 2>/dev/null || true
     chmod +x "${TARGET}/usr/bin/vita-desktop-welcome" \
              "${TARGET}/usr/bin/toggle-keyboard" \

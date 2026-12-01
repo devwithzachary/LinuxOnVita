@@ -50,8 +50,8 @@ flowchart LR
 | **Core SoC Buses** | `spi-vita` (`0xE0A00000`), `i2c-vita` (`0xE0500000` / `0xE0510000`), `gpio-vita`, `reset-vita`, `vita-syscon` | Working |
 | **Display & Video Overlay** | `vita-drm` IFTU Plane A + Plane B (BT.709 YUV420/NV12 CSC + bilinear scale), OLED/LCD DSI, PSTV ADV7533 HDMI | Working |
 | **2D GPU** | PowerVR SGX543MP4+ PTLA 2D blitter + 2-level BIF MMU + `xf86-video-vita` X11 EXA & XVideo | Working |
-| **3D GPU (Phase 1)** | PowerVR SGX543MP4+ `TE` + `ISP` + `TSP` + `PDS` + `USSE` + `PBE` (`98.5 FPS` @ `960x544`) | **Online (`v1.8.0-BETA4`)** |
-| **3D GPU (Phases 2-4)** | `VDM`/`MTE`/`DPM`/`ZLS`/`TCU`, 60 MB CDRAM GEM allocator, `libEGL` + `libGLESv2` + `gl4es` | **In Progress (`v1.8.0`)** |
+| **3D GPU (Phases 1-3)** | PowerVR SGX543MP4+ `VDM`/`MTE`/`TE`/`ISP`/`TCU`/`USSE`/`PBE`/`ZLS`, 56 MB CDRAM GEM heap, 222 MHz DVFS (`277.0 FPS` 3D mesh) | **Working (`v1.8.0-BETA14`)** |
+| **3D GPU (Phase 4)** | Drop-in `libgbm` + `libEGL` + `libGLESv2` + `libGL` (`X11` & `KMS/GBM`, `29.6 FPS` YUV420P, `130.4 FPS` `es2gears`) | **Working (`v1.8.0-BETA14`)** |
 | **Controls, Touch & RTC** | `vita-buttons` (buttons + dual sticks) + `vita-syscon-ts` (front touchscreen + rear touchpad) + `rtc-vita` | Working |
 | **Storage (eMMC / SD2Vita)** | `sdhci-vita` on `SDIF0` (internal eMMC) and `SDIF1` (SD2Vita microSD) | Working |
 | **Wireless (Wi-Fi & BT)** | Marvell 88W8787 Wi-Fi (`mwifiex_sdio`) + Bluetooth (`btmrvl_sdio` + BlueZ) on `SDIF2` | Working |
@@ -154,15 +154,15 @@ flowchart LR
   1. **Phase 1 - Hardware 3D Fragment & Tile Pipeline (Completed & Verified on Hardware in `v1.8.0-BETA4`):**
      * Hardware `TE_RGNHDR_INIT` region header generation across all 4 slave cores, `SceGpuEs4Init` USSE/DMS/PDS/TSP post-reset configuration, full `SLC`/`TSP`/`DCU`/`TCU`/`USE`/`PDS` cache invalidation, and `ISP -> TSP -> PDS -> USSE -> PBE` fragment execution with `PIXELBE_END_RENDER` interrupts.
      * Verified live on PS Vita hardware at **98.5 FPS** (`51.4 MPix/s`, `10.15 ms/frame`) for a `960x544` 32-bit VEC34 3D shader in `vita-drm-test --3d`.
-  2. **Phase 2 - Hardware Vertex Shader, Tiler, Depth/Stencil & Texturing (`VDM` + `MTE` + `TE` + `DPM` + `ZLS` + `TCU`):**
-     * Bring up the Vertex Data Master (`VDM`), Macrotile/Tile Engines (`MTE`/`TE`), Dynamic Parameter Manager (`PIM`, tail pointers, and parameter buffer in CDRAM), hardware Depth/Stencil load/store (`ZLS`), and Texture Cache Unit (`TCU` sampling).
-     * Verify with a textured, depth-buffered spinning 3D mesh in `vita-drm-test --3d`.
-  3. **Phase 3 - `vita-drm` 3D CDRAM GEM Allocator, Multi-Client UAPI & GPU DVFS:**
-     * Per-FD GEM allocator managing the dedicated 60 MB free CDRAM pool (`0x24400000..0x27FFFFFF`) alongside dynamic SGX MMU mapping for system DRAM textures/streams.
-     * Validated `DRM_IOCTL_VITA_SUBMIT_3D` command submission with sync fences, timeout detection, automatic soft-reset hang recovery, and GPU clock scaling (`111 / 166 / 222 MHz` via Syscon `0x088E` + TrustZone SMC).
-  4. **Phase 4 - Userspace `libEGL` + `libGLESv2` + `GBM` + `gl4es`:**
-     * Clean-room userspace OpenGL ES 2.0 + EGL driver supporting both X11 windows and KMS/GBM fullscreen surfaces, paired with GLSL-to-USSE shader compilation and `gl4es` for desktop OpenGL 1.x/2.x titles.
-     * Enables hardware GPU rendering in **Moonlight**, **RetroArch**, **PPSSPP**, **Quake I/II/III**, **SuperTuxKart**, and OpenGL/GLES2 Linux applications.
+  2. **Phase 2 - Hardware Vertex Shader, Tiler, Depth/Stencil & Texturing (Completed & Verified on Hardware in `v1.8.0-BETA6`):**
+     * Brought up Vertex Data Master (`VDM`), Macrotile/Tile Engines (`MTE`/`TE`), 2 MB Dynamic Parameter Manager (`DPM`) parameter buffer, 32-bit float `LEQUAL` HSR + external `ZLS` depth store, and perspective-correct `TCU` `ARGB8888` texture sampling.
+     * Verified live on PS Vita hardware at **165.2 FPS** (`6.05 ms/frame` @ `111 MHz`) for a `960x544` textured, depth-buffered 3D mesh in `vita-gpu 3d`.
+  3. **Phase 3 - `vita-drm` 3D CDRAM GEM Allocator, Multi-Client UAPI & GPU DVFS (Completed & Verified on Hardware in `v1.8.0-BETA8`):**
+     * Dynamic 56 MB CDRAM 3D GEM heap (`0x24800000..0x27FFFFFF`) with write-combined `mmap`, PTLA 2D DMA support, and automatic per-FD leak-free reclaim.
+     * Zero-copy multi-draw `DRM_IOCTL_VITA_SUBMIT_3D` (`GL_RGBA` `ABGR8888`, `RGB565`, `SOP2` hardware alpha blending, sub-viewports, USSE security verifier, `sync_file` fences) and runtime `41..222 MHz` SGX543 DVFS (**193.3 FPS** VEC34 shader and **249.8 FPS** batched 3D scene @ `222 MHz`).
+  4. **Phase 4 - Userspace `libgbm` + `libEGL` + `libGLESv2` + `libGL` (Completed & Verified on Hardware in `v1.8.0-BETA14`):**
+     * Clean-room drop-in `libgbm.so.1`, `libEGL.so.1` (EGL 1.5 across KMS/GBM, X11 windows, and Pbuffers with crash-safe auto `222 MHz` 3D clock boost), `libGLESv2.so.2` (4 MB CDRAM streaming ring, FBO render-to-texture with normalized `DOUTT3_FCNORM` float unpack, ARMv7 NEON + SGX543 multi-plane `YUV420P`/`NV12` video fusion, Gouraud normal lighting), and `libGL.so.1` (OpenGL 1.x/2.x + GLX-over-EGL).
+     * Verified live on PS Vita hardware in `vita-gpu gl` at **130.4 FPS** (`7.67 ms/frame`) offscreen `960x544` 3D `es2gears` (`800 tris/frame`), **39.19 FPS** live VSync KMS `es2gears`, **29.6 FPS** `960x544` Moonlight `YUV420P` dynamic upload + render, exact FBO + `GL_ALPHA` glyph blending, and automatic `111 -> 222 -> 111 MHz` DVFS restoration with `56/56 MB` CDRAM heap reclaim.
 
 ---
 

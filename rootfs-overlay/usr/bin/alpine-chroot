@@ -395,7 +395,30 @@ ln -sf reboot "${TARGET}/usr/bin/halt" 2>/dev/null || true
 ln -sf reboot "${TARGET}/sbin/poweroff" 2>/dev/null || true
 ln -sf reboot "${TARGET}/sbin/halt" 2>/dev/null || true
 [ -f /usr/bin/vita-storage ] && cp -f /usr/bin/vita-storage "${TARGET}/usr/bin/vita-storage" 2>/dev/null || true
-chmod +x "${TARGET}/usr/bin/vita-reboot" "${TARGET}/usr/bin/reboot" "${TARGET}/sbin/reboot" "${TARGET}/usr/bin/vita-storage" 2>/dev/null || true
+[ -f /usr/bin/vita-gpu ] && cp -f /usr/bin/vita-gpu "${TARGET}/usr/bin/vita-gpu" 2>/dev/null || true
+[ -f /usr/bin/vita-drm-test ] && cp -f /usr/bin/vita-drm-test "${TARGET}/usr/bin/vita-drm-test" 2>/dev/null || true
+chmod +x "${TARGET}/usr/bin/vita-reboot" "${TARGET}/usr/bin/reboot" "${TARGET}/sbin/reboot" "${TARGET}/usr/bin/vita-storage" "${TARGET}/usr/bin/vita-gpu" "${TARGET}/usr/bin/vita-drm-test" 2>/dev/null || true
+
+# Deploy SGX543MP4+ userspace GBM + EGL + GLES2 + GL1 libraries into /usr/local/lib
+if [ -f /usr/share/alpine/libGLESv2.so.2 ] && [ -f /usr/share/alpine/libEGL.so.1 ]; then
+    mkdir -p "${TARGET}/usr/local/lib" "${TARGET}/usr/local/bin" "${TARGET}/usr/share/glvnd/egl_vendor.d"
+    for so in libgbm.so.1 libGLESv2.so.2 libEGL.so.1 libGL.so.1; do
+        if [ -f "/usr/share/alpine/${so}" ]; then
+            cp -f "/usr/share/alpine/${so}" "${TARGET}/usr/local/lib/${so}" 2>/dev/null || true
+            chmod 0755 "${TARGET}/usr/local/lib/${so}" 2>/dev/null || true
+        fi
+    done
+    ln -sf libgbm.so.1    "${TARGET}/usr/local/lib/libgbm.so" 2>/dev/null || true
+    ln -sf libGLESv2.so.2 "${TARGET}/usr/local/lib/libGLESv2.so" 2>/dev/null || true
+    ln -sf libEGL.so.1    "${TARGET}/usr/local/lib/libEGL.so" 2>/dev/null || true
+    ln -sf libGL.so.1     "${TARGET}/usr/local/lib/libGL.so" 2>/dev/null || true
+    ln -sf libGL.so.1     "${TARGET}/usr/local/lib/libGLESv1_CM.so.1" 2>/dev/null || true
+    printf '/lib:/usr/local/lib:/usr/lib\n' > "${TARGET}/etc/ld-musl-armhf.path" 2>/dev/null || true
+    if [ -f /usr/share/alpine/vita-gl-test ]; then
+        cp -f /usr/share/alpine/vita-gl-test "${TARGET}/usr/local/bin/vita-gl-test" 2>/dev/null || true
+        chmod 0755 "${TARGET}/usr/local/bin/vita-gl-test" 2>/dev/null || true
+    fi
+fi
 
 if [ -z "${EXEC_CMD:-}" ]; then
     echo "========================================================="

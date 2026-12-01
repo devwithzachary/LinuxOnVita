@@ -65,7 +65,9 @@ if [ -d "${TOOLS_DIR}" ]; then
     cp "${TOOLS_DIR}/vita-gui/vita-welcome-gui" "${ROOTFS_OVERLAY}/usr/bin/"
     cp "${TOOLS_DIR}/vita-gui/vita-gpu-gui" "${ROOTFS_OVERLAY}/usr/bin/"
     cp "${TOOLS_DIR}/vita-drm-test/vita-drm-test" "${ROOTFS_OVERLAY}/usr/bin/"
+    cp "${TOOLS_DIR}/vita-gles/vita-gl-test" "${ROOTFS_OVERLAY}/usr/bin/"
     arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-drm-test" 2>/dev/null || true
+    arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-gl-test" 2>/dev/null || true
     arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-powerd" 2>/dev/null || true
     arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-webui-server" 2>/dev/null || true
     arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-wifi-gui" 2>/dev/null || true
@@ -79,6 +81,9 @@ if [ -d "${TOOLS_DIR}" ]; then
     fi
     if [ -x "${TOOLS_DIR}/xf86-video-vita/build_vita_drv.sh" ]; then
         "${TOOLS_DIR}/xf86-video-vita/build_vita_drv.sh" "${ROOTFS_OVERLAY}/usr/share/alpine/vita_drv.so"
+    fi
+    if [ -x "${TOOLS_DIR}/vita-gles/build_vita_gles.sh" ]; then
+        "${TOOLS_DIR}/vita-gles/build_vita_gles.sh" "${ROOTFS_OVERLAY}/usr/share/alpine"
     fi
     chmod +x "${ROOTFS_OVERLAY}/usr/bin/vita-gpu" 2>/dev/null || true
     echo "Tools compiled and staged to ${ROOTFS_OVERLAY}/usr/bin/"
@@ -193,14 +198,23 @@ make rootfs-config
 echo "Building rootfs via Buildroot (this may take several minutes on first build)..."
 make rootfs
 
-# 6. Copy output rootfs.cpio.zst
+# 6. Copy output rootfs.cpio.zst and generate single-pass rootfs.cpio.xz
 if [ -f "${PORT_DIR}/linux_vita/rootfs.cpio.zst" ]; then
     cp "${PORT_DIR}/linux_vita/rootfs.cpio.zst" "${OUTPUT_DIR}/rootfs.cpio.zst"
-    echo "=== RootFS build completed successfully: ${OUTPUT_DIR}/rootfs.cpio.zst ($(du -h "${OUTPUT_DIR}/rootfs.cpio.zst" | cut -f1)) ==="
 elif [ -f "${PORT_DIR}/buildroot/output/images/rootfs.cpio.zst" ]; then
     cp "${PORT_DIR}/buildroot/output/images/rootfs.cpio.zst" "${OUTPUT_DIR}/rootfs.cpio.zst"
-    echo "=== RootFS build completed successfully: ${OUTPUT_DIR}/rootfs.cpio.zst ==="
 else
     echo "Error: rootfs.cpio.zst was not generated!"
+    exit 1
+fi
+
+if [ -f "${PORT_DIR}/buildroot/output/images/rootfs.cpio" ]; then
+    echo "Compressing single-pass rootfs.cpio.xz (CRC32 + ARM BCJ)..."
+    xz --check=crc32 --arm --lzma2=preset=9e,dict=8MiB -T0 -c \
+        "${PORT_DIR}/buildroot/output/images/rootfs.cpio" > "${OUTPUT_DIR}/rootfs.cpio.xz"
+    cp "${OUTPUT_DIR}/rootfs.cpio.xz" "${PORT_DIR}/linux_vita/rootfs.cpio.xz"
+    echo "=== RootFS build completed successfully: ${OUTPUT_DIR}/rootfs.cpio.xz ($(du -h "${OUTPUT_DIR}/rootfs.cpio.xz" | cut -f1)) ==="
+else
+    echo "Error: uncompressed rootfs.cpio not found!"
     exit 1
 fi
