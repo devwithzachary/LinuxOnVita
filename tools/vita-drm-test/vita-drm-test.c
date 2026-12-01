@@ -28,6 +28,7 @@
 #define DRM_IOCTL_BASE			'd'
 #define DRM_COMMAND_BASE		0x40
 #define DRM_IO(nr)			_IO(DRM_IOCTL_BASE, nr)
+#define DRM_IOW(nr, type)		_IOW(DRM_IOCTL_BASE, nr, type)
 #define DRM_IOWR(nr, type)		_IOWR(DRM_IOCTL_BASE, nr, type)
 
 #define DRM_DISPLAY_MODE_LEN		32
@@ -205,6 +206,11 @@ struct drm_mode_destroy_dumb {
 	uint32_t handle;
 };
 
+struct drm_gem_close {
+	uint32_t handle;
+	uint32_t pad;
+};
+
 /* vita-drm UAPI */
 #define VITA_PARAM_GPU_ONLINE		1
 #define VITA_PARAM_CORE_ID		2
@@ -215,9 +221,16 @@ struct drm_mode_destroy_dumb {
 #define VITA_PARAM_UPLOAD_SIZE		7
 #define VITA_PARAM_3D_IRQS		8
 #define VITA_PARAM_TA_IRQS		9
+#define VITA_PARAM_GPU_CLOCK_MHZ	10
+#define VITA_PARAM_XBAR_CLOCK_MHZ	11
+#define VITA_PARAM_3D_HEAP_TOTAL	12
+#define VITA_PARAM_3D_HEAP_FREE		13
+#define VITA_PARAM_3D_SUBMITS		14
 
+#define VITA_PTLA_FMT_RGB565		0x03U
 #define VITA_PTLA_FMT_ARGB8888		0x06U
 #define VITA_PTLA_FMT_YUV420_3P		0x0CU
+#define VITA_TEX_FMT_ABGR8888		0x16U
 
 #define VITA_3D_SHADER_SOLID		0U
 #define VITA_3D_SHADER_GRADIENT		1U
@@ -289,6 +302,7 @@ struct drm_vita_ptla_upload {
 };
 
 #define DRM_IOCTL_VERSION		DRM_IOWR(0x00, struct drm_version)
+#define DRM_IOCTL_GEM_CLOSE		DRM_IOW(0x09, struct drm_gem_close)
 #define DRM_IOCTL_SET_CLIENT_CAP	DRM_IOWR(0x0d, struct drm_set_client_cap)
 #define DRM_IOCTL_SET_MASTER		DRM_IO(0x1e)
 #define DRM_IOCTL_DROP_MASTER		DRM_IO(0x1f)
@@ -369,6 +383,113 @@ typedef char vita_3d_vtx_sz_chk[(sizeof(struct drm_vita_3d_vertex) == 36U) ? 1 :
 typedef char vita_3d_draw_sz_chk[(sizeof(struct drm_vita_3d_draw) == 168U) ? 1 : -1];
 
 #define DRM_IOCTL_VITA_3D_DRAW		DRM_IOWR(DRM_COMMAND_BASE + 0x05, struct drm_vita_3d_draw)
+
+/* Phase 3 UAPI: Dynamic 56 MB CDRAM 3D GEM Heap, GPU DVFS, Multi-Draw & Fences */
+#define VITA_GEM_BO_SCANOUT		1U
+#define VITA_GEM_BO_3D_HEAP		2U
+
+struct drm_vita_gem_create {
+	uint64_t size;
+	uint64_t mmap_offset;
+	uint32_t align;
+	uint32_t flags;
+	uint32_t handle;
+	uint32_t sgx_va;
+};
+
+struct drm_vita_gem_info {
+	uint64_t size;
+	uint64_t mmap_offset;
+	uint32_t handle;
+	uint32_t sgx_va;
+	uint32_t bo_type;
+	uint32_t pad;
+};
+
+struct drm_vita_set_gpu_clk {
+	uint32_t target_mhz;
+	uint32_t flags;
+	uint32_t actual_mhz;
+	uint32_t xbar_mhz;
+};
+
+#define VITA_3D_CMD_DEPTH_TEST		(1U << 0)
+#define VITA_3D_CMD_DEPTH_WRITE		(1U << 1)
+#define VITA_3D_CMD_TEXTURE_EN		(1U << 2)
+#define VITA_3D_CMD_TEX_LINEAR		(1U << 3)
+#define VITA_3D_CMD_TEX_CLAMP		(1U << 4)
+#define VITA_3D_CMD_CULL_CCW		(1U << 5)
+#define VITA_3D_CMD_CULL_CW		(1U << 6)
+#define VITA_3D_CMD_ALPHA_BLEND		(1U << 7)
+#define VITA_3D_CMD_CUSTOM_FRAG		(1U << 8)
+#define VITA_3D_CMD_DCMP_SHIFT		12U
+#define VITA_3D_CMD_DCMP_MASK		(7U << 12)
+#define VITA_3D_CMD_USE_DCMP		(1U << 15)
+
+struct drm_vita_3d_cmd {
+	uint32_t vbo_handle;
+	uint32_t vbo_offset;
+	uint32_t vtx_stride;
+	uint32_t num_vertices;
+	uint32_t ibo_handle;
+	uint32_t ibo_offset;
+	uint32_t num_indices;
+	uint32_t flags;
+	uint32_t tex_handle;
+	uint32_t tex_offset;
+	uint32_t tex_stride;
+	uint32_t tex_width;
+	uint32_t tex_height;
+	uint32_t tex_fmt;
+	uint16_t vp_x;
+	uint16_t vp_y;
+	uint16_t vp_w;
+	uint16_t vp_h;
+	uint32_t frag_rgba[4];
+	uint32_t mvp[16];
+};
+
+#define VITA_SUBMIT_3D_DEPTH_STORE	(1U << 1)
+#define VITA_SUBMIT_3D_IN_FENCE		(1U << 2)
+#define VITA_SUBMIT_3D_OUT_FENCE	(1U << 3)
+
+struct drm_vita_submit_3d {
+	uint64_t cmds_ptr;
+	uint64_t usse_frag_ptr;
+	uint32_t num_cmds;
+	uint32_t usse_frag_dwords;
+	uint32_t dst_handle;
+	uint32_t dst_offset;
+	uint32_t dst_stride;
+	uint32_t dst_fmt;
+	uint32_t width;
+	uint32_t height;
+	uint32_t zls_handle;
+	uint32_t zls_offset;
+	uint32_t flags;
+	uint32_t clear_depth;
+	uint32_t clear_rgba[4];
+	int32_t in_fence_fd;
+	int32_t out_fence_fd;
+};
+
+typedef char vita_gem_create_sz_chk[(sizeof(struct drm_vita_gem_create) == 32U) ? 1 : -1];
+typedef char vita_gem_info_sz_chk[(sizeof(struct drm_vita_gem_info) == 32U) ? 1 : -1];
+typedef char vita_set_clk_sz_chk[(sizeof(struct drm_vita_set_gpu_clk) == 16U) ? 1 : -1];
+typedef char vita_3d_cmd_sz_chk[(sizeof(struct drm_vita_3d_cmd) == 144U) ? 1 : -1];
+typedef char vita_submit_3d_sz_chk[(sizeof(struct drm_vita_submit_3d) == 88U) ? 1 : -1];
+
+#define DRM_IOCTL_VITA_GEM_CREATE	DRM_IOWR(DRM_COMMAND_BASE + 0x06, struct drm_vita_gem_create)
+#define DRM_IOCTL_VITA_GEM_INFO		DRM_IOWR(DRM_COMMAND_BASE + 0x07, struct drm_vita_gem_info)
+#define DRM_IOCTL_VITA_SET_GPU_CLK	DRM_IOWR(DRM_COMMAND_BASE + 0x08, struct drm_vita_set_gpu_clk)
+#define DRM_IOCTL_VITA_SUBMIT_3D	DRM_IOWR(DRM_COMMAND_BASE + 0x09, struct drm_vita_submit_3d)
+
+struct vita_heap_bo {
+	uint32_t handle;
+	uint32_t sgx_va;
+	uint64_t size;
+	void *map;
+};
 
 struct dumb_buf {
 	uint32_t width;
@@ -479,6 +600,47 @@ static void destroy_dumb_fb(int fd, struct dumb_buf *b)
 		xioctl(fd, DRM_IOCTL_MODE_DESTROY_DUMB, &dreq);
 	}
 	memset(b, 0, sizeof(*b));
+}
+
+static int create_heap_bo(int fd, uint64_t size, uint32_t align, struct vita_heap_bo *bo)
+{
+	struct drm_vita_gem_create creq;
+
+	memset(bo, 0, sizeof(*bo));
+	memset(&creq, 0, sizeof(creq));
+	creq.size = size;
+	creq.align = align;
+	if (xioctl(fd, DRM_IOCTL_VITA_GEM_CREATE, &creq) < 0) {
+		perror("DRM_IOCTL_VITA_GEM_CREATE");
+		return -1;
+	}
+
+	bo->handle = creq.handle;
+	bo->sgx_va = creq.sgx_va;
+	bo->size = creq.size;
+	bo->map = mmap(NULL, (size_t)creq.size, PROT_READ | PROT_WRITE,
+		       MAP_SHARED, fd, (off_t)creq.mmap_offset);
+	if (bo->map == MAP_FAILED) {
+		struct drm_gem_close cl = { creq.handle, 0 };
+
+		perror("mmap 3D heap BO");
+		xioctl(fd, DRM_IOCTL_GEM_CLOSE, &cl);
+		memset(bo, 0, sizeof(*bo));
+		return -1;
+	}
+	return 0;
+}
+
+static void destroy_heap_bo(int fd, struct vita_heap_bo *bo)
+{
+	if (bo->map)
+		munmap(bo->map, (size_t)bo->size);
+	if (bo->handle) {
+		struct drm_gem_close cl = { bo->handle, 0 };
+
+		xioctl(fd, DRM_IOCTL_GEM_CLOSE, &cl);
+	}
+	memset(bo, 0, sizeof(*bo));
 }
 
 static uint32_t find_yuv_overlay_plane(int fd)
@@ -1215,11 +1377,129 @@ static int submit_3d_scene_cubes(int fd, const struct dumb_buf *dst,
 	return xioctl(fd, DRM_IOCTL_VITA_3D_DRAW, &draw);
 }
 
+static void build_static_unit_cube(struct drm_vita_3d_vertex *vtx, uint16_t *idx)
+{
+	uint32_t v_cnt = 0, i_cnt = 0;
+
+	append_lit_cube(vtx, &v_cnt, idx, &i_cnt,
+			1.0f, 0.0f, 0.0f, 0.0f,
+			0.0f, 0.0f, 0.0f, 0.0f);
+}
+
+static void mat4_mvp_trs_bits(uint32_t out_bits[16], float fovy_rad, float aspect,
+			      float znear, float zfar, float scale,
+			      float rx, float ry, float rz,
+			      float tx, float ty, float tz)
+{
+	float f = 1.0f / tanf(fovy_rad * 0.5f);
+	float p[16], mod[16], mvp[16];
+	float cx = cosf(rx), sx = sinf(rx);
+	float cy = cosf(ry), sy = sinf(ry);
+	float cz = cosf(rz), sz = sinf(rz);
+	int r, c, k;
+
+	memset(p, 0, sizeof(p));
+	p[0]  = f / aspect;
+	p[5]  = f;
+	p[10] = (zfar + znear) / (znear - zfar);
+	p[11] = (2.0f * zfar * znear) / (znear - zfar);
+	p[14] = -1.0f;
+
+	/* Row-major Model = T(tx,ty,tz) * Rz * Ry * Rx * S(scale) */
+	memset(mod, 0, sizeof(mod));
+	mod[0]  = (cy * cz) * scale;
+	mod[1]  = (cz * sy * sx - sz * cx) * scale;
+	mod[2]  = (cz * sy * cx + sz * sx) * scale;
+	mod[3]  = tx;
+	mod[4]  = (cy * sz) * scale;
+	mod[5]  = (sz * sy * sx + cz * cx) * scale;
+	mod[6]  = (sz * sy * cx - cz * sx) * scale;
+	mod[7]  = ty;
+	mod[8]  = (-sy) * scale;
+	mod[9]  = (cy * sx) * scale;
+	mod[10] = (cy * cx) * scale;
+	mod[11] = tz;
+	mod[15] = 1.0f;
+
+	for (r = 0; r < 4; r++) {
+		for (c = 0; c < 4; c++) {
+			float sum = 0.0f;
+
+			for (k = 0; k < 4; k++)
+				sum += p[r * 4 + k] * mod[k * 4 + c];
+			mvp[r * 4 + c] = sum;
+		}
+	}
+
+	for (k = 0; k < 16; k++)
+		out_bits[k] = f32_bits(mvp[k]);
+}
+
+static int submit_3d_scene_batched(int fd, const struct dumb_buf *dst,
+				   uint32_t cube_vbo, uint32_t cube_ibo,
+				   const struct dumb_buf *tex, float t_sec)
+{
+	struct drm_vita_3d_cmd cmds[2];
+	struct drm_vita_submit_3d sub;
+	float aspect = (float)dst->width / (float)dst->height;
+	float fovy = 52.0f * (3.14159265f / 180.0f);
+	float orbit = t_sec * 1.65f;
+	int d;
+
+	memset(cmds, 0, sizeof(cmds));
+	for (d = 0; d < 2; d++) {
+		cmds[d].vbo_handle = cube_vbo;
+		cmds[d].vtx_stride = sizeof(struct drm_vita_3d_vertex);
+		cmds[d].num_vertices = 24U;
+		cmds[d].ibo_handle = cube_ibo;
+		cmds[d].num_indices = 36U;
+		cmds[d].flags = VITA_3D_CMD_DEPTH_TEST | VITA_3D_CMD_DEPTH_WRITE |
+				VITA_3D_CMD_TEXTURE_EN | VITA_3D_CMD_TEX_LINEAR |
+				VITA_3D_CMD_TEX_CLAMP;
+		cmds[d].tex_handle = tex->handle;
+		cmds[d].tex_stride = tex->stride;
+		cmds[d].tex_width = tex->width;
+		cmds[d].tex_height = tex->height;
+		cmds[d].tex_fmt = VITA_PTLA_FMT_ARGB8888;
+		cmds[d].frag_rgba[0] = f32_bits(d == 0 ? 1.0f : 1.05f);
+		cmds[d].frag_rgba[1] = f32_bits(d == 0 ? 1.0f : 0.92f);
+		cmds[d].frag_rgba[2] = f32_bits(d == 0 ? 1.0f : 1.08f);
+		cmds[d].frag_rgba[3] = f32_bits(1.0f);
+	}
+
+	mat4_mvp_trs_bits(cmds[0].mvp, fovy, aspect, 0.4f, 16.0f, 0.82f,
+			  t_sec * 0.95f, t_sec * 1.35f, t_sec * 0.45f,
+			  0.0f, 0.0f, -3.45f);
+	mat4_mvp_trs_bits(cmds[1].mvp, fovy, aspect, 0.4f, 16.0f, 0.36f,
+			  -t_sec * 1.8f, t_sec * 2.2f, t_sec * 1.1f,
+			  1.62f * cosf(orbit),
+			  0.42f * sinf(orbit * 2.0f),
+			  -3.45f + 1.62f * sinf(orbit));
+
+	memset(&sub, 0, sizeof(sub));
+	sub.cmds_ptr = (uintptr_t)cmds;
+	sub.num_cmds = 2U;
+	sub.dst_handle = dst->handle;
+	sub.dst_stride = dst->stride;
+	sub.dst_fmt = VITA_PTLA_FMT_ARGB8888;
+	sub.width = dst->width;
+	sub.height = dst->height;
+	sub.clear_depth = f32_bits(1.0f);
+	sub.clear_rgba[0] = f32_bits(0.04f);
+	sub.clear_rgba[1] = f32_bits(0.06f);
+	sub.clear_rgba[2] = f32_bits(0.12f);
+	sub.clear_rgba[3] = f32_bits(1.0f);
+	sub.in_fence_fd = -1;
+	sub.out_fence_fd = -1;
+	return xioctl(fd, DRM_IOCTL_VITA_SUBMIT_3D, &sub);
+}
+
 static int run_3d_pipeline_test(int fd, uint32_t crtc_id, uint32_t conn_id,
 				const struct drm_mode_modeinfo *mode,
 				const struct drm_mode_crtc *saved_crtc,
 				uint32_t user_flags, uint32_t live_shader,
-				int shader_explicit, int live_frames)
+				int shader_explicit, int live_frames,
+				int keep_user_clk)
 {
 	static const uint32_t fallback_flags[] = {
 		VITA_3D_FLAG_PROCESS_EMPTY,
@@ -1229,6 +1509,10 @@ static int run_3d_pipeline_test(int fd, uint32_t crtc_id, uint32_t conn_id,
 		VITA_3D_FLAG_SINGLE_CORE | VITA_3D_FLAG_SW_RGNHDR | VITA_3D_FLAG_PROCESS_EMPTY,
 	};
 	struct dumb_buf bufs[2], tex64, tex128, zls_bo;
+	struct vita_heap_bo cube_vbo, cube_ibo, p3_vbo, p3_ibo, p3_rgba_tex;
+	struct drm_vita_set_gpu_clk orig_clk;
+	int have_orig_clk = 0;
+	double shader_fps_base = 0.0;
 	uint32_t w = mode->hdisplay, h = mode->vdisplay;
 	uint32_t z_w = (w + 31U) & ~31U, z_h = (h + 31U) & ~31U;
 	uint32_t pitch_px, z_pitch_px, active_flags = user_flags;
@@ -1240,6 +1524,15 @@ static int run_3d_pipeline_test(int fd, uint32_t crtc_id, uint32_t conn_id,
 	memset(&tex64, 0, sizeof(tex64));
 	memset(&tex128, 0, sizeof(tex128));
 	memset(&zls_bo, 0, sizeof(zls_bo));
+	memset(&cube_vbo, 0, sizeof(cube_vbo));
+	memset(&cube_ibo, 0, sizeof(cube_ibo));
+	memset(&p3_vbo, 0, sizeof(p3_vbo));
+	memset(&p3_ibo, 0, sizeof(p3_ibo));
+	memset(&p3_rgba_tex, 0, sizeof(p3_rgba_tex));
+	memset(&orig_clk, 0, sizeof(orig_clk));
+	if (xioctl(fd, DRM_IOCTL_VITA_SET_GPU_CLK, &orig_clk) == 0 &&
+	    orig_clk.actual_mhz > 0U)
+		have_orig_clk = 1;
 
 	printf("\n========================================================================\n");
 	printf("  PS Vita SGX543MP4+ 3D TA / VDM / MTE / ISP / TCU / USSE / PBE Verify\n");
@@ -1331,6 +1624,7 @@ static int run_3d_pipeline_test(int fd, uint32_t crtc_id, uint32_t conn_id,
 		double fps = (dt_s > 0.0) ? ((double)shader_iters / dt_s) : 0.0;
 		double mpix_s = fps * ((double)w * (double)h) / 1e6;
 
+		shader_fps_base = fps;
 		p_tl  = bufs[0].map[64U * pitch_px + 64U];
 		p_mid = bufs[0].map[(h / 2U) * pitch_px + (w / 2U)];
 		p_br  = bufs[0].map[(h - 64U) * pitch_px + (w - 64U)];
@@ -1507,6 +1801,360 @@ static int run_3d_pipeline_test(int fd, uint32_t crtc_id, uint32_t conn_id,
 		fflush(stdout);
 	}
 
+	/*
+	 * Stage 4a (Phase 3): 56 MB CDRAM 3D GEM Heap + PTLA DMA + Auto Per-FD Reclaim
+	 */
+	{
+		uint64_t total_heap = query_vita_param(fd, VITA_PARAM_3D_HEAP_TOTAL);
+		uint64_t free_before = query_vita_param(fd, VITA_PARAM_3D_HEAP_FREE);
+		uint64_t free_during = 0, free_after = 0;
+		int fd_leak = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
+		struct drm_vita_gem_create gcreq;
+		struct drm_vita_gem_info ginfo;
+		struct drm_vita_ptla_fill pfill;
+		uint32_t *tmap = NULL, sample_word = 0;
+
+		if (fd_leak < 0) {
+			perror("open secondary /dev/dri/card0");
+			goto out;
+		}
+		memset(&gcreq, 0, sizeof(gcreq));
+		gcreq.size = 16ULL * 1024ULL * 1024ULL;
+		gcreq.align = 65536U;
+		if (xioctl(fd_leak, DRM_IOCTL_VITA_GEM_CREATE, &gcreq) < 0) {
+			perror("DRM_IOCTL_VITA_GEM_CREATE (16 MB)");
+			close(fd_leak);
+			goto out;
+		}
+
+		memset(&ginfo, 0, sizeof(ginfo));
+		ginfo.handle = gcreq.handle;
+		if (xioctl(fd_leak, DRM_IOCTL_VITA_GEM_INFO, &ginfo) < 0 ||
+		    ginfo.bo_type != VITA_GEM_BO_3D_HEAP ||
+		    ginfo.sgx_va < 0x24800000U || ginfo.sgx_va >= 0x28000000U) {
+			printf("  [FAIL] GEM_INFO invalid: type=%u sgx_va=0x%08x\n",
+			       ginfo.bo_type, ginfo.sgx_va);
+			close(fd_leak);
+			goto out;
+		}
+
+		free_during = query_vita_param(fd, VITA_PARAM_3D_HEAP_FREE);
+		tmap = mmap(NULL, 4096U, PROT_READ | PROT_WRITE, MAP_SHARED,
+			    fd_leak, (off_t)gcreq.mmap_offset);
+		if (tmap == MAP_FAILED) {
+			perror("mmap 16 MB 3D heap BO");
+			close(fd_leak);
+			goto out;
+		}
+		tmap[0] = 0U;
+
+		memset(&pfill, 0, sizeof(pfill));
+		pfill.dst_handle = gcreq.handle;
+		pfill.dst_stride = 256U;
+		pfill.fmt = VITA_PTLA_FMT_ARGB8888;
+		pfill.width = 64U;
+		pfill.height = 16U;
+		pfill.color = 0xFFA55A3CU;
+		if (xioctl(fd_leak, DRM_IOCTL_VITA_PTLA_FILL, &pfill) < 0) {
+			perror("DRM_IOCTL_VITA_PTLA_FILL on 3D heap BO");
+			munmap(tmap, 4096U);
+			close(fd_leak);
+			goto out;
+		}
+		sample_word = tmap[0];
+		munmap(tmap, 4096U);
+
+		/* Close FD without GEM_CLOSE to verify kernel per-FD auto-reclaim */
+		close(fd_leak);
+		free_after = query_vita_param(fd, VITA_PARAM_3D_HEAP_FREE);
+
+		if (sample_word != 0xFFA55A3CU ||
+		    free_before <= free_during ||
+		    (free_before - free_during) < 16ULL * 1024ULL * 1024ULL ||
+		    (free_before - free_during) > (16ULL * 1024ULL * 1024ULL + 65536ULL) ||
+		    free_after != free_before) {
+			printf("  [FAIL] 3D CDRAM GEM Heap check failed: ptla=0x%08x free=%llu->%llu->%llu\n",
+			       sample_word,
+			       (unsigned long long)free_before,
+			       (unsigned long long)free_during,
+			       (unsigned long long)free_after);
+			goto out;
+		}
+		printf("  [PASS] 56 MB CDRAM 3D GEM Heap + PTLA DMA + Auto FD Reclaim (VA=0x%08x, %llu->%llu->%llu MB free of %llu MB)\n",
+		       gcreq.sgx_va,
+		       (unsigned long long)((free_before + 524288ULL) / (1024ULL * 1024ULL)),
+		       (unsigned long long)((free_during + 524288ULL) / (1024ULL * 1024ULL)),
+		       (unsigned long long)((free_after + 524288ULL) / (1024ULL * 1024ULL)),
+		       (unsigned long long)(total_heap / (1024ULL * 1024ULL)));
+		fflush(stdout);
+	}
+
+	/*
+	 * Stage 4b (Phase 3): Zero-Copy Multi-Draw SUBMIT_3D + GL_RGBA (ABGR8888) +
+	 * SOP2 Hardware Alpha Blend + Sub-Viewport + Custom USSE Verifier + Sync Fences
+	 */
+	if (create_heap_bo(fd, 4096U, 4096U, &p3_vbo) < 0 ||
+	    create_heap_bo(fd, 4096U, 4096U, &p3_ibo) < 0 ||
+	    create_heap_bo(fd, 64U * 64U * 4U, 4096U, &p3_rgba_tex) < 0 ||
+	    create_heap_bo(fd, 4096U, 4096U, &cube_vbo) < 0 ||
+	    create_heap_bo(fd, 4096U, 4096U, &cube_ibo) < 0) {
+		goto out;
+	}
+	build_static_unit_cube((struct drm_vita_3d_vertex *)cube_vbo.map,
+			       (uint16_t *)cube_ibo.map);
+	{
+		static const struct drm_vita_3d_vertex quads_vtx[8] = {
+			/* Quad 0 (offset 0): full viewport [-1..1] */
+			{ -1.0f,  1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f },
+			{  1.0f,  1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f },
+			{  1.0f, -1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
+			{ -1.0f, -1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 1.0f },
+			/* Quad 1 (offset 144): center [-0.5..0.5] alpha overlay */
+			{ -0.5f,  0.5f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f },
+			{  0.5f,  0.5f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f },
+			{  0.5f, -0.5f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
+			{ -0.5f, -0.5f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 1.0f },
+		};
+		static const uint16_t quad_idx[6] = { 0, 1, 2, 0, 2, 3 };
+		/* Malicious USSE program containing raw CDRAM ST (op=30) -> must fail EPERM */
+		static const uint32_t bad_usse[4] = {
+			0x00000000U, 0xFA440700U, 0x00000000U, 0xF0040000U
+		};
+		/* Valid custom USSE fragment shader swapping (r0,r1)<->(r2,r3) in VPCKUNPCK */
+		static const uint32_t custom_usse_swap[14] = {
+			0x00000000U, 0xFA440700U, 0x00800000U, 0xFCA00000U,
+			0xC0000002U, 0x00800084U, 0xC0140002U, 0x00800104U,
+			0xC0401042U, 0x00800084U, 0xC0541042U, 0x00800104U,
+			0x001D8100U, 0x40840C3DU
+		};
+		struct drm_vita_3d_cmd cmds[3];
+		struct drm_vita_submit_3d sub, sub_chain;
+		struct pollfd fpfd;
+		uint32_t *rgba_px = (uint32_t *)p3_rgba_tex.map;
+		uint32_t px_rgba, px_blend, px_custom;
+		int bad_rc, bad_err, fence_fd;
+
+		memcpy(p3_vbo.map, quads_vtx, sizeof(quads_vtx));
+		memcpy(p3_ibo.map, quad_idx, sizeof(quad_idx));
+		/* GL_RGBA byte order: [R=255, G=0, B=0, A=255] = 0xFF0000FF little-endian */
+		for (uint32_t k = 0; k < 64U * 64U; k++)
+			rgba_px[k] = 0xFF0000FFU;
+
+		memset(cmds, 0, sizeof(cmds));
+		/* Draw 0: Left viewport GL_RGBA (ABGR8888) Red base quad */
+		cmds[0].vbo_handle = p3_vbo.handle;
+		cmds[0].num_vertices = 4U;
+		cmds[0].ibo_handle = p3_ibo.handle;
+		cmds[0].num_indices = 6U;
+		cmds[0].flags = VITA_3D_CMD_TEXTURE_EN | VITA_3D_CMD_TEX_CLAMP;
+		cmds[0].tex_handle = p3_rgba_tex.handle;
+		cmds[0].tex_stride = 64U * 4U;
+		cmds[0].tex_width = 64U;
+		cmds[0].tex_height = 64U;
+		cmds[0].tex_fmt = VITA_TEX_FMT_ABGR8888;
+		cmds[0].vp_x = 0U;
+		cmds[0].vp_y = 0U;
+		cmds[0].vp_w = (uint16_t)(w / 2U);
+		cmds[0].vp_h = (uint16_t)h;
+		cmds[0].frag_rgba[0] = f32_bits(1.0f);
+		cmds[0].frag_rgba[1] = f32_bits(1.0f);
+		cmds[0].frag_rgba[2] = f32_bits(1.0f);
+		cmds[0].frag_rgba[3] = f32_bits(1.0f);
+		mat4_identity_bits(cmds[0].mvp);
+
+		/* Draw 1: Left viewport center 50% Green SOP2 hardware alpha blend over Red */
+		cmds[1].vbo_handle = p3_vbo.handle;
+		cmds[1].vbo_offset = 4U * sizeof(struct drm_vita_3d_vertex);
+		cmds[1].num_vertices = 4U;
+		cmds[1].ibo_handle = p3_ibo.handle;
+		cmds[1].num_indices = 6U;
+		cmds[1].flags = VITA_3D_CMD_ALPHA_BLEND;
+		cmds[1].vp_x = 0U;
+		cmds[1].vp_y = 0U;
+		cmds[1].vp_w = (uint16_t)(w / 2U);
+		cmds[1].vp_h = (uint16_t)h;
+		cmds[1].frag_rgba[0] = f32_bits(0.0f);
+		cmds[1].frag_rgba[1] = f32_bits(1.0f);
+		cmds[1].frag_rgba[2] = f32_bits(0.0f);
+		cmds[1].frag_rgba[3] = f32_bits(0.5f);
+		mat4_identity_bits(cmds[1].mvp);
+
+		/* Draw 2: Right viewport Custom USSE shader ((0,0.5,1,1) -> Yellow (255,255,0)) */
+		cmds[2].vbo_handle = p3_vbo.handle;
+		cmds[2].num_vertices = 4U;
+		cmds[2].ibo_handle = p3_ibo.handle;
+		cmds[2].num_indices = 6U;
+		cmds[2].flags = VITA_3D_CMD_CUSTOM_FRAG;
+		cmds[2].vp_x = (uint16_t)(w / 2U);
+		cmds[2].vp_y = 0U;
+		cmds[2].vp_w = (uint16_t)(w / 2U);
+		cmds[2].vp_h = (uint16_t)h;
+		cmds[2].frag_rgba[0] = f32_bits(0.0f);
+		cmds[2].frag_rgba[1] = f32_bits(0.5f);
+		cmds[2].frag_rgba[2] = f32_bits(1.0f);
+		cmds[2].frag_rgba[3] = f32_bits(1.0f);
+		mat4_identity_bits(cmds[2].mvp);
+
+		/* 1. Verify kernel USSE verifier blocks raw CDRAM ST instruction */
+		memset(&sub, 0, sizeof(sub));
+		sub.cmds_ptr = (uintptr_t)&cmds[0];
+		sub.num_cmds = 1U;
+		sub.usse_frag_ptr = (uintptr_t)bad_usse;
+		sub.usse_frag_dwords = 4U;
+		sub.dst_handle = bufs[0].handle;
+		sub.dst_stride = bufs[0].stride;
+		sub.dst_fmt = VITA_PTLA_FMT_ARGB8888;
+		sub.width = w;
+		sub.height = h;
+		sub.in_fence_fd = -1;
+		sub.out_fence_fd = -1;
+		errno = 0;
+		bad_rc = xioctl(fd, DRM_IOCTL_VITA_SUBMIT_3D, &sub);
+		bad_err = errno;
+		if (bad_rc == 0 || bad_err != EPERM) {
+			printf("  [FAIL] USSE verifier did not block raw ST (rc=%d errno=%d)\n",
+			       bad_rc, bad_err);
+			goto out;
+		}
+
+		/* 2. Submit 3-draw scene in a single TA+3D kick with out_fence_fd */
+		memset(&sub, 0, sizeof(sub));
+		sub.cmds_ptr = (uintptr_t)cmds;
+		sub.num_cmds = 3U;
+		sub.usse_frag_ptr = (uintptr_t)custom_usse_swap;
+		sub.usse_frag_dwords = 14U;
+		sub.dst_handle = bufs[0].handle;
+		sub.dst_stride = bufs[0].stride;
+		sub.dst_fmt = VITA_PTLA_FMT_ARGB8888;
+		sub.width = w;
+		sub.height = h;
+		sub.flags = VITA_SUBMIT_3D_OUT_FENCE;
+		sub.clear_depth = f32_bits(1.0f);
+		sub.clear_rgba[3] = f32_bits(1.0f);
+		sub.in_fence_fd = -1;
+		sub.out_fence_fd = -1;
+
+		ta_before = query_vita_param(fd, VITA_PARAM_TA_IRQS);
+		irqs_before = query_vita_param(fd, VITA_PARAM_3D_IRQS);
+		if (xioctl(fd, DRM_IOCTL_VITA_SUBMIT_3D, &sub) < 0) {
+			perror("DRM_IOCTL_VITA_SUBMIT_3D (3-draw scene)");
+			goto out;
+		}
+		ta_after = query_vita_param(fd, VITA_PARAM_TA_IRQS);
+		irqs_after = query_vita_param(fd, VITA_PARAM_3D_IRQS);
+		fence_fd = sub.out_fence_fd;
+
+		fpfd.fd = fence_fd;
+		fpfd.events = POLLIN;
+		if (fence_fd < 0 || poll(&fpfd, 1, 250) <= 0) {
+			printf("  [FAIL] sync_file out_fence_fd=%d did not signal POLLIN\n",
+			       fence_fd);
+			if (fence_fd >= 0)
+				close(fence_fd);
+			goto out;
+		}
+
+		/* 3. Chain out_fence_fd -> in_fence_fd on a second submit */
+		sub_chain = sub;
+		sub_chain.dst_handle = bufs[1].handle;
+		sub_chain.flags = VITA_SUBMIT_3D_IN_FENCE;
+		sub_chain.in_fence_fd = fence_fd;
+		sub_chain.out_fence_fd = -1;
+		if (xioctl(fd, DRM_IOCTL_VITA_SUBMIT_3D, &sub_chain) < 0) {
+			perror("DRM_IOCTL_VITA_SUBMIT_3D (in_fence chain)");
+			close(fence_fd);
+			goto out;
+		}
+		close(fence_fd);
+
+		px_rgba   = bufs[0].map[(h / 2U) * pitch_px + (w / 16U)];
+		px_blend  = bufs[0].map[(h / 2U) * pitch_px + (w / 4U)];
+		px_custom = bufs[0].map[(h / 2U) * pitch_px + ((w * 3U) / 4U)];
+
+		if (!rgb_close(px_rgba, 255, 0, 0, 5) ||
+		    !rgb_close(px_blend, 127, 128, 0, 8) ||
+		    !rgb_close(px_custom, 255, 255, 0, 5)) {
+			printf("  [FAIL] SUBMIT_3D pixel check failed: gl_rgba=0x%08x sop2_blend=0x%08x custom_usse=0x%08x\n",
+			       px_rgba, px_blend, px_custom);
+			goto out;
+		}
+		printf("  [PASS] Multi-Draw SUBMIT_3D (3 draws -> 1 TA/3D kick, sync_file fence, USSE verifier):\n");
+		printf("         GL_RGBA=0x%08x SOP2_50%%_Blend=0x%08x SubVP_CustomUSSE=0x%08x (TA %llu->%llu)\n",
+		       px_rgba, px_blend, px_custom,
+		       (unsigned long long)ta_before, (unsigned long long)ta_after);
+		fflush(stdout);
+	}
+
+	/*
+	 * Stage 4c (Phase 3): SGX543 GPU DVFS Clock Scaling (111 MHz -> 222 MHz) Benchmark
+	 */
+	{
+		struct drm_vita_set_gpu_clk clk111, clk222;
+		double batch_111_fps = 0.0, batch_222_fps = 0.0, sh_222_fps = 0.0;
+
+		memset(&clk111, 0, sizeof(clk111));
+		clk111.target_mhz = 111U;
+		if (xioctl(fd, DRM_IOCTL_VITA_SET_GPU_CLK, &clk111) < 0) {
+			perror("DRM_IOCTL_VITA_SET_GPU_CLK (111 MHz)");
+			goto out;
+		}
+
+		t0 = now_ns();
+		for (i = 0; i < 60; i++) {
+			if (submit_3d_scene_batched(fd, &bufs[0], cube_vbo.handle,
+						    cube_ibo.handle, &tex128,
+						    (float)i * (1.0f / 60.0f)) < 0) {
+				perror("DRM_IOCTL_VITA_SUBMIT_3D (111 MHz bench)");
+				goto out;
+			}
+		}
+		t1 = now_ns();
+		batch_111_fps = 60.0 / ((double)(t1 - t0) / 1e9);
+
+		memset(&clk222, 0, sizeof(clk222));
+		clk222.target_mhz = 222U;
+		if (xioctl(fd, DRM_IOCTL_VITA_SET_GPU_CLK, &clk222) < 0) {
+			perror("DRM_IOCTL_VITA_SET_GPU_CLK (222 MHz)");
+			goto out;
+		}
+
+		t0 = now_ns();
+		for (i = 0; i < shader_iters; i++) {
+			float t_sec = (float)i * (1.0f / 60.0f);
+
+			if (submit_3d_shader(fd, &bufs[0], live_shader, active_flags,
+					     t_sec, 2.0f / (float)h,
+					     -(float)w / (float)h, -1.0f) < 0) {
+				perror("DRM_IOCTL_VITA_3D_RENDER (222 MHz bench)");
+				goto out;
+			}
+		}
+		t1 = now_ns();
+		sh_222_fps = (double)shader_iters / ((double)(t1 - t0) / 1e9);
+
+		t0 = now_ns();
+		for (i = 0; i < mesh_iters; i++) {
+			if (submit_3d_scene_batched(fd, &bufs[0], cube_vbo.handle,
+						    cube_ibo.handle, &tex128,
+						    (float)i * (1.0f / 60.0f)) < 0) {
+				perror("DRM_IOCTL_VITA_SUBMIT_3D (222 MHz bench)");
+				goto out;
+			}
+		}
+		t1 = now_ns();
+		batch_222_fps = (double)mesh_iters / ((double)(t1 - t0) / 1e9);
+
+		printf("  [PASS] SGX543 GPU DVFS Scaling (%u/%u MHz -> %u/%u MHz Core/XBAR):\n",
+		       clk111.actual_mhz, clk111.xbar_mhz,
+		       clk222.actual_mhz, clk222.xbar_mhz);
+		printf("         VEC34 Shader: %.1f -> %.1f FPS (%.2fx) | Zero-Copy Batched 3D Cubes: %.1f -> %.1f FPS (%.2fx)\n",
+		       shader_fps_base, sh_222_fps,
+		       (shader_fps_base > 0.0) ? (sh_222_fps / shader_fps_base) : 1.0,
+		       batch_111_fps, batch_222_fps,
+		       (batch_111_fps > 0.0) ? (batch_222_fps / batch_111_fps) : 1.0);
+		fflush(stdout);
+	}
+
 	/* Stage 4: Live VSync double-buffered 3D scanout */
 	if (live_frames > 0 && xioctl(fd, DRM_IOCTL_SET_MASTER, 0) == 0) {
 		struct drm_mode_crtc set_crtc;
@@ -1517,7 +2165,8 @@ static int run_3d_pipeline_test(int fd, uint32_t crtc_id, uint32_t conn_id,
 			submit_3d_shader(fd, &bufs[0], live_shader, active_flags,
 					 0.0f, 2.0f / (float)h, -(float)w / (float)h, -1.0f);
 		else
-			submit_3d_scene_cubes(fd, &bufs[0], &tex128, 0.0f);
+			submit_3d_scene_batched(fd, &bufs[0], cube_vbo.handle,
+						cube_ibo.handle, &tex128, 0.0f);
 
 		memset(&set_crtc, 0, sizeof(set_crtc));
 		set_crtc.crtc_id = crtc_id;
@@ -1537,8 +2186,10 @@ static int run_3d_pipeline_test(int fd, uint32_t crtc_id, uint32_t conn_id,
 				uint8_t evbuf[256];
 
 				if (!shader_explicit) {
-					if (submit_3d_scene_cubes(fd, &bufs[back],
-								  &tex128, t_sec) < 0)
+					if (submit_3d_scene_batched(fd, &bufs[back],
+								    cube_vbo.handle,
+								    cube_ibo.handle,
+								    &tex128, t_sec) < 0)
 						break;
 				} else if (live_shader == VITA_3D_SHADER_GRADIENT) {
 					submit_3d_shader(fd, &bufs[back], live_shader,
@@ -1595,6 +2246,18 @@ static int run_3d_pipeline_test(int fd, uint32_t crtc_id, uint32_t conn_id,
 	rc = 0;
 
 out:
+	if (have_orig_clk && !keep_user_clk) {
+		struct drm_vita_set_gpu_clk restore_clk;
+
+		memset(&restore_clk, 0, sizeof(restore_clk));
+		restore_clk.target_mhz = orig_clk.actual_mhz;
+		xioctl(fd, DRM_IOCTL_VITA_SET_GPU_CLK, &restore_clk);
+	}
+	destroy_heap_bo(fd, &cube_ibo);
+	destroy_heap_bo(fd, &cube_vbo);
+	destroy_heap_bo(fd, &p3_rgba_tex);
+	destroy_heap_bo(fd, &p3_ibo);
+	destroy_heap_bo(fd, &p3_vbo);
 	destroy_dumb_fb(fd, &zls_bo);
 	destroy_dumb_fb(fd, &tex128);
 	destroy_dumb_fb(fd, &tex64);
@@ -1607,6 +2270,7 @@ int main(int argc, char **argv)
 {
 	int info_only = 0, do_ptla = 0, do_3d = 0, do_overlay = 0, do_flip = 0;
 	int total_frames = 90, explicit_frames = 0, shader_explicit = 0;
+	int user_clock_mhz = -1;
 	uint32_t threed_flags = 0U, threed_shader = VITA_3D_SHADER_TUNNEL;
 	int fd, i;
 
@@ -1617,6 +2281,8 @@ int main(int argc, char **argv)
 			do_ptla = 1;
 		else if (strcmp(argv[i], "--3d") == 0)
 			do_3d = 1;
+		else if (strcmp(argv[i], "--clock") == 0 && i + 1 < argc)
+			user_clock_mhz = atoi(argv[++i]);
 		else if (strcmp(argv[i], "--single-core") == 0)
 			threed_flags |= VITA_3D_FLAG_SINGLE_CORE;
 		else if (strcmp(argv[i], "--sw-rgn") == 0)
@@ -1636,7 +2302,8 @@ int main(int argc, char **argv)
 		}
 	}
 
-	if (!info_only && !do_ptla && !do_3d && !do_overlay && !do_flip) {
+	if (!info_only && !do_ptla && !do_3d && !do_overlay && !do_flip &&
+	    user_clock_mhz < 0) {
 		do_ptla = 1;
 		do_3d = 1;
 		do_overlay = 1;
@@ -1649,6 +2316,28 @@ int main(int argc, char **argv)
 	if (fd < 0) {
 		perror("open /dev/dri/card0");
 		return 1;
+	}
+
+	if (user_clock_mhz >= 0) {
+		struct drm_vita_set_gpu_clk prev_c, new_c;
+
+		memset(&prev_c, 0, sizeof(prev_c));
+		xioctl(fd, DRM_IOCTL_VITA_SET_GPU_CLK, &prev_c);
+
+		memset(&new_c, 0, sizeof(new_c));
+		new_c.target_mhz = (uint32_t)user_clock_mhz;
+		if (xioctl(fd, DRM_IOCTL_VITA_SET_GPU_CLK, &new_c) < 0) {
+			perror("DRM_IOCTL_VITA_SET_GPU_CLK");
+			close(fd);
+			return 1;
+		}
+		printf("[vita-drm-test] SGX543 GPU Clock: %u/%u MHz -> %u/%u MHz (Core/XBAR)\n",
+		       prev_c.actual_mhz, prev_c.xbar_mhz,
+		       new_c.actual_mhz, new_c.xbar_mhz);
+		if (!info_only && !do_ptla && !do_3d && !do_overlay && !do_flip) {
+			close(fd);
+			return 0;
+		}
 	}
 
 	char name[64] = {0}, desc[128] = {0}, date[32] = {0};
@@ -1673,6 +2362,11 @@ int main(int argc, char **argv)
 	uint64_t ta_irqs = query_vita_param(fd, VITA_PARAM_TA_IRQS);
 	uint64_t threed_irqs = query_vita_param(fd, VITA_PARAM_3D_IRQS);
 	uint64_t vram_sz = query_vita_param(fd, VITA_PARAM_VRAM_SIZE);
+	uint64_t gpu_mhz = query_vita_param(fd, VITA_PARAM_GPU_CLOCK_MHZ);
+	uint64_t xbar_mhz = query_vita_param(fd, VITA_PARAM_XBAR_CLOCK_MHZ);
+	uint64_t heap_total = query_vita_param(fd, VITA_PARAM_3D_HEAP_TOTAL);
+	uint64_t heap_free = query_vita_param(fd, VITA_PARAM_3D_HEAP_FREE);
+	uint64_t submits = query_vita_param(fd, VITA_PARAM_3D_SUBMITS);
 	uint32_t ovl_id = find_yuv_overlay_plane(fd);
 
 	printf("[vita-drm-test] SGX543 GPU: %s (CORE_ID=0x%08llx REV=0x%08llx PTLA_IRQs=%llu TA_IRQs=%llu 3D_IRQs=%llu VRAM=%llu MB YUV_Overlay_Plane=%u)\n",
@@ -1684,6 +2378,14 @@ int main(int argc, char **argv)
 	       (unsigned long long)threed_irqs,
 	       (unsigned long long)(vram_sz / (1024ULL * 1024ULL)),
 	       ovl_id);
+	if (heap_total > 0ULL) {
+		printf("[vita-drm-test] SGX543 3D Heap & Clocks: Core=%llu MHz XBAR=%llu MHz 3D_Heap=%llu/%llu MB free 3D_Submits=%llu\n",
+		       (unsigned long long)gpu_mhz,
+		       (unsigned long long)xbar_mhz,
+		       (unsigned long long)(heap_free / (1024ULL * 1024ULL)),
+		       (unsigned long long)(heap_total / (1024ULL * 1024ULL)),
+		       (unsigned long long)submits);
+	}
 
 	uint32_t conn_ids[8] = {0}, crtc_ids[8] = {0};
 	struct drm_mode_card_res res;
@@ -1745,7 +2447,8 @@ int main(int argc, char **argv)
 		if (run_3d_pipeline_test(fd, crtc_ids[0], conn_ids[0],
 					 &modes[0], &saved_crtc,
 					 threed_flags, threed_shader,
-					 shader_explicit, total_frames) < 0) {
+					 shader_explicit, total_frames,
+					 user_clock_mhz > 0) < 0) {
 			close(fd);
 			return 1;
 		}
