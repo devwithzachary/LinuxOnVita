@@ -268,9 +268,18 @@ struct drm_vita_set_gpu_clk {
 #define VITA_3D_CMD_CULL_CW		(1U << 6)
 #define VITA_3D_CMD_ALPHA_BLEND		(1U << 7)
 #define VITA_3D_CMD_CUSTOM_FRAG		(1U << 8)
+#define VITA_3D_CMD_BLEND_MODE_SHIFT	9U
+#define VITA_3D_CMD_BLEND_MODE_MASK	(7U << 9)
 #define VITA_3D_CMD_DCMP_SHIFT		12U
 #define VITA_3D_CMD_DCMP_MASK		(7U << 12)
 #define VITA_3D_CMD_USE_DCMP		(1U << 15)
+
+#define VITA_3D_BLEND_ALPHA		0U
+#define VITA_3D_BLEND_ADD		1U
+#define VITA_3D_BLEND_SRC_ALPHA_ADD	2U
+#define VITA_3D_BLEND_MODULATE		3U
+#define VITA_3D_BLEND_MODULATE_2X	4U
+#define VITA_3D_BLEND_INV_MODULATE	5U
 
 struct drm_vita_3d_vertex {
 	float x, y, z;
@@ -325,10 +334,25 @@ struct drm_vita_submit_3d {
 	int32_t out_fence_fd;
 };
 
+struct drm_vita_ptla_readback {
+	uint64_t dst_ptr;
+	uint32_t src_handle;
+	uint32_t src_offset;
+	uint32_t src_stride;
+	uint32_t dst_stride;
+	uint32_t fmt;
+	uint32_t sx;
+	uint32_t sy;
+	uint32_t width;
+	uint32_t height;
+	uint32_t pad;
+};
+
 typedef char vita_gl_vtx_chk[(sizeof(struct drm_vita_3d_vertex) == 36U) ? 1 : -1];
 typedef char vita_gl_gem_chk[(sizeof(struct drm_vita_gem_create) == 32U) ? 1 : -1];
 typedef char vita_gl_cmd_chk[(sizeof(struct drm_vita_3d_cmd) == 144U) ? 1 : -1];
 typedef char vita_gl_sub_chk[(sizeof(struct drm_vita_submit_3d) == 88U) ? 1 : -1];
+typedef char vita_gl_rdb_chk[(sizeof(struct drm_vita_ptla_readback) == 48U) ? 1 : -1];
 
 #define DRM_IOCTL_GEM_CLOSE		DRM_IOW(0x09, struct drm_gem_close)
 #define DRM_IOCTL_SET_MASTER		DRM_IO(0x1e)
@@ -353,6 +377,7 @@ typedef char vita_gl_sub_chk[(sizeof(struct drm_vita_submit_3d) == 88U) ? 1 : -1
 #define DRM_IOCTL_VITA_GEM_INFO		DRM_IOWR(DRM_COMMAND_BASE + 0x07, struct drm_vita_gem_info)
 #define DRM_IOCTL_VITA_SET_GPU_CLK	DRM_IOWR(DRM_COMMAND_BASE + 0x08, struct drm_vita_set_gpu_clk)
 #define DRM_IOCTL_VITA_SUBMIT_3D	DRM_IOWR(DRM_COMMAND_BASE + 0x09, struct drm_vita_submit_3d)
+#define DRM_IOCTL_VITA_PTLA_READBACK	DRM_IOWR(DRM_COMMAND_BASE + 0x0A, struct drm_vita_ptla_readback)
 
 /* Shared GBM structures */
 union gbm_bo_handle {
@@ -418,6 +443,43 @@ VITA_GL_EXPORT void vita_gl_ctx_update_surface(struct vita_gl_context *ctx,
 					       void *target_map);
 VITA_GL_EXPORT void vita_gl_ctx_flush(struct vita_gl_context *ctx);
 VITA_GL_EXPORT void *vita_gl_get_proc_address(const char *name);
+
+/* Direct GLES2 entry points called by libGL.so.1 to avoid symbol recursion */
+VITA_GL_EXPORT void vita_gles2_enable(uint32_t cap);
+VITA_GL_EXPORT void vita_gles2_disable(uint32_t cap);
+VITA_GL_EXPORT unsigned char vita_gles2_is_enabled(uint32_t cap);
+VITA_GL_EXPORT const unsigned char *vita_gles2_get_string(uint32_t name);
+VITA_GL_EXPORT void vita_gles2_bind_texture(uint32_t target, uint32_t tex);
+VITA_GL_EXPORT void vita_gles2_clear(uint32_t mask);
+VITA_GL_EXPORT void vita_gles2_viewport(int x, int y, int width, int height);
+VITA_GL_EXPORT void vita_gles2_scissor(int x, int y, int width, int height);
+VITA_GL_EXPORT void vita_gles2_depth_func(uint32_t func);
+VITA_GL_EXPORT void vita_gles2_depth_mask(unsigned char flag);
+VITA_GL_EXPORT void vita_gles2_depth_rangef(float n, float f);
+VITA_GL_EXPORT void vita_gles2_cull_face(uint32_t mode);
+VITA_GL_EXPORT void vita_gles2_front_face(uint32_t mode);
+VITA_GL_EXPORT void vita_gles2_blend_func(uint32_t sfactor, uint32_t dfactor);
+VITA_GL_EXPORT void vita_gles2_color_mask(unsigned char r, unsigned char g,
+					  unsigned char b, unsigned char a);
+VITA_GL_EXPORT void vita_gles2_tex_image_2d(uint32_t target, int level, int internalformat,
+					    int width, int height, int border,
+					    uint32_t format, uint32_t type, const void *pixels);
+VITA_GL_EXPORT void vita_gles2_tex_sub_image_2d(uint32_t target, int level,
+						int xoffset, int yoffset,
+						int width, int height,
+						uint32_t format, uint32_t type,
+						const void *pixels);
+VITA_GL_EXPORT void vita_gles2_tex_parameteri(uint32_t target, uint32_t pname, int param);
+VITA_GL_EXPORT void vita_gles2_tex_parameterf(uint32_t target, uint32_t pname, float param);
+VITA_GL_EXPORT void vita_gles2_flush(void);
+VITA_GL_EXPORT void vita_gles2_finish(void);
+VITA_GL_EXPORT void vita_gles2_draw_arrays(uint32_t mode, int first, int count);
+VITA_GL_EXPORT void vita_gles2_draw_elements(uint32_t mode, int count,
+					     uint32_t type, const void *indices);
+VITA_GL_EXPORT void vita_gles2_read_pixels(int x, int y, int width, int height,
+					   uint32_t format, uint32_t type, void *pixels);
+VITA_GL_EXPORT void vita_gles2_get_tex_image(uint32_t target, int level,
+					     uint32_t format, uint32_t type, void *pixels);
 
 #if defined(__cplusplus)
 }

@@ -42,6 +42,7 @@ echo "=== Compiling vita-gles (GBM + GLES2 + EGL + GL1) for Alpine 3.24 ARMv7 ==
 
 # 1. libgbm.so.1
 "${CC_BIN}" "${COMMON_CFLAGS[@]}" -shared \
+    -Wl,-Bsymbolic \
     -Wl,-soname,libgbm.so.1 \
     "${COMMON_LDFLAGS[@]}" \
     -o "${OUT_DIR}/libgbm.so.1" \
@@ -50,6 +51,7 @@ echo "=== Compiling vita-gles (GBM + GLES2 + EGL + GL1) for Alpine 3.24 ARMv7 ==
 
 # 2. libGLESv2.so.2
 "${CC_BIN}" "${COMMON_CFLAGS[@]}" -shared \
+    -Wl,-Bsymbolic \
     -Wl,-soname,libGLESv2.so.2 \
     "${COMMON_LDFLAGS[@]}" \
     -o "${OUT_DIR}/libGLESv2.so.2" \
@@ -58,6 +60,7 @@ echo "=== Compiling vita-gles (GBM + GLES2 + EGL + GL1) for Alpine 3.24 ARMv7 ==
 
 # 3. libEGL.so.1 (links against libGLESv2.so.2 & libgbm.so.1)
 "${CC_BIN}" "${COMMON_CFLAGS[@]}" -shared \
+    -Wl,-Bsymbolic \
     -Wl,-soname,libEGL.so.1 \
     -Wl,-rpath,/usr/local/lib \
     "${COMMON_LDFLAGS[@]}" \
@@ -69,6 +72,7 @@ echo "=== Compiling vita-gles (GBM + GLES2 + EGL + GL1) for Alpine 3.24 ARMv7 ==
 
 # 4. libGL.so.1 (OpenGL 1.x/2.x + GLX-over-EGL compatibility layer)
 "${CC_BIN}" "${COMMON_CFLAGS[@]}" -shared \
+    -Wl,-Bsymbolic \
     -Wl,-soname,libGL.so.1 \
     -Wl,-rpath,/usr/local/lib \
     "${COMMON_LDFLAGS[@]}" \
@@ -97,6 +101,8 @@ echo "=== Compiling vita-gles (GBM + GLES2 + EGL + GL1) for Alpine 3.24 ARMv7 ==
     -lc "${LIBGCC_A}" \
     "${SDK_DIR}/usr/lib/crtn.o" \
     -o "${OUT_DIR}/vita-gl-test"
+
+rm -f "${OUT_DIR}/vita-3d-game"
 
 for f in libgbm.so.1 libGLESv2.so.2 libEGL.so.1 libGL.so.1 vita-gl-test; do
     "${STRIP_BIN}" --strip-unneeded "${OUT_DIR}/${f}" 2>/dev/null || true

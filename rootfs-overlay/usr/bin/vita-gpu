@@ -19,6 +19,8 @@ Commands:
   bench             Run head-to-head CPU Framebuffer vs SGX543+IFTU GPU benchmark
   3d                Run SGX543MP4+ 3D TA/ISP/TCU/USSE/PBE, GEM heap, fence & DVFS test
   gl                Run EGL 1.5 + OpenGL ES 2.0 + Moonlight YUV420 + 3D es2gears test
+  gears             Open interactive 3D OpenGL ES 2.0 Gears window (X11 or KMS)
+  game              Launch 3D OpenGL Quake 1 (Alpine quakespasm + LibreQuake)
   overlay           Run live IFTU Plane B YUV420 hardware scaling overlay test
   demo              Play bundled H.264 demo video via mpv (Xv / DRM)
   gui               Open native X11 GPU benchmark & telemetry window
@@ -189,9 +191,10 @@ case "$CMD" in
         shift
         exec /usr/bin/vita-drm-test --3d "$@"
         ;;
-    gl|gles|gears|--gl)
+    gl|gles|--gl)
         shift
         if [ -f /lib/ld-musl-armhf.so.1 ] && [ -x /usr/local/bin/vita-gl-test ]; then
+            [ -z "${DISPLAY:-}" ] && pidof Xorg >/dev/null 2>&1 && export DISPLAY=":0"
             exec /usr/local/bin/vita-gl-test "$@"
         fi
         if pidof Xorg >/dev/null 2>&1 && [ -x /mnt/alpine/usr/local/bin/vita-gl-test ]; then
@@ -201,6 +204,32 @@ case "$CMD" in
             exec /usr/bin/vita-gl-test "$@"
         fi
         echo "[vita-gpu] vita-gl-test binary not found"
+        exit 1
+        ;;
+    gears|--gears)
+        shift
+        if [ -f /lib/ld-musl-armhf.so.1 ] && [ -x /usr/local/bin/vita-gl-test ]; then
+            [ -z "${DISPLAY:-}" ] && pidof Xorg >/dev/null 2>&1 && export DISPLAY=":0"
+            exec /usr/local/bin/vita-gl-test --gears "$@"
+        fi
+        if pidof Xorg >/dev/null 2>&1 && [ -x /mnt/alpine/usr/local/bin/vita-gl-test ]; then
+            exec chroot /mnt/alpine /usr/bin/env DISPLAY=:0 /usr/local/bin/vita-gl-test --gears "$@"
+        fi
+        if [ -x /usr/bin/vita-gl-test ]; then
+            exec /usr/bin/vita-gl-test --gears "$@"
+        fi
+        echo "[vita-gpu] vita-gl-test binary not found"
+        exit 1
+        ;;
+    game|quake|--game)
+        shift
+        if [ -x /usr/bin/vita-quake ]; then
+            exec /usr/bin/vita-quake "$@"
+        fi
+        if pidof Xorg >/dev/null 2>&1 && [ -x /mnt/alpine/usr/bin/vita-quake ]; then
+            exec chroot /mnt/alpine /usr/bin/env DISPLAY=:0 HOME=/root /usr/bin/vita-quake "$@"
+        fi
+        echo "[vita-gpu] Launch 'alpine-desktop' to play 3D OpenGL Quake 1."
         exit 1
         ;;
     overlay|--overlay)

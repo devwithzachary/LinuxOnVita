@@ -158,12 +158,12 @@ index 0000000..40da24a
 @@ -0,0 +1,2 @@
 +# SPDX-License-Identifier: GPL-2.0-only
 +obj-$(CONFIG_DRM_VITA) += vita_drm.o
-diff --git a/home/zachary/Code/vita-linux/sources/vita-linux-port/linux_vita/drivers/gpu/drm/vita/vita_drm.c b/drivers/gpu/drm/vita/vita_drm.c
+diff --git a/drivers/gpu/drm/vita/vita_drm.c b/drivers/gpu/drm/vita/vita_drm.c
 new file mode 100644
-index 0000000..7402df6
+index 0000000..28fa999
 --- /dev/null
 +++ b/drivers/gpu/drm/vita/vita_drm.c
-@@ -0,0 +1,6025 @@
+@@ -0,0 +1,6166 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PlayStation Vita IFTU / DSI Atomic DRM/KMS & SGX543MP4+ PTLA 2D Driver
@@ -609,6 +609,7 @@ index 0000000..7402df6
 +#define SGX_3D_DPM_STATE_OFF		0x00003200U
 +#define SGX_3D_DPM_CTRL_OFF		0x00003A00U
 +#define SGX_3D_OTPM_CSM_OFF(c)		(0x00003C00U + (c) * 0x00000100U)
++#define SGX_3D_USSE_BLEND_EXT_OFF	0x00004000U
 +#define SGX_3D_RGN_OFF(c)		(0x00010000U + (c) * 0x00008000U)
 +#define SGX_3D_TPC_OFF(c)		(0x00030000U + (c) * 0x00008000U)
 +#define SGX_3D_PB_PT_OFF		0x00050000U
@@ -624,10 +625,10 @@ index 0000000..7402df6
 +/* Phase 3 multi-draw scene descriptors & validated custom USSE slot */
 +#define SGX_3D_USSE_CUSTOM_OFF		0x00000800U
 +#define SGX_3D_USSE_CUSTOM_MAX_DWORDS	512U
-+#define SGX_3D_SCENE_MAX_CMDS		256U
++#define SGX_3D_SCENE_MAX_CMDS		1536U
 +#define SGX_3D_SCENE_SLOT_STRIDE	0x00000200U
 +#define SGX_3D_SCENE_SLOTS_OFF		0x00300000U
-+#define SGX_3D_SCENE_VDM_OFF		0x00320000U
++#define SGX_3D_SCENE_VDM_OFF		0x003C0000U
 +
 +/* 56 MB dynamic CDRAM 3D GEM heap (0x24800000..0x27FFFFFF) */
 +#define SGX_3D_HEAP_PA			0x24800000UL
@@ -1978,6 +1979,40 @@ index 0000000..7402df6
 +			     sgx543_usse_p3_tex_lit_blend,
 +			     ARRAY_SIZE(sgx543_usse_p3_tex_lit_blend));
 +
++	/*
++	 * Extended hardware SOP2 blend equation slots (+0x4000..+0x44C0):
++	 *   mode 1 (+0x4000 / +0x4080): ADD (Src + Dst)
++	 *   mode 2 (+0x4100 / +0x4180): SRC_ALPHA_ADD (Src * SrcA + Dst)
++	 *   mode 3 (+0x4200 / +0x4280): MODULATE (Dst * Src)
++	 *   mode 4 (+0x4300 / +0x4380): MODULATE_2X (2 * Dst * Src)
++	 *   mode 5 (+0x4400 / +0x4480): INV_MODULATE (Dst * (1 - Src))
++	 */
++	{
++		static const u32 sop2_ext_w1[5] = {
++			0x81848805U, /* ADD */
++			0x808488C5U, /* SRC_ALPHA_ADD */
++			0x8084000DU, /* MODULATE */
++			0x8084008DU, /* MODULATE_2X */
++			0x8084800DU, /* INV_MODULATE */
++		};
++		u32 vc_prog[ARRAY_SIZE(sgx543_usse_p3_vtxcol_blend)];
++		u32 tx_prog[ARRAY_SIZE(sgx543_usse_p3_tex_lit_blend)];
++		unsigned int m;
++
++		memcpy(vc_prog, sgx543_usse_p3_vtxcol_blend, sizeof(vc_prog));
++		memcpy(tx_prog, sgx543_usse_p3_tex_lit_blend, sizeof(tx_prog));
++		for (m = 0; m < ARRAY_SIZE(sop2_ext_w1); m++) {
++			u32 base_off = SGX_3D_USSE_BLEND_EXT_OFF + m * 0x0100U;
++
++			vc_prog[ARRAY_SIZE(vc_prog) - 1U] = sop2_ext_w1[m];
++			tx_prog[ARRAY_SIZE(tx_prog) - 1U] = sop2_ext_w1[m];
++			vita_sgx_write_words(vdev->threed_cpu + base_off,
++					     vc_prog, ARRAY_SIZE(vc_prog));
++			vita_sgx_write_words(vdev->threed_cpu + base_off + 0x0080U,
++					     tx_prog, ARRAY_SIZE(tx_prog));
++		}
++	}
++
 +	vita_sgx_write_words(vdev->threed_cpu + SGX_3D_PDS_PIXEV_OFF,
 +			     sgx543_pds_pixelevent,
 +			     ARRAY_SIZE(sgx543_pds_pixelevent));
@@ -3182,6 +3217,97 @@ index 0000000..7402df6
 +	}
 +
 +out_unlock:
++	mutex_unlock(&vdev->ptla_lock);
++	drm_gem_object_put(obj);
++	return ret;
++}
++
++static int vita_ioctl_ptla_readback(struct drm_device *drm, void *data,
++				    struct drm_file *file_priv)
++{
++	struct vita_drm_device *vdev = drm_to_vita(drm);
++	struct drm_vita_ptla_readback *req = data;
++	struct drm_gem_object *obj;
++	u32 base_va = 0U;
++	u32 bpp = vita_ptla_fmt_bpp(req->fmt);
++	u32 row_bytes, stage_stride, max_rows, cur_y = 0U;
++	int ret = 0;
++
++	if (!req->dst_ptr || !bpp || req->width == 0U || req->height == 0U ||
++	    req->dst_stride < req->width * bpp)
++		return -EINVAL;
++
++	row_bytes = req->width * bpp;
++	stage_stride = ALIGN(row_bytes, 64U);
++	max_rows = SGX_UPLOAD_BUF_BYTES / stage_stride;
++	if (max_rows == 0U)
++		return -EINVAL;
++
++	obj = vita_lookup_cdram_bo(file_priv, req->src_handle, &base_va, NULL);
++	if (!obj)
++		return -ENOENT;
++
++	if (base_va < VITA_CDRAM_BASE ||
++	    base_va >= (VITA_CDRAM_BASE + VITA_CDRAM_SIZE) ||
++	    !vita_check_rect_bounds(obj->size, req->src_offset, req->src_stride,
++				    bpp, req->sx, req->sy,
++				    req->width, req->height)) {
++		drm_gem_object_put(obj);
++		return -EINVAL;
++	}
++
++	mutex_lock(&vdev->ptla_lock);
++	ret = vita_sgx_init_locked(vdev);
++	if (ret)
++		goto out_rb_unlock;
++
++	while (cur_y < req->height) {
++		u32 chunk_h = min(req->height - cur_y, max_rows);
++		u8 __user *uptr = (u8 __user *)u64_to_user_ptr(req->dst_ptr) +
++				  (size_t)cur_y * req->dst_stride;
++		u32 cmds[12];
++		unsigned int n = 0, r;
++
++		cmds[n++] = PTLA_SURF(EURASIA_PTLA_SRC_SURF_BH, req->fmt,
++				      req->src_stride);
++		cmds[n++] = base_va + req->src_offset;
++		cmds[n++] = EURASIA_PTLA_SRCOFF_BH |
++			    PTLA_XY(req->sx, req->sy + cur_y);
++		cmds[n++] = PTLA_XY(req->width, chunk_h);
++		cmds[n++] = PTLA_SURF(EURASIA_PTLA_DST_SURF_BH, req->fmt,
++				      stage_stride);
++		cmds[n++] = SGX_VA_UPLOAD_BUF;
++		cmds[n++] = EURASIA_PTLA_BLIT_BH;
++		cmds[n++] = PTLA_XY(0U, 0U);
++		cmds[n++] = PTLA_XY(req->width, chunk_h);
++		cmds[n++] = EURASIA_PTLA_FLUSH_BH;
++
++		ret = vita_ptla_submit_locked(vdev, cmds, n);
++		if (ret)
++			goto out_rb_unlock;
++
++		rmb();
++		if (req->dst_stride == stage_stride && row_bytes == stage_stride) {
++			if (copy_to_user(uptr, vdev->upload_cpu,
++					 (size_t)chunk_h * stage_stride)) {
++				ret = -EFAULT;
++				goto out_rb_unlock;
++			}
++		} else {
++			for (r = 0; r < chunk_h; r++) {
++				if (copy_to_user(uptr + (size_t)r * req->dst_stride,
++						 vdev->upload_cpu + (size_t)r * stage_stride,
++						 row_bytes)) {
++					ret = -EFAULT;
++					goto out_rb_unlock;
++				}
++			}
++		}
++
++		cur_y += chunk_h;
++	}
++
++out_rb_unlock:
 +	mutex_unlock(&vdev->ptla_lock);
 +	drm_gem_object_put(obj);
 +	return ret;
@@ -5101,8 +5227,15 @@ index 0000000..7402df6
 +			tag_w1 |= (((cmd->tex_width - 1U) & 0xFFFU) << 12) |
 +				  ((cmd->tex_height - 1U) & 0xFFFU);
 +
++			u32 bmode = (cmd->flags & VITA_3D_CMD_BLEND_MODE_MASK) >>
++				    VITA_3D_CMD_BLEND_MODE_SHIFT;
++			u32 blend_off = (bmode >= 1U && bmode <= 5U) ?
++					(SGX_3D_USSE_BLEND_EXT_OFF +
++					 (bmode - 1U) * 0x0100U + 0x0080U) :
++					0x0780U;
++
 +			sh_off = c_custom ? SGX_3D_USSE_CUSTOM_OFF :
-+				 (c_blend ? 0x0780U : 0x0700U);
++				 (c_blend ? blend_off : 0x0700U);
 +			d_prim[0]  = (2U << 24) | ((sh_off >> 3) << 4);
 +			d_prim[1]  = 0x0000000EU;
 +			d_prim[3]  = 0x0C00F900U;
@@ -5120,8 +5253,15 @@ index 0000000..7402df6
 +			prim_chunks = 3U;
 +			dms_info    = 0x21838000U;
 +		} else {
++			u32 bmode = (cmd->flags & VITA_3D_CMD_BLEND_MODE_MASK) >>
++				    VITA_3D_CMD_BLEND_MODE_SHIFT;
++			u32 blend_off = (bmode >= 1U && bmode <= 5U) ?
++					(SGX_3D_USSE_BLEND_EXT_OFF +
++					 (bmode - 1U) * 0x0100U) :
++					0x0680U;
++
 +			sh_off = c_custom ? SGX_3D_USSE_CUSTOM_OFF :
-+				 (c_blend ? 0x0680U : 0x0600U);
++				 (c_blend ? blend_off : 0x0600U);
 +			d_prim[0]   = (2U << 24) | ((sh_off >> 3) << 4);
 +			d_prim[1]   = 0x00000006U;
 +			d_prim[3]   = 0x0FC0100FU;
@@ -5918,6 +6058,7 @@ index 0000000..7402df6
 +	DRM_IOCTL_DEF_DRV(VITA_GEM_INFO, vita_ioctl_gem_info, DRM_RENDER_ALLOW),
 +	DRM_IOCTL_DEF_DRV(VITA_SET_GPU_CLK, vita_ioctl_set_gpu_clk, DRM_RENDER_ALLOW),
 +	DRM_IOCTL_DEF_DRV(VITA_SUBMIT_3D, vita_ioctl_submit_3d, DRM_RENDER_ALLOW),
++	DRM_IOCTL_DEF_DRV(VITA_PTLA_READBACK, vita_ioctl_ptla_readback, DRM_RENDER_ALLOW),
 +};
 +
 +DEFINE_DRM_GEM_DMA_FOPS(vita_drm_fops);
@@ -6189,12 +6330,12 @@ index 0000000..7402df6
 +MODULE_AUTHOR("LinuxOnVita");
 +MODULE_DESCRIPTION("Sony PlayStation Vita IFTU/DSI + SGX543 2D/3D DRM Driver");
 +MODULE_LICENSE("GPL");
-diff --git a/home/zachary/Code/vita-linux/sources/vita-linux-port/linux_vita/include/uapi/drm/vita_drm.h b/include/uapi/drm/vita_drm.h
+diff --git a/include/uapi/drm/vita_drm.h b/include/uapi/drm/vita_drm.h
 new file mode 100644
-index 0000000..d67d11b
+index 0000000..9f74b60
 --- /dev/null
 +++ b/include/uapi/drm/vita_drm.h
-@@ -0,0 +1,310 @@
+@@ -0,0 +1,336 @@
 +/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
 +/*
 + * PlayStation Vita DRM/KMS + SGX543MP4+ PTLA 2D Acceleration UAPI
@@ -6414,11 +6555,20 @@ index 0000000..d67d11b
 +#define VITA_3D_CMD_TEX_CLAMP		(1U << 4) /* Clamp UV to [0..1] */
 +#define VITA_3D_CMD_CULL_CCW		(1U << 5) /* Cull CCW backfaces */
 +#define VITA_3D_CMD_CULL_CW		(1U << 6) /* Cull CW backfaces */
-+#define VITA_3D_CMD_ALPHA_BLEND		(1U << 7) /* Hardware SOP2 srcA / 1-srcA blend */
++#define VITA_3D_CMD_ALPHA_BLEND		(1U << 7) /* Enable hardware SOP2 blend */
 +#define VITA_3D_CMD_CUSTOM_FRAG		(1U << 8) /* Execute validated scene USSE frag */
++#define VITA_3D_CMD_BLEND_MODE_SHIFT	9U        /* SOP2 blend equation (0..5) */
++#define VITA_3D_CMD_BLEND_MODE_MASK	(7U << 9)
 +#define VITA_3D_CMD_DCMP_SHIFT		12U       /* Optional ISP DCMPMODE (0..7) */
 +#define VITA_3D_CMD_DCMP_MASK		(7U << 12)
 +#define VITA_3D_CMD_USE_DCMP		(1U << 15)
++
++#define VITA_3D_BLEND_ALPHA		0U /* Src * SrcA + Dst * (1 - SrcA) */
++#define VITA_3D_BLEND_ADD		1U /* Src + Dst (GL_ONE, GL_ONE) */
++#define VITA_3D_BLEND_SRC_ALPHA_ADD	2U /* Src * SrcA + Dst (GL_SRC_ALPHA, GL_ONE) */
++#define VITA_3D_BLEND_MODULATE		3U /* Dst * Src (GL_ZERO, GL_SRC_COLOR) */
++#define VITA_3D_BLEND_MODULATE_2X	4U /* 2 * Dst * Src (GL_DST_COLOR, GL_SRC_COLOR) */
++#define VITA_3D_BLEND_INV_MODULATE	5U /* Dst * (1 - Src) (GL_ZERO, 1 - GL_SRC_COLOR) */
 +
 +struct drm_vita_3d_cmd {
 +	__u32 vbo_handle;	/* CDRAM GEM handle containing vertex attributes */
@@ -6451,7 +6601,7 @@ index 0000000..d67d11b
 +struct drm_vita_submit_3d {
 +	__u64 cmds_ptr;		/* Userspace struct drm_vita_3d_cmd[num_cmds] */
 +	__u64 usse_frag_ptr;	/* Optional userspace u32[] custom USSE frag shader */
-+	__u32 num_cmds;		/* Number of draw commands in scene (1..256) */
++	__u32 num_cmds;		/* Number of draw commands in scene (1..1536) */
 +	__u32 usse_frag_dwords;	/* Custom USSE frag length in dwords (0 or 4..512) */
 +	__u32 dst_handle;	/* Target color CDRAM GEM handle */
 +	__u32 dst_offset;	/* 64B-aligned byte offset in target BO */
@@ -6468,6 +6618,20 @@ index 0000000..d67d11b
 +	__s32 out_fence_fd;	/* Output sync_file FD when VITA_SUBMIT_3D_OUT_FENCE */
 +};
 +
++struct drm_vita_ptla_readback {
++	__u64 dst_ptr;		/* Userspace destination buffer (e.g. X11 MIT-SHM) */
++	__u32 src_handle;	/* Source CDRAM GEM handle */
++	__u32 src_offset;	/* Byte offset inside source BO */
++	__u32 src_stride;	/* CDRAM source pitch in bytes */
++	__u32 dst_stride;	/* Userspace destination pitch in bytes */
++	__u32 fmt;		/* VITA_PTLA_FMT_ARGB8888, RGB565, U8 */
++	__u32 sx;
++	__u32 sy;
++	__u32 width;
++	__u32 height;
++	__u32 pad;
++};
++
 +#define DRM_VITA_GET_PARAM	0x00
 +#define DRM_VITA_PTLA_FILL	0x01
 +#define DRM_VITA_PTLA_BLIT	0x02
@@ -6478,6 +6642,7 @@ index 0000000..d67d11b
 +#define DRM_VITA_GEM_INFO	0x07
 +#define DRM_VITA_SET_GPU_CLK	0x08
 +#define DRM_VITA_SUBMIT_3D	0x09
++#define DRM_VITA_PTLA_READBACK	0x0A
 +
 +#define DRM_IOCTL_VITA_GET_PARAM \
 +	DRM_IOWR(DRM_COMMAND_BASE + DRM_VITA_GET_PARAM, struct drm_vita_get_param)
@@ -6499,6 +6664,8 @@ index 0000000..d67d11b
 +	DRM_IOWR(DRM_COMMAND_BASE + DRM_VITA_SET_GPU_CLK, struct drm_vita_set_gpu_clk)
 +#define DRM_IOCTL_VITA_SUBMIT_3D \
 +	DRM_IOWR(DRM_COMMAND_BASE + DRM_VITA_SUBMIT_3D, struct drm_vita_submit_3d)
++#define DRM_IOCTL_VITA_PTLA_READBACK \
++	DRM_IOWR(DRM_COMMAND_BASE + DRM_VITA_PTLA_READBACK, struct drm_vita_ptla_readback)
 +
 +#if defined(__cplusplus)
 +}

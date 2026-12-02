@@ -20,6 +20,8 @@
 
 #ifndef VITA_GL_NO_X11_DLOPEN
 #include <dlfcn.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
 #endif
 #include <errno.h>
 #include <fcntl.h>
@@ -147,14 +149,24 @@ typedef struct {
 	} f;
 } VitaXImage;
 
+typedef struct {
+	unsigned long shmseg;
+	int shmid;
+	char *shmaddr;
+	int readOnly;
+} VitaXShmSegmentInfo;
+
 struct vita_x11_ftbl {
 	void *handle;
+	void *xext_handle;
 	int ready;
+	int has_shm;
 	X11Display *(*XOpenDisplay)(const char *);
 	int (*XCloseDisplay)(X11Display *);
 	int (*XDefaultScreen)(X11Display *);
 	int (*XDefaultDepth)(X11Display *, int);
 	X11Visual (*XDefaultVisual)(X11Display *, int);
+	unsigned long (*XVisualIDFromVisual)(X11Visual);
 	X11GC (*XDefaultGC)(X11Display *, int);
 	int (*XGetGeometry)(X11Display *, X11Drawable, X11Window *,
 			    int *, int *, unsigned int *, unsigned int *,
@@ -165,6 +177,15 @@ struct vita_x11_ftbl {
 	int (*XPutImage)(X11Display *, X11Drawable, X11GC, VitaXImage *,
 			 int, int, int, int, unsigned int, unsigned int);
 	int (*XFlush)(X11Display *);
+	int (*XSync)(X11Display *, int);
+	int (*XShmQueryExtension)(X11Display *);
+	VitaXImage *(*XShmCreateImage)(X11Display *, X11Visual, unsigned int, int,
+				       char *, VitaXShmSegmentInfo *,
+				       unsigned int, unsigned int);
+	int (*XShmAttach)(X11Display *, VitaXShmSegmentInfo *);
+	int (*XShmDetach)(X11Display *, VitaXShmSegmentInfo *);
+	int (*XShmPutImage)(X11Display *, X11Drawable, X11GC, VitaXImage *,
+			    int, int, int, int, unsigned int, unsigned int, int);
 };
 
 static struct vita_x11_ftbl g_x11;
@@ -188,15 +209,32 @@ static int load_x11_ftbl(void)
 	g_x11.XDefaultScreen = dlsym(g_x11.handle, "XDefaultScreen");
 	g_x11.XDefaultDepth  = dlsym(g_x11.handle, "XDefaultDepth");
 	g_x11.XDefaultVisual = dlsym(g_x11.handle, "XDefaultVisual");
+	g_x11.XVisualIDFromVisual = dlsym(g_x11.handle, "XVisualIDFromVisual");
 	g_x11.XDefaultGC     = dlsym(g_x11.handle, "XDefaultGC");
 	g_x11.XGetGeometry   = dlsym(g_x11.handle, "XGetGeometry");
 	g_x11.XCreateImage   = dlsym(g_x11.handle, "XCreateImage");
 	g_x11.XPutImage      = dlsym(g_x11.handle, "XPutImage");
 	g_x11.XFlush         = dlsym(g_x11.handle, "XFlush");
+	g_x11.XSync          = dlsym(g_x11.handle, "XSync");
 
 	if (!g_x11.XOpenDisplay || !g_x11.XGetGeometry ||
 	    !g_x11.XCreateImage || !g_x11.XPutImage || !g_x11.XFlush)
 		return 0;
+
+	if (!g_x11.xext_handle)
+		g_x11.xext_handle = dlopen("libXext.so.6", RTLD_LAZY | RTLD_LOCAL);
+	if (!g_x11.xext_handle)
+		g_x11.xext_handle = dlopen("libXext.so", RTLD_LAZY | RTLD_LOCAL);
+	if (g_x11.xext_handle && g_x11.XSync) {
+		g_x11.XShmQueryExtension = dlsym(g_x11.xext_handle, "XShmQueryExtension");
+		g_x11.XShmCreateImage    = dlsym(g_x11.xext_handle, "XShmCreateImage");
+		g_x11.XShmAttach         = dlsym(g_x11.xext_handle, "XShmAttach");
+		g_x11.XShmDetach         = dlsym(g_x11.xext_handle, "XShmDetach");
+		g_x11.XShmPutImage       = dlsym(g_x11.xext_handle, "XShmPutImage");
+		if (g_x11.XShmQueryExtension && g_x11.XShmCreateImage &&
+		    g_x11.XShmAttach && g_x11.XShmDetach && g_x11.XShmPutImage)
+			g_x11.has_shm = 1;
+	}
 
 	g_x11.ready = 1;
 	return 1;
@@ -255,6 +293,8 @@ struct vita_egl_surface {
 	X11Window x11_win;
 	VitaXImage *ximg;
 	uint32_t *ximg_buf;
+	int use_shm;
+	VitaXShmSegmentInfo shminfo;
 
 	/* Standalone KMS double-buffered scanout */
 	int kms_master;
@@ -665,8 +705,18 @@ VITA_GL_EXPORT EGLBoolean eglGetConfigAttrib(EGLDisplay dpy, EGLConfig config,
 	case EGL_MAX_PBUFFER_PIXELS: *value = 1920 * 1088; break;
 	case EGL_NATIVE_RENDERABLE:  *value = EGL_TRUE; break;
 	case EGL_NATIVE_VISUAL_ID:
-		*value = (d && d->plat == VITA_PLAT_GBM) ?
-			 (EGLint)GBM_FORMAT_XRGB8888 : 0x21;
+		if (d && d->plat == VITA_PLAT_GBM) {
+			*value = (EGLint)GBM_FORMAT_XRGB8888;
+		} else if (d && d->plat == VITA_PLAT_X11 && d->x11_dpy &&
+			   g_x11.ready && g_x11.XDefaultScreen &&
+			   g_x11.XDefaultVisual && g_x11.XVisualIDFromVisual) {
+			int scr = g_x11.XDefaultScreen(d->x11_dpy);
+			X11Visual vis = g_x11.XDefaultVisual(d->x11_dpy, scr);
+
+			*value = vis ? (EGLint)g_x11.XVisualIDFromVisual(vis) : 0x21;
+		} else {
+			*value = 0x21;
+		}
 		break;
 	case EGL_NATIVE_VISUAL_TYPE: *value = 0; break;
 	case EGL_SAMPLES:          *value = 0; break;
@@ -781,6 +831,41 @@ static int setup_standalone_kms(struct vita_egl_display *d,
 	return 0;
 }
 
+static void destroy_x11_image(struct vita_egl_display *d, struct vita_egl_surface *s)
+{
+#ifndef VITA_GL_NO_X11_DLOPEN
+	if (s->use_shm) {
+		if (d && d->x11_dpy && g_x11.XShmDetach) {
+			g_x11.XShmDetach(d->x11_dpy, &s->shminfo);
+			if (g_x11.XSync)
+				g_x11.XSync(d->x11_dpy, 0);
+		}
+		if (s->ximg) {
+			s->ximg->data = NULL;
+			if (s->ximg->f.destroy_image)
+				s->ximg->f.destroy_image(s->ximg);
+			s->ximg = NULL;
+		}
+		if (s->shminfo.shmaddr && s->shminfo.shmaddr != (char *)-1)
+			shmdt(s->shminfo.shmaddr);
+		memset(&s->shminfo, 0, sizeof(s->shminfo));
+		s->ximg_buf = NULL;
+		s->use_shm = 0;
+		return;
+	}
+#else
+	(void)d;
+#endif
+	if (s->ximg) {
+		s->ximg->data = NULL;
+		if (s->ximg->f.destroy_image)
+			s->ximg->f.destroy_image(s->ximg);
+		s->ximg = NULL;
+	}
+	free(s->ximg_buf);
+	s->ximg_buf = NULL;
+}
+
 static int ensure_x11_buffers(struct vita_egl_display *d, struct vita_egl_surface *s,
 			      uint32_t w, uint32_t h)
 {
@@ -792,24 +877,60 @@ static int ensure_x11_buffers(struct vita_egl_display *d, struct vita_egl_surfac
 		return 0;
 
 	free_render_bo(d->drm_fd, &s->bo_handle, &s->bo_size, &s->bo_map);
-	if (s->ximg) {
-		s->ximg->data = NULL;
-		if (s->ximg->f.destroy_image)
-			s->ximg->f.destroy_image(s->ximg);
-		s->ximg = NULL;
-	}
-	free(s->ximg_buf);
-	s->ximg_buf = NULL;
+	destroy_x11_image(d, s);
 
 	if (alloc_render_bo(d->drm_fd, w, h, &s->bo_handle, &s->bo_stride,
 			    &s->bo_size, &s->bo_map) < 0)
 		return -1;
 
+	scr = g_x11.XDefaultScreen(d->x11_dpy);
+
+#ifndef VITA_GL_NO_X11_DLOPEN
+	if (g_x11.has_shm && g_x11.XShmQueryExtension(d->x11_dpy)) {
+		VitaXImage *shm_img;
+
+		memset(&s->shminfo, 0, sizeof(s->shminfo));
+		s->shminfo.shmid = -1;
+		shm_img = g_x11.XShmCreateImage(
+			d->x11_dpy,
+			g_x11.XDefaultVisual(d->x11_dpy, scr),
+			(unsigned int)g_x11.XDefaultDepth(d->x11_dpy, scr),
+			2 /* ZPixmap */, NULL, &s->shminfo, w, h);
+		if (shm_img) {
+			size_t bytes = (size_t)shm_img->bytes_per_line * shm_img->height;
+
+			s->shminfo.shmid = shmget(IPC_PRIVATE, bytes, IPC_CREAT | 0600);
+			if (s->shminfo.shmid >= 0) {
+				s->shminfo.shmaddr = (char *)shmat(s->shminfo.shmid, NULL, 0);
+				if (s->shminfo.shmaddr != (char *)-1) {
+					shm_img->data = s->shminfo.shmaddr;
+					s->shminfo.readOnly = 0;
+					if (g_x11.XShmAttach(d->x11_dpy, &s->shminfo)) {
+						g_x11.XSync(d->x11_dpy, 0);
+						shmctl(s->shminfo.shmid, IPC_RMID, NULL);
+						s->ximg = shm_img;
+						s->ximg_buf = (uint32_t *)s->shminfo.shmaddr;
+						s->use_shm = 1;
+						s->width = w;
+						s->height = h;
+						return 0;
+					}
+					shmdt(s->shminfo.shmaddr);
+				}
+				shmctl(s->shminfo.shmid, IPC_RMID, NULL);
+			}
+			shm_img->data = NULL;
+			if (shm_img->f.destroy_image)
+				shm_img->f.destroy_image(shm_img);
+		}
+		memset(&s->shminfo, 0, sizeof(s->shminfo));
+	}
+#endif
+
 	s->ximg_buf = malloc((size_t)w * h * 4U);
 	if (!s->ximg_buf)
 		return -1;
 
-	scr = g_x11.XDefaultScreen(d->x11_dpy);
 	s->ximg = g_x11.XCreateImage(d->x11_dpy,
 				     g_x11.XDefaultVisual(d->x11_dpy, scr),
 				     (unsigned int)g_x11.XDefaultDepth(d->x11_dpy, scr),
@@ -846,7 +967,8 @@ VITA_GL_EXPORT EGLSurface eglCreateWindowSurface(EGLDisplay dpy, EGLConfig confi
 	s->fmt = VITA_PTLA_FMT_ARGB8888;
 
 	if (d->plat == VITA_PLAT_GBM ||
-	    (win && *(const uint32_t *)(uintptr_t)win == VITA_GBM_SURF_MAGIC)) {
+	    (d->plat != VITA_PLAT_X11 && win > 0x10000UL &&
+	     *(const uint32_t *)(uintptr_t)win == VITA_GBM_SURF_MAGIC)) {
 		struct gbm_surface *gs = (struct gbm_surface *)(uintptr_t)win;
 
 		if (!gs || gs->magic != VITA_GBM_SURF_MAGIC) {
@@ -998,12 +1120,7 @@ VITA_GL_EXPORT EGLBoolean eglDestroySurface(EGLDisplay dpy, EGLSurface surface)
 			egl_xioctl(d->drm_fd, DRM_IOCTL_DROP_MASTER, 0);
 	}
 
-	if (s->ximg) {
-		s->ximg->data = NULL;
-		if (s->ximg->f.destroy_image)
-			s->ximg->f.destroy_image(s->ximg);
-	}
-	free(s->ximg_buf);
+	destroy_x11_image(d, s);
 	free_render_bo(d->drm_fd, &s->bo_handle, &s->bo_size, &s->bo_map);
 	free(s);
 	return EGL_TRUE;
@@ -1093,6 +1210,22 @@ VITA_GL_EXPORT EGLBoolean eglMakeCurrent(EGLDisplay dpy, EGLSurface draw,
 	return EGL_TRUE;
 }
 
+VITA_GL_EXPORT EGLBoolean eglQueryContext(EGLDisplay dpy, EGLContext ctx,
+					  EGLint attribute, EGLint *value)
+{
+	(void)dpy;
+	if (!ctx || !value)
+		return EGL_FALSE;
+	switch (attribute) {
+	case EGL_CONFIG_ID:              *value = 1; break;
+	case 0x3097 /* CLIENT_TYPE */:   *value = (EGLint)g_bound_api; break;
+	case 0x3098 /* CLIENT_VER */:    *value = 2; break;
+	case EGL_RENDER_BUFFER:          *value = EGL_BACK_BUFFER; break;
+	default:                         *value = 0; break;
+	}
+	return EGL_TRUE;
+}
+
 VITA_GL_EXPORT EGLContext eglGetCurrentContext(void)
 {
 	return (EGLContext)g_cur_ctx;
@@ -1119,17 +1252,29 @@ VITA_GL_EXPORT EGLBoolean eglSwapInterval(EGLDisplay dpy, EGLint interval)
 	return EGL_TRUE;
 }
 
-static void copy_cdram_to_ximg(uint32_t *dst, const uint8_t *src,
-			       uint32_t src_stride, uint32_t w, uint32_t h)
+static void copy_cdram_to_ximg(uint32_t *dst, uint32_t dst_stride_px,
+			       const uint8_t *src, uint32_t src_stride,
+			       uint32_t w, uint32_t h)
 {
 	uint32_t y, x;
 
 	for (y = 0; y < h; y++) {
 		const uint32_t *srow = (const uint32_t *)(src + (size_t)y * src_stride);
-		uint32_t *drow = dst + (size_t)y * w;
+		uint32_t *drow = dst + (size_t)y * dst_stride_px;
 
 		x = 0U;
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
+		for (; x + 16U <= w; x += 16U) {
+			uint32x4_t v0 = vld1q_u32(srow + x + 0U);
+			uint32x4_t v1 = vld1q_u32(srow + x + 4U);
+			uint32x4_t v2 = vld1q_u32(srow + x + 8U);
+			uint32x4_t v3 = vld1q_u32(srow + x + 12U);
+
+			vst1q_u32(drow + x + 0U, v0);
+			vst1q_u32(drow + x + 4U, v1);
+			vst1q_u32(drow + x + 8U, v2);
+			vst1q_u32(drow + x + 12U, v3);
+		}
 		for (; x + 4U <= w; x += 4U)
 			vst1q_u32(drow + x, vld1q_u32(srow + x));
 #endif
@@ -1176,12 +1321,49 @@ VITA_GL_EXPORT EGLBoolean eglSwapBuffers(EGLDisplay dpy, EGLSurface surface)
 		unsigned int ww = s->width, wh = s->height, bw = 0, dep = 24;
 
 		if (s->bo_map && s->ximg && s->ximg_buf) {
-			copy_cdram_to_ximg(s->ximg_buf, (const uint8_t *)s->bo_map,
-					   s->bo_stride, s->width, s->height);
-			g_x11.XPutImage(d->x11_dpy, s->x11_win,
-					g_x11.XDefaultGC(d->x11_dpy, scr),
-					s->ximg, 0, 0, 0, 0, s->width, s->height);
-			g_x11.XFlush(d->x11_dpy);
+			uint32_t dst_stride_px = (s->ximg->bytes_per_line > 0) ?
+						 ((uint32_t)s->ximg->bytes_per_line >> 2) :
+						 s->width;
+			struct drm_vita_ptla_readback rdb;
+
+			memset(&rdb, 0, sizeof(rdb));
+			rdb.dst_ptr = (uint64_t)(uintptr_t)s->ximg_buf;
+			rdb.src_handle = s->bo_handle;
+			rdb.src_offset = 0U;
+			rdb.src_stride = s->bo_stride;
+			rdb.dst_stride = dst_stride_px * 4U;
+			rdb.fmt = VITA_PTLA_FMT_ARGB8888;
+			rdb.sx = 0U;
+			rdb.sy = 0U;
+			rdb.width = s->width;
+			rdb.height = s->height;
+
+			/*
+			 * Use SGX543 PTLA hardware DMA readback from CDRAM into
+			 * coherent system DRAM / MIT-SHM, falling back to NEON
+			 * CPU copy on older kernels.
+			 */
+			if (egl_xioctl(d->drm_fd, DRM_IOCTL_VITA_PTLA_READBACK, &rdb) < 0) {
+				copy_cdram_to_ximg(s->ximg_buf, dst_stride_px,
+						   (const uint8_t *)s->bo_map,
+						   s->bo_stride, s->width, s->height);
+			}
+#ifndef VITA_GL_NO_X11_DLOPEN
+			if (s->use_shm && g_x11.XShmPutImage) {
+				g_x11.XShmPutImage(d->x11_dpy, s->x11_win,
+						   g_x11.XDefaultGC(d->x11_dpy, scr),
+						   s->ximg, 0, 0, 0, 0,
+						   s->width, s->height, 0);
+				g_x11.XSync(d->x11_dpy, 0);
+			} else
+#endif
+			{
+				g_x11.XPutImage(d->x11_dpy, s->x11_win,
+						g_x11.XDefaultGC(d->x11_dpy, scr),
+						s->ximg, 0, 0, 0, 0,
+						s->width, s->height);
+				g_x11.XFlush(d->x11_dpy);
+			}
 		}
 		if (g_x11.XGetGeometry(d->x11_dpy, s->x11_win, &root, &wx, &wy,
 				       &ww, &wh, &bw, &dep) &&
@@ -1275,6 +1457,7 @@ static const struct vita_egl_proc g_egl_procs[] = {
 	EPROC(eglInitialize),
 	EPROC(eglMakeCurrent),
 	EPROC(eglQueryAPI),
+	EPROC(eglQueryContext),
 	EPROC(eglQueryString),
 	EPROC(eglQuerySurface),
 	EPROC(eglReleaseThread),

@@ -464,10 +464,46 @@ static void draw_gear(const struct gear_mesh *g, GLint u_mvp, GLint u_nmat,
 }
 
 /* Optional dynamic X11 window creation when running inside IceWM desktop */
+typedef union {
+	int type;
+	struct {
+		int type;
+		unsigned long serial;
+		int send_event;
+		void *display;
+		unsigned long window;
+		unsigned long message_type;
+		int format;
+		union {
+			char b[20];
+			short s[10];
+			long l[5];
+		} data;
+	} xclient;
+	struct {
+		int type;
+		unsigned long serial;
+		int send_event;
+		void *display;
+		unsigned long window;
+		unsigned long root;
+		unsigned long subwindow;
+		unsigned long time;
+		int x, y, x_root, y_root;
+		unsigned int state;
+		unsigned int keycode;
+	} xkey;
+	long pad[24];
+} VitaXEvent;
+
 struct x11_win_ctx {
 	void *lib;
 	void *dpy;
 	unsigned long win;
+	unsigned long wm_delete;
+	int (*XPending)(void *);
+	int (*XNextEvent)(void *, VitaXEvent *);
+	unsigned long (*XLookupKeysym)(void *, int);
 	int (*XCloseDisplay)(void *);
 	int (*XDestroyWindow)(void *, unsigned long);
 };
@@ -487,6 +523,9 @@ static int try_create_x11_window(struct x11_win_ctx *xc, uint32_t w, uint32_t h)
 				   unsigned int, unsigned int, unsigned int,
 				   unsigned long, unsigned long);
 	int (*fn_store)(void *, unsigned long, const char *);
+	int (*fn_select)(void *, unsigned long, long);
+	unsigned long (*fn_atom)(void *, const char *, int);
+	int (*fn_wmprot)(void *, unsigned long, unsigned long *, int);
 	int (*fn_map)(void *, unsigned long);
 	int (*fn_sync)(void *, int);
 	const char *disp = getenv("DISPLAY");
@@ -502,8 +541,14 @@ static int try_create_x11_window(struct x11_win_ctx *xc, uint32_t w, uint32_t h)
 	fn_root   = dlsym(xc->lib, "XRootWindow");
 	fn_create = dlsym(xc->lib, "XCreateSimpleWindow");
 	fn_store  = dlsym(xc->lib, "XStoreName");
+	fn_select = dlsym(xc->lib, "XSelectInput");
+	fn_atom   = dlsym(xc->lib, "XInternAtom");
+	fn_wmprot = dlsym(xc->lib, "XSetWMProtocols");
 	fn_map    = dlsym(xc->lib, "XMapWindow");
 	fn_sync   = dlsym(xc->lib, "XSync");
+	xc->XPending       = dlsym(xc->lib, "XPending");
+	xc->XNextEvent     = dlsym(xc->lib, "XNextEvent");
+	xc->XLookupKeysym  = dlsym(xc->lib, "XLookupKeysym");
 	xc->XCloseDisplay  = dlsym(xc->lib, "XCloseDisplay");
 	xc->XDestroyWindow = dlsym(xc->lib, "XDestroyWindow");
 	if (!fn_open || !fn_scr || !fn_root || !fn_create || !fn_map || !fn_sync)
@@ -512,18 +557,45 @@ static int try_create_x11_window(struct x11_win_ctx *xc, uint32_t w, uint32_t h)
 	if (!xc->dpy)
 		return 0;
 	int s = fn_scr(xc->dpy);
-	xc->win = fn_create(xc->dpy, fn_root(xc->dpy, s), 80, 36, w, h, 0, 0, 0);
+	xc->win = fn_create(xc->dpy, fn_root(xc->dpy, s), 96, 32, w, h, 0, 0, 0);
+	if (fn_select)
+		fn_select(xc->dpy, xc->win, (1L << 0) | (1L << 17));
+	if (fn_atom && fn_wmprot) {
+		xc->wm_delete = fn_atom(xc->dpy, "WM_DELETE_WINDOW", 0);
+		fn_wmprot(xc->dpy, xc->win, &xc->wm_delete, 1);
+	}
 	if (fn_store)
-		fn_store(xc->dpy, xc->win, "SGX543MP4+ OpenGL ES 2.0 Test");
+		fn_store(xc->dpy, xc->win, "SGX543MP4+ OpenGL ES 2.0 - 3D Gears");
 	fn_map(xc->dpy, xc->win);
 	fn_sync(xc->dpy, 0);
 	return 1;
 #endif
 }
 
+static int poll_x11_quit(struct x11_win_ctx *xc)
+{
+	VitaXEvent ev;
+
+	if (!xc->dpy || !xc->XPending || !xc->XNextEvent)
+		return 0;
+	while (xc->XPending(xc->dpy) > 0) {
+		xc->XNextEvent(xc->dpy, &ev);
+		if (ev.type == 33 /* ClientMessage */ &&
+		    (unsigned long)ev.xclient.data.l[0] == xc->wm_delete)
+			return 1;
+		if (ev.type == 2 /* KeyPress */ && xc->XLookupKeysym) {
+			unsigned long ks = xc->XLookupKeysym(&ev.xkey, 0);
+
+			if (ks == 0xFF1BUL || ks == 'q' || ks == 'Q')
+				return 1;
+		}
+	}
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
-	int live_frames = 180, i, rc = 1;
+	int live_frames = 180, gears_only = 0, i, rc = 1;
 	struct x11_win_ctx xw;
 	int use_x11;
 	EGLDisplay edpy;
@@ -543,11 +615,15 @@ int main(int argc, char **argv)
 	for (i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc)
 			live_frames = atoi(argv[++i]);
+		else if (strcmp(argv[i], "--gears") == 0) {
+			gears_only = 1;
+			live_frames = 36000;
+		}
 	}
 
 	uint32_t clk_before = query_gpu_clock_mhz();
 
-	use_x11 = try_create_x11_window(&xw, 800U, 460U);
+	use_x11 = try_create_x11_window(&xw, 768U, 432U);
 	edpy = eglGetDisplay(use_x11 ? xw.dpy : EGL_DEFAULT_DISPLAY);
 	if (edpy == EGL_NO_DISPLAY || !eglInitialize(edpy, &maj, &min)) {
 		fprintf(stderr, "[vita-gl-test] eglInitialize failed\n");
@@ -588,7 +664,7 @@ int main(int argc, char **argv)
 	/*
 	 * Stage 1: Offscreen FBO Render-to-Texture + GL_RGBA + GL_ALPHA Blend
 	 */
-	{
+	if (!gears_only) {
 		GLuint fbo = 0, fbo_tex = 0, rgba_tex = 0, alpha_tex = 0, prog = 0;
 		uint8_t red_px[16 * 16 * 4], mask_px[16 * 16];
 		uint8_t rb_bg[4] = {0}, rb_red[4] = {0}, rb_blend[4] = {0};
@@ -700,7 +776,7 @@ int main(int argc, char **argv)
 	/*
 	 * Stage 2: Moonlight / SDL2 3-Plane YUV420P GLSL Video Shader + Benchmark
 	 */
-	{
+	if (!gears_only) {
 		uint32_t vw = 960U, vh = 544U, x, y;
 		uint8_t *yp = malloc(vw * vh);
 		uint8_t *up = malloc((vw / 2U) * (vh / 2U));
@@ -874,53 +950,65 @@ int main(int argc, char **argv)
 		m4_persp(proj, 30.0f, (float)surf_w / (float)surf_h, 5.0f, 60.0f);
 
 		/* Offscreen uncapped 3D es2gears throughput benchmark */
-		glGenTextures(1, &fbo_tex);
-		glBindTexture(GL_TEXTURE_2D, fbo_tex);
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, surf_w, surf_h, 0,
-			     GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-		glGenFramebuffers(1, &fbo);
-		glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
-				       GL_TEXTURE_2D, fbo_tex, 0);
-		glViewport(0, 0, surf_w, surf_h);
-		glClearColor(0.05f, 0.07f, 0.12f, 1.0f);
+		if (!gears_only) {
+			glGenTextures(1, &fbo_tex);
+			glBindTexture(GL_TEXTURE_2D, fbo_tex);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, surf_w, surf_h, 0,
+				     GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+			glGenFramebuffers(1, &fbo);
+			glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+					       GL_TEXTURE_2D, fbo_tex, 0);
+			glViewport(0, 0, surf_w, surf_h);
+			glClearColor(0.05f, 0.07f, 0.12f, 1.0f);
 
-		uint64_t t0 = now_ns();
+			uint64_t t0 = now_ns();
 
-		for (i = 0; i < bench_iters; i++) {
-			float ang = (float)i * 2.0f;
+			for (i = 0; i < bench_iters; i++) {
+				float ang = (float)i * 2.0f;
 
-			m4_ident(view);
-			m4_translate(view, 0.0f, 0.0f, -25.0f);
-			m4_rotate(view, 20.0f, 1.0f, 0.0f, 0.0f);
-			m4_rotate(view, 30.0f + (float)i * 0.4f, 0.0f, 1.0f, 0.0f);
+				m4_ident(view);
+				m4_translate(view, 0.0f, 0.0f, -25.0f);
+				m4_rotate(view, 20.0f, 1.0f, 0.0f, 0.0f);
+				m4_rotate(view, 30.0f + (float)i * 0.4f, 0.0f, 1.0f, 0.0f);
 
-			glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-			draw_gear(&gears[0], u_mvp, u_nmat, u_mcol, proj, view, -3.0f, -2.0f, ang);
-			draw_gear(&gears[1], u_mvp, u_nmat, u_mcol, proj, view,  3.1f, -2.0f, -2.0f * ang - 9.0f);
-			draw_gear(&gears[2], u_mvp, u_nmat, u_mcol, proj, view, -3.1f,  4.2f, -2.0f * ang - 25.0f);
-			glFinish();
+				glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+				draw_gear(&gears[0], u_mvp, u_nmat, u_mcol, proj, view, -3.0f, -2.0f, ang);
+				draw_gear(&gears[1], u_mvp, u_nmat, u_mcol, proj, view,  3.1f, -2.0f, -2.0f * ang - 9.0f);
+				draw_gear(&gears[2], u_mvp, u_nmat, u_mcol, proj, view, -3.1f,  4.2f, -2.0f * ang - 25.0f);
+				glFinish();
+			}
+			double b_s = (double)(now_ns() - t0) / 1e9;
+			int tris_per_frame = gears[0].total_tris + gears[1].total_tris + gears[2].total_tris;
+
+			printf("  [PASS] Offscreen %dx%d 3D es2gears (%d tris/frame): %.1f FPS (%.2f ms/frame)\n",
+			       surf_w, surf_h, tris_per_frame,
+			       (double)bench_iters / b_s, (b_s * 1000.0) / (double)bench_iters);
+			fflush(stdout);
+
+			glBindFramebuffer(GL_FRAMEBUFFER, 0);
+			glDisableVertexAttribArray(1);
+			glDeleteFramebuffers(1, &fbo);
+			glDeleteTextures(1, &fbo_tex);
+		} else {
+			glClearColor(0.05f, 0.07f, 0.12f, 1.0f);
 		}
-		double b_s = (double)(now_ns() - t0) / 1e9;
-		int tris_per_frame = gears[0].total_tris + gears[1].total_tris + gears[2].total_tris;
-
-		printf("  [PASS] Offscreen %dx%d 3D es2gears (%d tris/frame): %.1f FPS (%.2f ms/frame)\n",
-		       surf_w, surf_h, tris_per_frame,
-		       (double)bench_iters / b_s, (b_s * 1000.0) / (double)bench_iters);
-		fflush(stdout);
-
-		glBindFramebuffer(GL_FRAMEBUFFER, 0);
-		glDisableVertexAttribArray(1);
-		glDeleteFramebuffers(1, &fbo);
-		glDeleteTextures(1, &fbo_tex);
 
 		/* Live presentation */
 		if (live_frames > 0) {
+			uint64_t t0 = now_ns();
+			int shown = 0;
+
 			eglSwapInterval(edpy, 1);
-			glViewport(0, 0, surf_w, surf_h);
-			t0 = now_ns();
 			for (i = 0; i < live_frames; i++) {
 				float ang = (float)i * 2.2f;
+
+				if (use_x11 && poll_x11_quit(&xw))
+					break;
+				eglQuerySurface(edpy, esurf, EGL_WIDTH, &surf_w);
+				eglQuerySurface(edpy, esurf, EGL_HEIGHT, &surf_h);
+				glViewport(0, 0, surf_w, surf_h);
+				m4_persp(proj, 30.0f, (float)surf_w / (float)surf_h, 5.0f, 60.0f);
 
 				m4_ident(view);
 				m4_translate(view, 0.0f, 0.0f, -25.0f);
@@ -932,12 +1020,15 @@ int main(int argc, char **argv)
 				draw_gear(&gears[1], u_mvp, u_nmat, u_mcol, proj, view,  3.1f, -2.0f, -2.0f * ang - 9.0f);
 				draw_gear(&gears[2], u_mvp, u_nmat, u_mcol, proj, view, -3.1f,  4.2f, -2.0f * ang - 25.0f);
 				eglSwapBuffers(edpy, esurf);
+				shown++;
 			}
 			double l_s = (double)(now_ns() - t0) / 1e9;
 
-			printf("  [PASS] Live %s 3D es2gears: %d frames in %.2f s (%.2f FPS)\n",
-			       use_x11 ? "X11" : "VSync KMS",
-			       live_frames, l_s, (double)live_frames / l_s);
+			if (shown > 0 && l_s > 0.0) {
+				printf("  [PASS] Live %s 3D es2gears: %d frames in %.2f s (%.2f FPS)\n",
+				       use_x11 ? "X11" : "VSync KMS",
+				       shown, l_s, (double)shown / l_s);
+			}
 		}
 
 		glDeleteBuffers(1, &gears[0].vbo);

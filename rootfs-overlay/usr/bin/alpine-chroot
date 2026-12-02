@@ -336,6 +336,9 @@ fi
 # Ensure APK repositories point to v3.24 (upgrading any older v3.20 configs)
 if [ -f "${TARGET}/etc/apk/repositories" ]; then
     sed -i 's/v3\.[0-9]*/v3.24/g' "${TARGET}/etc/apk/repositories" 2>/dev/null || true
+    if ! grep -qs '@testing ' "${TARGET}/etc/apk/repositories" 2>/dev/null; then
+        printf '@testing http://dl-cdn.alpinelinux.org/alpine/edge/testing\n' >> "${TARGET}/etc/apk/repositories" 2>/dev/null || true
+    fi
 fi
 
 # Always sync active host DNS into chroot
@@ -396,12 +399,14 @@ ln -sf reboot "${TARGET}/sbin/poweroff" 2>/dev/null || true
 ln -sf reboot "${TARGET}/sbin/halt" 2>/dev/null || true
 [ -f /usr/bin/vita-storage ] && cp -f /usr/bin/vita-storage "${TARGET}/usr/bin/vita-storage" 2>/dev/null || true
 [ -f /usr/bin/vita-gpu ] && cp -f /usr/bin/vita-gpu "${TARGET}/usr/bin/vita-gpu" 2>/dev/null || true
+[ -f /usr/bin/vita-quake ] && cp -f /usr/bin/vita-quake "${TARGET}/usr/bin/vita-quake" 2>/dev/null || true
 [ -f /usr/bin/vita-drm-test ] && cp -f /usr/bin/vita-drm-test "${TARGET}/usr/bin/vita-drm-test" 2>/dev/null || true
-chmod +x "${TARGET}/usr/bin/vita-reboot" "${TARGET}/usr/bin/reboot" "${TARGET}/sbin/reboot" "${TARGET}/usr/bin/vita-storage" "${TARGET}/usr/bin/vita-gpu" "${TARGET}/usr/bin/vita-drm-test" 2>/dev/null || true
+chmod +x "${TARGET}/usr/bin/vita-reboot" "${TARGET}/usr/bin/reboot" "${TARGET}/sbin/reboot" "${TARGET}/usr/bin/vita-storage" "${TARGET}/usr/bin/vita-gpu" "${TARGET}/usr/bin/vita-quake" "${TARGET}/usr/bin/vita-drm-test" 2>/dev/null || true
 
 # Deploy SGX543MP4+ userspace GBM + EGL + GLES2 + GL1 libraries into /usr/local/lib
 if [ -f /usr/share/alpine/libGLESv2.so.2 ] && [ -f /usr/share/alpine/libEGL.so.1 ]; then
     mkdir -p "${TARGET}/usr/local/lib" "${TARGET}/usr/local/bin" "${TARGET}/usr/share/glvnd/egl_vendor.d"
+    rm -f "${TARGET}/usr/local/bin/vita-3d-game" 2>/dev/null || true
     for so in libgbm.so.1 libGLESv2.so.2 libEGL.so.1 libGL.so.1; do
         if [ -f "/usr/share/alpine/${so}" ]; then
             cp -f "/usr/share/alpine/${so}" "${TARGET}/usr/local/lib/${so}" 2>/dev/null || true

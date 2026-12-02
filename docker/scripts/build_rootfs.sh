@@ -66,6 +66,7 @@ if [ -d "${TOOLS_DIR}" ]; then
     cp "${TOOLS_DIR}/vita-gui/vita-gpu-gui" "${ROOTFS_OVERLAY}/usr/bin/"
     cp "${TOOLS_DIR}/vita-drm-test/vita-drm-test" "${ROOTFS_OVERLAY}/usr/bin/"
     cp "${TOOLS_DIR}/vita-gles/vita-gl-test" "${ROOTFS_OVERLAY}/usr/bin/"
+    rm -f "${ROOTFS_OVERLAY}/usr/bin/vita-3d-game" "${ROOTFS_OVERLAY}/usr/share/alpine/vita-3d-game"
     arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-drm-test" 2>/dev/null || true
     arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-gl-test" 2>/dev/null || true
     arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-powerd" 2>/dev/null || true
