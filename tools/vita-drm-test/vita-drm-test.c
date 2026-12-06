@@ -422,9 +422,13 @@ struct drm_vita_set_gpu_clk {
 #define VITA_3D_CMD_CULL_CW		(1U << 6)
 #define VITA_3D_CMD_ALPHA_BLEND		(1U << 7)
 #define VITA_3D_CMD_CUSTOM_FRAG		(1U << 8)
+#define VITA_3D_CMD_BLEND_MODE_SHIFT	9U
 #define VITA_3D_CMD_DCMP_SHIFT		12U
 #define VITA_3D_CMD_DCMP_MASK		(7U << 12)
 #define VITA_3D_CMD_USE_DCMP		(1U << 15)
+
+#define VITA_3D_BLEND_MODULATE		3U
+#define VITA_3D_BLEND_MODULATE_2X	4U
 
 struct drm_vita_3d_cmd {
 	uint32_t vbo_handle;
@@ -452,6 +456,25 @@ struct drm_vita_3d_cmd {
 #define VITA_SUBMIT_3D_DEPTH_STORE	(1U << 1)
 #define VITA_SUBMIT_3D_IN_FENCE		(1U << 2)
 #define VITA_SUBMIT_3D_OUT_FENCE	(1U << 3)
+#define VITA_SUBMIT_3D_DEPTH_LOAD	(1U << 4)
+
+#ifndef DRM_RDWR
+#define DRM_RDWR O_RDWR
+#endif
+#ifndef DRM_CLOEXEC
+#define DRM_CLOEXEC O_CLOEXEC
+#endif
+
+struct vita_test_prime_handle {
+	uint32_t handle;
+	uint32_t flags;
+	int32_t fd;
+};
+
+#define VITA_TEST_PRIME_HANDLE_TO_FD \
+	DRM_IOWR(0x2D, struct vita_test_prime_handle)
+#define VITA_TEST_PRIME_FD_TO_HANDLE \
+	DRM_IOWR(0x2E, struct vita_test_prime_handle)
 
 struct drm_vita_submit_3d {
 	uint64_t cmds_ptr;
@@ -1518,7 +1541,7 @@ static int run_3d_pipeline_test(int fd, uint32_t crtc_id, uint32_t conn_id,
 	uint32_t pitch_px, z_pitch_px, active_flags = user_flags;
 	uint32_t p_tl = 0, p_tr = 0, p_bl = 0, p_br = 0, p_mid = 0;
 	uint64_t irqs_before, irqs_after, ta_before, ta_after, t0, t1;
-	int ok = 0, shader_iters = 60, mesh_iters = 120, rc = -1, i;
+	int ok = 0, shader_iters = 60, mesh_iters = 120, rc = -1, stage_fail = 0, i;
 
 	memset(bufs, 0, sizeof(bufs));
 	memset(&tex64, 0, sizeof(tex64));
@@ -1779,6 +1802,60 @@ static int run_3d_pipeline_test(int fd, uint32_t crtc_id, uint32_t conn_id,
 		printf("  [PASS] Hardware TCU ARGB8888 Texture Sampling (64x64 DOUTT + RHW):\n");
 		printf("         Q_TL=0x%08x Q_TR=0x%08x Q_BL=0x%08x Q_BR=0x%08x\n",
 		       q_tl, q_tr, q_bl, q_br);
+		fflush(stdout);
+	}
+
+	/* Stage 3b2: Hardware TCU LINEAR_STRIDED GL_REPEAT Wrap Check */
+	{
+		static const struct drm_vita_3d_vertex rep_vtx[4] = {
+			{ -1.0f,  1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, -2.0f, -2.0f },
+			{  1.0f,  1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f,  2.0f, -2.0f },
+			{  1.0f, -1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f,  2.0f,  2.0f },
+			{ -1.0f, -1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, -2.0f,  2.0f },
+		};
+		static const uint16_t rep_idx[6] = { 0, 1, 2, 0, 2, 3 };
+		struct drm_vita_3d_draw draw;
+		uint32_t r_tl, r_tr, r_bl, r_br;
+
+		memset(&draw, 0, sizeof(draw));
+		draw.dst_handle = bufs[0].handle;
+		draw.dst_stride = bufs[0].stride;
+		draw.dst_fmt = VITA_PTLA_FMT_ARGB8888;
+		draw.width = w;
+		draw.height = h;
+		draw.flags = VITA_3D_DRAW_DEPTH_TEST | VITA_3D_DRAW_TEXTURE_EN;
+		draw.clear_depth = f32_bits(1.0f);
+		draw.clear_rgba[3] = f32_bits(1.0f);
+		mat4_identity_bits(draw.mvp);
+		draw.vertices_ptr = (uintptr_t)rep_vtx;
+		draw.num_vertices = 4U;
+		draw.indices_ptr = (uintptr_t)rep_idx;
+		draw.num_indices = 6U;
+		draw.tex_handle = tex64.handle;
+		draw.tex_stride = tex64.stride;
+		draw.tex_width = tex64.width;
+		draw.tex_height = tex64.height;
+
+		if (xioctl(fd, DRM_IOCTL_VITA_3D_DRAW, &draw) < 0) {
+			printf("  [FAIL] Hardware TCU LINEAR_STRIDED GL_REPEAT ioctl failed (errno=%d)\n", errno);
+			stage_fail = 1;
+		} else {
+			r_tl = bufs[0].map[(h / 16U) * pitch_px + (w / 16U)];
+			r_tr = bufs[0].map[(h / 16U) * pitch_px + ((w * 3U) / 16U)];
+			r_bl = bufs[0].map[((h * 3U) / 16U) * pitch_px + (w / 16U)];
+			r_br = bufs[0].map[((h * 3U) / 16U) * pitch_px + ((w * 3U) / 16U)];
+			if (rgb_close(r_tl, 0, 255, 255, 8) &&
+			    rgb_close(r_tr, 255, 255, 0, 8) &&
+			    rgb_close(r_bl, 255, 0, 255, 8) &&
+			    rgb_close(r_br, 255, 255, 255, 8)) {
+				printf("  [PASS] Hardware TCU LINEAR_STRIDED GL_REPEAT Wrap (uv=-2..+2): TL=0x%08x TR=0x%08x BL=0x%08x BR=0x%08x\n",
+				       r_tl, r_tr, r_bl, r_br);
+			} else {
+				printf("  [FAIL] Hardware TCU LINEAR_STRIDED GL_REPEAT Wrap (uv=-2..+2): TL=0x%08x TR=0x%08x BL=0x%08x BR=0x%08x\n",
+				       r_tl, r_tr, r_bl, r_br);
+				stage_fail = 1;
+			}
+		}
 		fflush(stdout);
 	}
 
@@ -2086,6 +2163,405 @@ static int run_3d_pipeline_test(int fd, uint32_t crtc_id, uint32_t conn_id,
 	}
 
 	/*
+	 * Stage 3d2: Hardware SOP2 MODULATE & MODULATE_2X Blend Check
+	 */
+	{
+		struct vita_heap_bo mod_vbo, mod_ibo;
+		struct drm_vita_3d_vertex verts[12] = {
+			/* Quad 0: Fullscreen base (0.50, 0.25, 0.75, 1.0) -> ~(128, 64, 191) */
+			{ -1.0f,  1.0f, 0.0f, 0.50f, 0.25f, 0.75f, 1.0f, 0.0f, 0.0f },
+			{  1.0f,  1.0f, 0.0f, 0.50f, 0.25f, 0.75f, 1.0f, 1.0f, 0.0f },
+			{  1.0f, -1.0f, 0.0f, 0.50f, 0.25f, 0.75f, 1.0f, 1.0f, 1.0f },
+			{ -1.0f, -1.0f, 0.0f, 0.50f, 0.25f, 0.75f, 1.0f, 0.0f, 1.0f },
+			/* Quad 1: Left half (0.50, 0.50, 0.50, 1.0) for MODULATE */
+			{ -1.0f,  1.0f, 0.0f, 0.50f, 0.50f, 0.50f, 1.0f, 0.0f, 0.0f },
+			{  0.0f,  1.0f, 0.0f, 0.50f, 0.50f, 0.50f, 1.0f, 1.0f, 0.0f },
+			{  0.0f, -1.0f, 0.0f, 0.50f, 0.50f, 0.50f, 1.0f, 1.0f, 1.0f },
+			{ -1.0f, -1.0f, 0.0f, 0.50f, 0.50f, 0.50f, 1.0f, 0.0f, 1.0f },
+			/* Quad 2: Right half (0.50, 0.50, 0.50, 1.0) for MODULATE_2X */
+			{  0.0f,  1.0f, 0.0f, 0.50f, 0.50f, 0.50f, 1.0f, 0.0f, 0.0f },
+			{  1.0f,  1.0f, 0.0f, 0.50f, 0.50f, 0.50f, 1.0f, 1.0f, 0.0f },
+			{  1.0f, -1.0f, 0.0f, 0.50f, 0.50f, 0.50f, 1.0f, 1.0f, 1.0f },
+			{  0.0f, -1.0f, 0.0f, 0.50f, 0.50f, 0.50f, 1.0f, 0.0f, 1.0f },
+		};
+		uint16_t idxs[18] = {
+			0, 1, 2, 0, 2, 3,
+			4, 5, 6, 4, 6, 7,
+			8, 9, 10, 8, 10, 11,
+		};
+		struct drm_vita_3d_cmd cmds[3];
+		struct drm_vita_submit_3d sub;
+		uint32_t px_mod, px_mod2x;
+		unsigned int ci;
+
+		if (create_heap_bo(fd, 4096U, 4096U, &mod_vbo) < 0 ||
+		    create_heap_bo(fd, 4096U, 4096U, &mod_ibo) < 0) {
+			fprintf(stderr, "  [FAIL] SOP2 MODULATE BO alloc failed\n");
+			stage_fail = 1;
+		} else {
+			memcpy(mod_vbo.map, verts, sizeof(verts));
+			memcpy(mod_ibo.map, idxs, sizeof(idxs));
+			memset(cmds, 0, sizeof(cmds));
+			for (ci = 0; ci < 3U; ci++) {
+				cmds[ci].vbo_handle = mod_vbo.handle;
+				cmds[ci].vtx_stride = sizeof(struct drm_vita_3d_vertex);
+				cmds[ci].num_vertices = 12U;
+				cmds[ci].ibo_handle = mod_ibo.handle;
+				cmds[ci].ibo_offset = ci * 6U * sizeof(uint16_t);
+				cmds[ci].num_indices = 6U;
+				cmds[ci].frag_rgba[0] = f32_bits(1.0f);
+				cmds[ci].frag_rgba[1] = f32_bits(1.0f);
+				cmds[ci].frag_rgba[2] = f32_bits(1.0f);
+				cmds[ci].frag_rgba[3] = f32_bits(1.0f);
+				mat4_identity_bits(cmds[ci].mvp);
+			}
+			cmds[0].flags = 0U;
+			cmds[1].flags = VITA_3D_CMD_ALPHA_BLEND |
+					(VITA_3D_BLEND_MODULATE << VITA_3D_CMD_BLEND_MODE_SHIFT);
+			cmds[2].flags = VITA_3D_CMD_ALPHA_BLEND |
+					(VITA_3D_BLEND_MODULATE_2X << VITA_3D_CMD_BLEND_MODE_SHIFT);
+
+			memset(&sub, 0, sizeof(sub));
+			sub.cmds_ptr = (uintptr_t)cmds;
+			sub.num_cmds = 3U;
+			sub.dst_handle = bufs[0].handle;
+			sub.dst_stride = bufs[0].stride;
+			sub.dst_fmt = VITA_PTLA_FMT_ARGB8888;
+			sub.width = w;
+			sub.height = h;
+			sub.clear_depth = f32_bits(1.0f);
+			sub.clear_rgba[3] = f32_bits(1.0f);
+			sub.in_fence_fd = -1;
+			sub.out_fence_fd = -1;
+
+			if (xioctl(fd, DRM_IOCTL_VITA_SUBMIT_3D, &sub) < 0) {
+				printf("  [FAIL] SOP2 MODULATE submit failed (errno=%d)\n", errno);
+				stage_fail = 1;
+			} else {
+				px_mod = bufs[0].map[(h / 2U) * pitch_px + (w / 4U)];
+				px_mod2x = bufs[0].map[(h / 2U) * pitch_px + ((w * 3U) / 4U)];
+				if (rgb_close(px_mod, 64, 32, 96, 8) &&
+				    rgb_close(px_mod2x, 128, 64, 191, 10)) {
+					printf("  [PASS] Hardware SOP2 MODULATE & MODULATE_2X Blend: MOD=0x%08x MOD2X=0x%08x\n",
+					       px_mod, px_mod2x);
+				} else {
+					printf("  [FAIL] Hardware SOP2 MODULATE/MODULATE_2X mismatch: MOD=0x%08x (exp ~0xff402060) MOD2X=0x%08x (exp ~0xff8040bf)\n",
+					       px_mod, px_mod2x);
+					stage_fail = 1;
+				}
+			}
+			destroy_heap_bo(fd, &mod_vbo);
+			destroy_heap_bo(fd, &mod_ibo);
+		}
+		fflush(stdout);
+	}
+
+	/*
+	 * Stage 3d3: Hardware MTE Face Culling Check (OpenGL CCW Quad)
+	 */
+	{
+		struct vita_heap_bo cull_vbo, cull_ibo;
+		struct drm_vita_3d_vertex verts[8] = {
+			/* Left CCW quad (Green): (-0.9,0.5) -> (-0.9,-0.5) -> (-0.1,-0.5) -> (-0.1,0.5) */
+			{ -0.9f,  0.5f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f },
+			{ -0.9f, -0.5f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f },
+			{ -0.1f, -0.5f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 1.0f },
+			{ -0.1f,  0.5f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f },
+			/* Right CCW quad (Red): (0.1,0.5) -> (0.1,-0.5) -> (0.9,-0.5) -> (0.9,0.5) */
+			{  0.1f,  0.5f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f },
+			{  0.1f, -0.5f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f },
+			{  0.9f, -0.5f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f },
+			{  0.9f,  0.5f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f },
+		};
+		uint16_t idxs[12] = { 0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7 };
+		struct drm_vita_3d_cmd cmds[2];
+		struct drm_vita_submit_3d sub;
+		uint32_t px_l, px_r;
+		unsigned int ci;
+
+		if (create_heap_bo(fd, 4096U, 4096U, &cull_vbo) < 0 ||
+		    create_heap_bo(fd, 4096U, 4096U, &cull_ibo) < 0) {
+			fprintf(stderr, "  [FAIL] MTE cull BO alloc failed\n");
+			stage_fail = 1;
+		} else {
+			memcpy(cull_vbo.map, verts, sizeof(verts));
+			memcpy(cull_ibo.map, idxs, sizeof(idxs));
+			memset(cmds, 0, sizeof(cmds));
+			for (ci = 0; ci < 2U; ci++) {
+				cmds[ci].vbo_handle = cull_vbo.handle;
+				cmds[ci].vtx_stride = sizeof(struct drm_vita_3d_vertex);
+				cmds[ci].num_vertices = 8U;
+				cmds[ci].ibo_handle = cull_ibo.handle;
+				cmds[ci].ibo_offset = ci * 6U * sizeof(uint16_t);
+				cmds[ci].num_indices = 6U;
+				cmds[ci].frag_rgba[0] = f32_bits(1.0f);
+				cmds[ci].frag_rgba[1] = f32_bits(1.0f);
+				cmds[ci].frag_rgba[2] = f32_bits(1.0f);
+				cmds[ci].frag_rgba[3] = f32_bits(1.0f);
+				mat4_identity_bits(cmds[ci].mvp);
+			}
+			cmds[0].flags = VITA_3D_CMD_CULL_CW;
+			cmds[1].flags = VITA_3D_CMD_CULL_CCW;
+
+			memset(&sub, 0, sizeof(sub));
+			sub.cmds_ptr = (uintptr_t)cmds;
+			sub.num_cmds = 2U;
+			sub.dst_handle = bufs[0].handle;
+			sub.dst_stride = bufs[0].stride;
+			sub.dst_fmt = VITA_PTLA_FMT_ARGB8888;
+			sub.width = w;
+			sub.height = h;
+			sub.clear_depth = f32_bits(1.0f);
+			sub.clear_rgba[3] = f32_bits(1.0f);
+			sub.in_fence_fd = -1;
+			sub.out_fence_fd = -1;
+
+			if (xioctl(fd, DRM_IOCTL_VITA_SUBMIT_3D, &sub) < 0) {
+				printf("  [FAIL] MTE face culling submit failed (errno=%d)\n", errno);
+				stage_fail = 1;
+			} else {
+				px_l = bufs[0].map[(h / 2U) * pitch_px + (w / 4U)];
+				px_r = bufs[0].map[(h / 2U) * pitch_px + ((w * 3U) / 4U)];
+				if (rgb_close(px_l, 0, 255, 0, 5) &&
+				    rgb_close(px_r, 0, 0, 0, 5)) {
+					printf("  [PASS] Hardware MTE Face Culling (CCW quad: CULL_CW=0x%08x CULL_CCW=0x%08x)\n",
+					       px_l, px_r);
+				} else {
+					printf("  [FAIL] Hardware MTE Face Culling mismatch (CCW quad: CULL_CW=0x%08x CULL_CCW=0x%08x)\n",
+					       px_l, px_r);
+					stage_fail = 1;
+				}
+			}
+			destroy_heap_bo(fd, &cull_vbo);
+			destroy_heap_bo(fd, &cull_ibo);
+		}
+		fflush(stdout);
+	}
+
+	/*
+	 * Stage 3e: ZLS Depth Store -> ZLS Depth Load Round-Trip
+	 */
+	{
+		struct vita_heap_bo zls_vbo, zls_ibo;
+		struct drm_vita_3d_vertex verts[8] = {
+			/* Pass 1: center green quad at z=-0.5 (window z=0.25) */
+			{ -0.5f,  0.5f, -0.5f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f },
+			{  0.5f,  0.5f, -0.5f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f },
+			{  0.5f, -0.5f, -0.5f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 1.0f },
+			{ -0.5f, -0.5f, -0.5f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f },
+			/* Pass 2: fullscreen red quad at z=0.0 (window z=0.50) */
+			{ -1.0f,  1.0f,  0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f },
+			{  1.0f,  1.0f,  0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f },
+			{  1.0f, -1.0f,  0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f },
+			{ -1.0f, -1.0f,  0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f },
+		};
+		uint16_t idxs[12] = {
+			0, 1, 2, 0, 2, 3,
+			4, 5, 6, 4, 6, 7,
+		};
+		struct drm_vita_3d_cmd cmd;
+		struct drm_vita_submit_3d sub;
+		uint32_t px_corner, px_center;
+		float z_p1_corner = 0.0f, z_p1_center = 0.0f;
+
+		if (create_heap_bo(fd, 4096U, 4096U, &zls_vbo) < 0 ||
+		    create_heap_bo(fd, 4096U, 4096U, &zls_ibo) < 0) {
+			fprintf(stderr, "  [FAIL] ZLS round-trip BO alloc failed\n");
+			stage_fail = 1;
+		} else {
+			memcpy(zls_vbo.map, verts, sizeof(verts));
+			memcpy(zls_ibo.map, idxs, sizeof(idxs));
+			memset(zls_bo.map, 0, (size_t)zls_bo.size);
+
+			memset(&cmd, 0, sizeof(cmd));
+			cmd.vbo_handle = zls_vbo.handle;
+			cmd.vtx_stride = sizeof(struct drm_vita_3d_vertex);
+			cmd.num_vertices = 8U;
+			cmd.ibo_handle = zls_ibo.handle;
+			cmd.ibo_offset = 0U;
+			cmd.num_indices = 6U;
+			cmd.flags = VITA_3D_CMD_DEPTH_TEST | VITA_3D_CMD_DEPTH_WRITE;
+			cmd.frag_rgba[0] = f32_bits(1.0f);
+			cmd.frag_rgba[1] = f32_bits(1.0f);
+			cmd.frag_rgba[2] = f32_bits(1.0f);
+			cmd.frag_rgba[3] = f32_bits(1.0f);
+			mat4_identity_bits(cmd.mvp);
+
+			memset(&sub, 0, sizeof(sub));
+			sub.cmds_ptr = (uintptr_t)&cmd;
+			sub.num_cmds = 1U;
+			sub.dst_handle = bufs[0].handle;
+			sub.dst_stride = bufs[0].stride;
+			sub.dst_fmt = VITA_PTLA_FMT_ARGB8888;
+			sub.width = w;
+			sub.height = h;
+			sub.zls_handle = zls_bo.handle;
+			sub.flags = VITA_SUBMIT_3D_DEPTH_STORE;
+			sub.clear_depth = f32_bits(1.0f);
+			sub.clear_rgba[2] = f32_bits(0.5f);
+			sub.clear_rgba[3] = f32_bits(1.0f);
+			sub.in_fence_fd = -1;
+			sub.out_fence_fd = -1;
+			if (xioctl(fd, DRM_IOCTL_VITA_SUBMIT_3D, &sub) < 0) {
+				printf("  [FAIL] ZLS store pass ioctl failed (errno=%d)\n", errno);
+				stage_fail = 1;
+			} else {
+				unsigned int p;
+				int zls_ok = 0;
+				uint32_t last_corner = 0U, last_center = 0U;
+
+				z_p1_corner = f32_from_bits(zls_bo.map[32U * z_pitch_px + 32U]);
+				z_p1_center = f32_from_bits(zls_bo.map[(h / 2U) * z_pitch_px + (w / 2U)]);
+
+				for (p = 1U; p <= 24U; p++) {
+					cmd.ibo_offset = 0U;
+					sub.flags = VITA_SUBMIT_3D_DEPTH_STORE;
+					if (xioctl(fd, DRM_IOCTL_VITA_SUBMIT_3D, &sub) < 0) {
+						printf("  [ZLS probe %2u] store ioctl errno=%d\n", p, errno);
+						continue;
+					}
+					cmd.ibo_offset = 6U * sizeof(uint16_t);
+					sub.flags = VITA_SUBMIT_3D_DEPTH_LOAD | (p << 16);
+					if (xioctl(fd, DRM_IOCTL_VITA_SUBMIT_3D, &sub) < 0) {
+						printf("  [ZLS probe %2u] ioctl errno=%d\n", p, errno);
+						continue;
+					}
+					px_corner = bufs[0].map[32U * pitch_px + 32U];
+					px_center = bufs[0].map[(h / 2U) * pitch_px + (w / 2U)];
+					last_corner = px_corner;
+					last_center = px_center;
+					if (rgb_close(px_corner, 255, 0, 0, 5) &&
+					    !rgb_close(px_center, 255, 0, 0, 5)) {
+						printf("  [PASS] Hardware ZLS Store->Load Round-Trip (probe=%u z_p1=(%.2f, %.2f) corner=0x%08x center=0x%08x)\n",
+						       p, z_p1_corner, z_p1_center, px_corner, px_center);
+						zls_ok = 1;
+						break;
+					}
+					if (!rgb_close(px_corner, 255, 0, 0, 5) ||
+					    !rgb_close(px_center, 255, 0, 0, 5)) {
+						printf("  [ZLS probe %2u] corner=0x%08x center=0x%08x\n",
+						       p, px_corner, px_center);
+					}
+				}
+				if (!zls_ok) {
+					printf("  [FAIL] ZLS Store->Load round-trip failed across all 24 probes (last corner=0x%08x center=0x%08x)\n",
+					       last_corner, last_center);
+					stage_fail = 1;
+				}
+			}
+			destroy_heap_bo(fd, &zls_vbo);
+			destroy_heap_bo(fd, &zls_ibo);
+		}
+		fflush(stdout);
+	}
+
+	/*
+	 * Stage 3f: Zero-Copy DRM_PRIME Cross-FD PTLA Blit
+	 */
+	{
+		struct vita_heap_bo src_bo, dst_bo;
+		struct drm_vita_ptla_fill fill;
+		struct drm_vita_ptla_blit blit;
+		struct vita_test_prime_handle pexp, pimp;
+		struct drm_gem_close creq;
+		int fd2 = -1, pfd = -1;
+		uint32_t px_prime = 0U;
+
+		memset(&src_bo, 0, sizeof(src_bo));
+		memset(&dst_bo, 0, sizeof(dst_bo));
+		if (create_heap_bo(fd, 64U * 64U * 4U, 4096U, &src_bo) < 0) {
+			printf("  [FAIL] PRIME src BO alloc failed (errno=%d)\n", errno);
+			stage_fail = 1;
+			goto prime_done;
+		}
+		memset(&fill, 0, sizeof(fill));
+		fill.dst_handle = src_bo.handle;
+		fill.dst_stride = 64U * 4U;
+		fill.fmt = VITA_PTLA_FMT_ARGB8888;
+		fill.width = 64U;
+		fill.height = 64U;
+		fill.color = 0xFF11AA55U;
+		if (xioctl(fd, DRM_IOCTL_VITA_PTLA_FILL, &fill) < 0) {
+			printf("  [FAIL] PRIME src PTLA_FILL failed (errno=%d)\n", errno);
+			stage_fail = 1;
+			goto prime_done;
+		}
+
+		memset(&pexp, 0, sizeof(pexp));
+		pexp.handle = src_bo.handle;
+		pexp.flags = DRM_CLOEXEC | DRM_RDWR;
+		if (xioctl(fd, VITA_TEST_PRIME_HANDLE_TO_FD, &pexp) < 0 || pexp.fd < 0) {
+			printf("  [FAIL] PRIME_HANDLE_TO_FD failed (errno=%d)\n", errno);
+			stage_fail = 1;
+			goto prime_done;
+		}
+		pfd = pexp.fd;
+
+		fd2 = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+		if (fd2 < 0)
+			fd2 = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
+		if (fd2 < 0) {
+			printf("  [FAIL] open second DRM fd for PRIME failed (errno=%d)\n", errno);
+			stage_fail = 1;
+			goto prime_done;
+		}
+
+		memset(&pimp, 0, sizeof(pimp));
+		pimp.fd = pfd;
+		if (xioctl(fd2, VITA_TEST_PRIME_FD_TO_HANDLE, &pimp) < 0) {
+			printf("  [FAIL] PRIME_FD_TO_HANDLE failed (errno=%d)\n", errno);
+			stage_fail = 1;
+			goto prime_done;
+		}
+		close(pfd);
+		pfd = -1;
+
+		if (create_heap_bo(fd2, 64U * 64U * 4U, 4096U, &dst_bo) < 0) {
+			printf("  [FAIL] PRIME dst BO alloc on fd2 failed (errno=%d)\n", errno);
+			stage_fail = 1;
+			goto prime_done_imp;
+		}
+
+		memset(&blit, 0, sizeof(blit));
+		blit.src_handle = pimp.handle;
+		blit.src_stride = 64U * 4U;
+		blit.src_fmt = VITA_PTLA_FMT_ARGB8888;
+		blit.dst_handle = dst_bo.handle;
+		blit.dst_stride = 64U * 4U;
+		blit.dst_fmt = VITA_PTLA_FMT_ARGB8888;
+		blit.sw = 64U;
+		blit.sh = 64U;
+		blit.dw = 64U;
+		blit.dh = 64U;
+		if (xioctl(fd2, DRM_IOCTL_VITA_PTLA_BLIT, &blit) < 0) {
+			printf("  [FAIL] PRIME cross-FD PTLA_BLIT failed (errno=%d)\n", errno);
+			stage_fail = 1;
+		} else {
+			px_prime = ((const uint32_t *)dst_bo.map)[8U * 64U + 8U];
+			if (px_prime != 0xFF11AA55U) {
+				printf("  [FAIL] PRIME cross-FD PTLA blit pixel=0x%08x (expected 0xFF11AA55)\n",
+				       px_prime);
+				stage_fail = 1;
+			} else {
+				printf("  [PASS] Zero-Copy DRM_PRIME Cross-FD PTLA Blit (px=0x%08x)\n",
+				       px_prime);
+			}
+		}
+		destroy_heap_bo(fd2, &dst_bo);
+prime_done_imp:
+		memset(&creq, 0, sizeof(creq));
+		creq.handle = pimp.handle;
+		xioctl(fd2, DRM_IOCTL_GEM_CLOSE, &creq);
+prime_done:
+		if (pfd >= 0)
+			close(pfd);
+		if (fd2 >= 0)
+			close(fd2);
+		destroy_heap_bo(fd, &src_bo);
+		fflush(stdout);
+	}
+
+	/*
 	 * Stage 4c (Phase 3): SGX543 GPU DVFS Clock Scaling (111 MHz -> 222 MHz) Benchmark
 	 */
 	{
@@ -2243,7 +2719,7 @@ static int run_3d_pipeline_test(int fd, uint32_t crtc_id, uint32_t conn_id,
 		xioctl(fd, DRM_IOCTL_DROP_MASTER, 0);
 	}
 	printf("========================================================================\n\n");
-	rc = 0;
+	rc = stage_fail ? -1 : 0;
 
 out:
 	if (have_orig_clk && !keep_user_clk) {

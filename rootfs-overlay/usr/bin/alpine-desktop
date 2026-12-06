@@ -711,6 +711,10 @@ Section "ServerFlags"
     Option "DontVTSwitch" "true"
 EndSection
 
+Section "Extensions"
+    Option "Composite" "Disable"
+EndSection
+
 Section "OutputClass"
     Identifier "VitaDRM"
     MatchDriver "vita-drm"
@@ -784,6 +788,10 @@ Section "ServerFlags"
     Option "AutoAddDevices" "true"
     Option "AutoEnableDevices" "true"
     Option "DontVTSwitch" "true"
+EndSection
+
+Section "Extensions"
+    Option "Composite" "Disable"
 EndSection
 
 Section "Device"
@@ -1328,6 +1336,7 @@ export XDG_DATA_HOME=/root/.local/share
 mkdir -p /run/user/0 2>/dev/null && chmod 0700 /run/user/0 2>/dev/null || true
 export XDG_RUNTIME_DIR=/run/user/0
 export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
+[ -f /etc/profile.d/02-vita-3d.sh ] && . /etc/profile.d/02-vita-3d.sh
 
 cd /root
 
@@ -1372,6 +1381,27 @@ export SHELL="${SHELL:-/bin/sh}"
 export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
 EOF
     chmod 644 "${TARGET}/etc/profile.d/01-glycin.sh"
+    cat << 'EOF' > "${TARGET}/etc/profile.d/02-vita-3d.sh"
+export SDL_JOYSTICK_DISABLE_UDEV=1
+export SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1
+if [ -z "${SDL_JOYSTICK_DEVICE:-}" ] && [ -r /proc/bus/input/devices ]; then
+    _vita_evdev="$(awk '
+        /^N: Name=.*Buttons/ { found=1 }
+        found && /^H: Handlers=/ {
+            for (i = 1; i <= NF; i++) {
+                if ($i ~ /^event[0-9]+$/) {
+                    print "/dev/input/" $i
+                    exit
+                }
+            }
+            found=0
+        }
+    ' /proc/bus/input/devices 2>/dev/null)"
+    [ -n "${_vita_evdev}" ] && [ -e "${_vita_evdev}" ] && export SDL_JOYSTICK_DEVICE="${_vita_evdev}"
+    unset _vita_evdev
+fi
+EOF
+    chmod 644 "${TARGET}/etc/profile.d/02-vita-3d.sh"
     grep -qs "SHELL=" "${TARGET}/etc/environment" 2>/dev/null || echo "SHELL=/bin/sh" >> "${TARGET}/etc/environment"
     grep -qs "GLYCIN_DISABLE_SANDBOX" "${TARGET}/etc/environment" 2>/dev/null || echo "GLYCIN_DISABLE_SANDBOX=i-know-the-risks" >> "${TARGET}/etc/environment"
 

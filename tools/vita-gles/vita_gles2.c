@@ -414,7 +414,7 @@ struct vita_gl_context {
 	float scene_clear_depth;
 	uint32_t scene_target_handle;
 
-	/* Mid-frame color buffer preservation across multi-pass flushes */
+	/* Mid-frame color & depth buffer preservation across multi-pass flushes */
 	struct vita_cdram_bo preserve_bo;
 	int scene_preserve_color;
 	uint32_t scene_preserve_target;
@@ -422,6 +422,10 @@ struct vita_gl_context {
 	uint32_t scene_preserve_h;
 	uint32_t scene_preserve_stride;
 	uint32_t scene_preserve_fmt;
+
+	struct vita_cdram_bo zls_bo;
+	int scene_preserve_depth;
+	uint32_t scene_preserve_depth_target;
 
 	/* Cached multi-plane YUV->RGBA CDRAM fusion texture */
 	struct vita_cdram_bo yuv_bo;
@@ -432,6 +436,20 @@ struct vita_gl_context {
 };
 
 static struct vita_gl_context *g_ctx;
+static uint32_t g_trace_clip_drops;
+static uint32_t g_trace_draw_skips;
+
+static int vita_gl_trace_enabled(void)
+{
+	static int cached = -1;
+
+	if (cached < 0) {
+		const char *e = getenv("VITA_GL_TRACE");
+
+		cached = (e && e[0] == '1') ? 1 : 0;
+	}
+	return cached;
+}
 
 static int gl_xioctl(int fd, unsigned long req, void *arg)
 {
@@ -545,7 +563,22 @@ static uint32_t pack_argb8888(const float c[4])
 	       ((uint32_t)g << 8) | (uint32_t)b;
 }
 
-void vita_gl_ctx_flush(struct vita_gl_context *ctx)
+static int ensure_zls_bo(struct vita_gl_context *ctx, uint32_t w, uint32_t h)
+{
+	uint64_t need = (uint64_t)((w + 31U) & ~31U) *
+			((h + 31U) & ~31U) * 4ULL;
+
+	if (!ctx || ctx->drm_fd < 0 || need == 0ULL)
+		return -1;
+	if (!ctx->zls_bo.handle || ctx->zls_bo.size < need) {
+		cdram_bo_free(ctx->drm_fd, &ctx->zls_bo);
+		if (cdram_bo_alloc(ctx->drm_fd, need, 4096U, &ctx->zls_bo) < 0)
+			return -1;
+	}
+	return 0;
+}
+
+static void vita_gl_ctx_flush_ex(struct vita_gl_context *ctx, int store_depth)
 {
 	uint32_t rt_handle = 0, rt_stride = 0, rt_fmt = 0, rt_w = 0, rt_h = 0;
 	void *rt_map = NULL;
@@ -560,6 +593,7 @@ void vita_gl_ctx_flush(struct vita_gl_context *ctx)
 		ctx->num_cmds = 0U;
 		ctx->stream_off = 0U;
 		ctx->scene_has_clear = 0;
+		ctx->scene_preserve_depth = 0;
 		return;
 	}
 
@@ -578,6 +612,7 @@ void vita_gl_ctx_flush(struct vita_gl_context *ctx)
 		}
 		ctx->scene_has_clear = 0;
 		ctx->stream_off = 0U;
+		ctx->scene_preserve_depth = 0;
 		return;
 	}
 
@@ -601,7 +636,145 @@ void vita_gl_ctx_flush(struct vita_gl_context *ctx)
 	sub.in_fence_fd = -1;
 	sub.out_fence_fd = -1;
 
-	gl_xioctl(ctx->drm_fd, DRM_IOCTL_VITA_SUBMIT_3D, &sub);
+	static int g_zls_load_disabled = 0;
+
+	if (!g_zls_load_disabled &&
+	    ctx->scene_preserve_depth &&
+	    ctx->scene_preserve_depth_target == rt_handle &&
+	    ctx->zls_bo.handle) {
+		sub.flags |= VITA_SUBMIT_3D_DEPTH_LOAD;
+		sub.zls_handle = ctx->zls_bo.handle;
+	}
+	if (store_depth && ensure_zls_bo(ctx, rt_w, rt_h) == 0) {
+		sub.flags |= VITA_SUBMIT_3D_DEPTH_STORE;
+		sub.zls_handle = ctx->zls_bo.handle;
+	}
+
+	{
+		static int err_cnt;
+		static int trace_cnt;
+		static int submit_seq;
+		int rc = gl_xioctl(ctx->drm_fd, DRM_IOCTL_VITA_SUBMIT_3D, &sub);
+
+		if (rc < 0 && errno == EFAULT &&
+		    (sub.flags & VITA_SUBMIT_3D_DEPTH_LOAD)) {
+			if (!g_zls_load_disabled) {
+				g_zls_load_disabled = 1;
+				fprintf(stderr,
+					"[vita-gles] ZLS depth load faulted (EFAULT), disabling ZLS_LOAD and retrying\n");
+			}
+			sub.flags &= ~VITA_SUBMIT_3D_DEPTH_LOAD;
+			if (!(sub.flags & VITA_SUBMIT_3D_DEPTH_STORE))
+				sub.zls_handle = 0U;
+			rc = gl_xioctl(ctx->drm_fd, DRM_IOCTL_VITA_SUBMIT_3D, &sub);
+		}
+
+		if (rc < 0 && err_cnt < 10) {
+			err_cnt++;
+			fprintf(stderr,
+				"[vita-gles] SUBMIT_3D failed: errno=%d cmds=%u w=%u h=%u flags=0x%x\n",
+				errno, sub.num_cmds, sub.width, sub.height, sub.flags);
+		}
+		submit_seq++;
+		if (vita_gl_trace_enabled() &&
+		    (trace_cnt < 8 || ((submit_seq % 60) == 0 && trace_cnt < 20))) {
+			uint32_t px_mid = 0U, px_tl = 0U, px_tr = 0U;
+
+			if (rt_map && rt_stride >= 4U) {
+				px_tl = *(volatile uint32_t *)((const uint8_t *)rt_map +
+					(size_t)(rt_h / 4U) * (size_t)rt_stride +
+					(size_t)(rt_w / 4U) * 4U);
+				px_tr = *(volatile uint32_t *)((const uint8_t *)rt_map +
+					(size_t)(rt_h / 4U) * (size_t)rt_stride +
+					(size_t)((rt_w * 3U) / 4U) * 4U);
+				px_mid = *(volatile uint32_t *)((const uint8_t *)rt_map +
+					 (size_t)(rt_h / 2U) * (size_t)rt_stride +
+					 (size_t)(rt_w / 2U) * 4U);
+			}
+			trace_cnt++;
+			fprintf(stderr,
+				"[vita-gles] SUBMIT_3D #%d (seq=%d): rc=%d cmds=%u flags=0x%x clr=(%.2f,%.2f,%.2f,%.2f) z=%.2f px=(0x%08x,0x%08x,0x%08x) clip_drops=%u skips=%u\n",
+				trace_cnt, submit_seq, rc, sub.num_cmds, sub.flags,
+				clr[0], clr[1], clr[2], clr[3], cdepth,
+				px_tl, px_mid, px_tr,
+				g_trace_clip_drops, g_trace_draw_skips);
+			if (submit_seq == 120) {
+				uint32_t ci;
+
+				for (ci = 0; ci < sub.num_cmds && ci < 32U; ci++) {
+					const struct drm_vita_3d_cmd *c = &ctx->cmds[ci];
+
+					fprintf(stderr,
+						"[vita-gles]   cmd[%u]: vtx=%u idx=%u flags=0x%x tex=%ux%u vp=(%u,%u,%u,%u)\n",
+						ci, c->num_vertices, c->num_indices, c->flags,
+						c->tex_width, c->tex_height,
+						c->vp_x, c->vp_y, c->vp_w, c->vp_h);
+					if (ci < 3U || ci == 8U || ci == 17U) {
+						uint32_t tpx00 = 0U, tpx = 0U;
+						float fr = 0.0f, fg = 0.0f, fb = 0.0f, fa = 0.0f;
+
+						if (c->tex_handle != 0U) {
+							uint32_t tid;
+
+							for (tid = 1U; tid < VITA_GL_MAX_TEXTURES; tid++) {
+								const struct vita_gl_texture *t = &ctx->textures[tid];
+
+								if (t->used && t->bo.handle == c->tex_handle &&
+								    t->bo.map && t->width > 0U && t->height > 0U) {
+									const uint8_t *p0 = (const uint8_t *)t->bo.map;
+									const uint8_t *p = (const uint8_t *)t->bo.map +
+										(size_t)(t->height / 2U) * (size_t)t->stride +
+										(size_t)(t->width / 2U) *
+										(t->hw_fmt == VITA_PTLA_FMT_RGB565 ? 2U : 4U);
+
+									tpx00 = (t->hw_fmt == VITA_PTLA_FMT_RGB565) ?
+										(uint32_t)(*(const uint16_t *)p0) :
+										(*(const uint32_t *)p0);
+									tpx = (t->hw_fmt == VITA_PTLA_FMT_RGB565) ?
+									      (uint32_t)(*(const uint16_t *)p) :
+									      (*(const uint32_t *)p);
+									break;
+								}
+							}
+						}
+						memcpy(&fr, &c->frag_rgba[0], sizeof(float));
+						memcpy(&fg, &c->frag_rgba[1], sizeof(float));
+						memcpy(&fb, &c->frag_rgba[2], sizeof(float));
+						memcpy(&fa, &c->frag_rgba[3], sizeof(float));
+						if (c->vbo_handle == ctx->stream_bo.handle && ctx->stream_bo.map &&
+						    (uint64_t)c->vbo_offset + sizeof(struct drm_vita_3d_vertex) <=
+						    ctx->stream_bo.size) {
+							const struct drm_vita_3d_vertex *v0 =
+								(const struct drm_vita_3d_vertex *)((const uint8_t *)ctx->stream_bo.map +
+								c->vbo_offset);
+							float m[16];
+							float xc, yc, zc, wc, nx = 0.0f, ny = 0.0f, nz = 0.0f;
+
+							memcpy(m, c->mvp, sizeof(m));
+							xc = m[0] * v0->x + m[1] * v0->y + m[2] * v0->z + m[3];
+							yc = m[4] * v0->x + m[5] * v0->y + m[6] * v0->z + m[7];
+							zc = m[8] * v0->x + m[9] * v0->y + m[10] * v0->z + m[11];
+							wc = m[12] * v0->x + m[13] * v0->y + m[14] * v0->z + m[15];
+							if (fabsf(wc) > 1e-6f) {
+								nx = xc / wc;
+								ny = yc / wc;
+								nz = zc / wc;
+							}
+							fprintf(stderr,
+								"[vita-gles]     tpx=(0x%08x,0x%08x) tint=(%.2f,%.2f,%.2f,%.2f) v0=(%.1f,%.1f,%.1f uv=%.2f,%.2f) clip=(%.1f,%.1f,%.1f,%.1f) ndc=(%.2f,%.2f,%.2f)\n",
+								tpx00, tpx, fr, fg, fb, fa,
+								v0->x, v0->y, v0->z, v0->u, v0->v,
+								xc, yc, zc, wc, nx, ny, nz);
+						} else {
+							fprintf(stderr,
+								"[vita-gles]     tpx=(0x%08x,0x%08x) tint=(%.2f,%.2f,%.2f,%.2f) vbo=%u\n",
+								tpx00, tpx, fr, fg, fb, fa, c->vbo_handle);
+						}
+					}
+				}
+			}
+		}
+	}
 
 	if (is_fbo && ctx->bound_fbo > 0U) {
 		GLuint tid = ctx->fbos[ctx->bound_fbo].color_tex;
@@ -615,6 +788,12 @@ void vita_gl_ctx_flush(struct vita_gl_context *ctx)
 	ctx->stream_off = 0U;
 	ctx->scene_has_clear = 0;
 	ctx->scene_preserve_color = 0;
+	ctx->scene_preserve_depth = 0;
+}
+
+void vita_gl_ctx_flush(struct vita_gl_context *ctx)
+{
+	vita_gl_ctx_flush_ex(ctx, 0);
 }
 
 static int tex_is_queued_in_scene(const struct vita_gl_context *ctx, uint32_t bo_handle)
@@ -630,7 +809,8 @@ static int tex_is_queued_in_scene(const struct vita_gl_context *ctx, uint32_t bo
 	return 0;
 }
 
-static void vita_gl_flush_preserving_color(struct vita_gl_context *ctx)
+static void vita_gl_flush_preserving_state(struct vita_gl_context *ctx,
+					 int preserve_depth)
 {
 	uint32_t rt_handle = 0, rt_stride = 0, rt_fmt = 0, rt_w = 0, rt_h = 0;
 	void *rt_map = NULL;
@@ -643,11 +823,18 @@ static void vita_gl_flush_preserving_color(struct vita_gl_context *ctx)
 	if (ctx->num_cmds == 0U && !ctx->scene_has_clear)
 		return;
 
-	vita_gl_ctx_flush(ctx);
+	vita_gl_ctx_flush_ex(ctx, preserve_depth);
 	active_render_target(ctx, &rt_handle, &rt_stride, &rt_fmt,
 			     &rt_w, &rt_h, &rt_map, &is_fbo);
 	if (!rt_handle || rt_w < 32U || rt_h < 32U)
 		return;
+
+	if (preserve_depth && ctx->zls_bo.handle) {
+		ctx->scene_preserve_depth = 1;
+		ctx->scene_preserve_depth_target = rt_handle;
+	} else {
+		ctx->scene_preserve_depth = 0;
+	}
 
 	need_bytes = (uint64_t)rt_stride * rt_h;
 	if (!ctx->preserve_bo.handle || ctx->preserve_bo.size < need_bytes) {
@@ -794,6 +981,7 @@ void vita_gl_ctx_destroy(struct vita_gl_context *ctx)
 	}
 	for (i = 0; i < VITA_GL_MAX_SHADERS; i++)
 		free(ctx->shaders[i].source);
+	cdram_bo_free(ctx->drm_fd, &ctx->zls_bo);
 	cdram_bo_free(ctx->drm_fd, &ctx->preserve_bo);
 	cdram_bo_free(ctx->drm_fd, &ctx->yuv_bo);
 	cdram_bo_free(ctx->drm_fd, &ctx->stream_bo);
@@ -823,6 +1011,10 @@ void vita_gl_ctx_update_surface(struct vita_gl_context *ctx,
 {
 	int first = (ctx->win_w == 0U || ctx->win_h == 0U);
 
+	if (target_handle != ctx->win_handle) {
+		ctx->scene_preserve_color = 0;
+		ctx->scene_preserve_depth = 0;
+	}
 	ctx->win_handle = target_handle;
 	ctx->win_stride = target_stride;
 	ctx->win_fmt = target_fmt;
@@ -1394,6 +1586,77 @@ static void sync_raw_plane_to_bo(struct vita_gl_texture *t)
 	t->bo_dirty = 0;
 }
 
+static int clip_poly_plane(const struct drm_vita_3d_vertex *in, int n,
+			   const float *dist, struct drm_vita_3d_vertex *out)
+{
+	int out_n = 0;
+	int i;
+
+	if (n < 3)
+		return 0;
+	for (i = 0; i < n; i++) {
+		int j = (i + 1 < n) ? (i + 1) : 0;
+		float d0 = dist[i];
+		float d1 = dist[j];
+		int in0 = (d0 >= 0.0f);
+		int in1 = (d1 >= 0.0f);
+
+		if (in0) {
+			if (out_n < 8)
+				out[out_n++] = in[i];
+			if (!in1 && out_n < 8) {
+				float t = d0 / (d0 - d1);
+				const float *a = (const float *)&in[i];
+				const float *b = (const float *)&in[j];
+				float *dst = (float *)&out[out_n++];
+				int k;
+
+				for (k = 0; k < 9; k++)
+					dst[k] = a[k] + t * (b[k] - a[k]);
+			}
+		} else if (in1 && out_n < 8) {
+			float t = d0 / (d0 - d1);
+			const float *a = (const float *)&in[i];
+			const float *b = (const float *)&in[j];
+			float *dst = (float *)&out[out_n++];
+			int k;
+
+			for (k = 0; k < 9; k++)
+				dst[k] = a[k] + t * (b[k] - a[k]);
+		}
+	}
+	return out_n;
+}
+
+static int clip_tri_near_plane(const float mvp[16],
+			       const struct drm_vita_3d_vertex in_tri[3],
+			       struct drm_vita_3d_vertex out_verts[8])
+{
+	struct drm_vita_3d_vertex tmp[8];
+	float dist[8];
+	int i, n;
+
+	for (i = 0; i < 3; i++) {
+		float wc = mvp[12] * in_tri[i].x + mvp[13] * in_tri[i].y +
+			   mvp[14] * in_tri[i].z + mvp[15];
+
+		dist[i] = wc - 1e-4f;
+	}
+	n = clip_poly_plane(in_tri, 3, dist, tmp);
+	if (n < 3)
+		return 0;
+
+	for (i = 0; i < n; i++) {
+		float zc = mvp[8]  * tmp[i].x + mvp[9]  * tmp[i].y +
+			   mvp[10] * tmp[i].z + mvp[11];
+		float wc = mvp[12] * tmp[i].x + mvp[13] * tmp[i].y +
+			   mvp[14] * tmp[i].z + mvp[15];
+
+		dist[i] = zc + wc;
+	}
+	return clip_poly_plane(tmp, n, dist, out_verts);
+}
+
 static void emit_draw_internal(GLenum mode, GLint first, GLsizei count,
 			       int indexed, GLenum idx_type, const void *indices)
 {
@@ -1408,6 +1671,8 @@ static void emit_draw_internal(GLenum mode, GLint first, GLsizei count,
 	uint16_t *idst;
 	const uint8_t *idx_src = NULL;
 	uint32_t *raw_idx = NULL;
+	float mvp_clip_rm[16], mvp_rm[16];
+	int is_persp, is_line_mode;
 	int i;
 
 	if (!ctx || count <= 0 || !ctx->stream_bo.map)
@@ -1425,6 +1690,34 @@ static void emit_draw_internal(GLenum mode, GLint first, GLsizei count,
 	if (ctx->num_cmds > 0U && ctx->scene_target_handle != rt_handle)
 		vita_gl_ctx_flush(ctx);
 	ctx->scene_target_handle = rt_handle;
+
+	/* Compute MVP early so perspective near-plane clipping can inspect clip-space w/z */
+	if (prog->uni_mvp >= 0) {
+		memcpy(mvp_clip_rm, prog->uniforms[prog->uni_mvp].fval, sizeof(mvp_clip_rm));
+	} else if (prog->uni_proj >= 0 && prog->uni_mv >= 0) {
+		mat4_mul_rm(mvp_clip_rm, prog->uniforms[prog->uni_proj].fval,
+			    prog->uniforms[prog->uni_mv].fval);
+	} else if (prog->uni_proj >= 0) {
+		memcpy(mvp_clip_rm, prog->uniforms[prog->uni_proj].fval, sizeof(mvp_clip_rm));
+	} else if (prog->uni_mv >= 0) {
+		memcpy(mvp_clip_rm, prog->uniforms[prog->uni_mv].fval, sizeof(mvp_clip_rm));
+	} else {
+		mat4_set_identity(mvp_clip_rm);
+	}
+	memcpy(mvp_rm, mvp_clip_rm, sizeof(mvp_rm));
+	if (ctx->depth_near != 0.0f || ctx->depth_far != 1.0f) {
+		float zn = ctx->depth_near;
+		float zf = ctx->depth_far;
+		float zs = zf - zn;
+		float zb = zf + zn - 1.0f;
+
+		for (i = 0; i < 4; i++)
+			mvp_rm[8 + i] = zs * mvp_rm[8 + i] + zb * mvp_rm[12 + i];
+	}
+	is_persp = (mvp_clip_rm[12] != 0.0f || mvp_clip_rm[13] != 0.0f ||
+		    mvp_clip_rm[14] != 0.0f || mvp_clip_rm[15] != 1.0f);
+	is_line_mode = (mode == GL_LINES || mode == GL_LINE_STRIP ||
+			mode == GL_LINE_LOOP);
 
 	raw_idx = malloc((size_t)count * sizeof(uint32_t));
 	if (!raw_idx)
@@ -1494,33 +1787,6 @@ static void emit_draw_internal(GLenum mode, GLint first, GLsizei count,
 		return;
 	}
 
-	vtx_bytes = (num_vtx * sizeof(struct drm_vita_3d_vertex) + 15U) & ~15U;
-	idx_bytes = (num_tri_idx * sizeof(uint16_t) + 15U) & ~15U;
-
-	if (ctx->num_cmds >= VITA_GL_MAX_SCENE_CMDS ||
-	    ctx->stream_off + vtx_bytes + idx_bytes > ctx->stream_bo.size) {
-		vita_gl_flush_preserving_color(ctx);
-		emit_preserve_quad_if_needed(ctx, rt_handle, rt_w, rt_h);
-		if (ctx->stream_off + vtx_bytes + idx_bytes > ctx->stream_bo.size) {
-			free(raw_idx);
-			return;
-		}
-	}
-	if (ctx->num_cmds == 0U && ctx->scene_preserve_color) {
-		emit_preserve_quad_if_needed(ctx, rt_handle, rt_w, rt_h);
-		if (ctx->stream_off + vtx_bytes + idx_bytes > ctx->stream_bo.size) {
-			free(raw_idx);
-			return;
-		}
-	}
-
-	vbo_off = ctx->stream_off;
-	ibo_off = vbo_off + vtx_bytes;
-	ctx->stream_off = ibo_off + idx_bytes;
-
-	vdst = (struct drm_vita_3d_vertex *)((uint8_t *)ctx->stream_bo.map + vbo_off);
-	idst = (uint16_t *)((uint8_t *)ctx->stream_bo.map + ibo_off);
-
 	/* Lighting / material uniform lookup (supports es2gears & gl4es) */
 	int do_lighting = (prog->attr_nrm >= 0 && prog->uni_nrm_mat >= 0);
 	const float *nmat = do_lighting ? prog->uniforms[prog->uni_nrm_mat].fval : NULL;
@@ -1549,12 +1815,31 @@ static void emit_draw_internal(GLenum mode, GLint first, GLsizei count,
 	if (prog->uni_alpha >= 0)
 		mat_col[3] *= prog->uniforms[prog->uni_alpha].fval[0];
 
-	if (mode == GL_LINES || mode == GL_LINE_STRIP || mode == GL_LINE_LOOP) {
+	if (is_line_mode) {
 		int segs = (mode == GL_LINES) ? (count / 2) :
 			   ((mode == GL_LINE_LOOP) ? count : (count - 1));
 		float px_x = (ctx->vp_w > 0) ? (1.5f / (float)ctx->vp_w) : 0.002f;
 		float px_y = (ctx->vp_h > 0) ? (1.5f / (float)ctx->vp_h) : 0.003f;
 		int s;
+
+		vtx_bytes = (num_vtx * sizeof(struct drm_vita_3d_vertex) + 15U) & ~15U;
+		idx_bytes = (num_tri_idx * sizeof(uint16_t) + 15U) & ~15U;
+		if (ctx->num_cmds >= VITA_GL_MAX_SCENE_CMDS ||
+		    ctx->stream_off + vtx_bytes + idx_bytes > ctx->stream_bo.size) {
+			vita_gl_flush_preserving_state(ctx, 1);
+			emit_preserve_quad_if_needed(ctx, rt_handle, rt_w, rt_h);
+		} else if (ctx->num_cmds == 0U && ctx->scene_preserve_color) {
+			emit_preserve_quad_if_needed(ctx, rt_handle, rt_w, rt_h);
+		}
+		if (ctx->stream_off + vtx_bytes + idx_bytes > ctx->stream_bo.size) {
+			free(raw_idx);
+			return;
+		}
+		vbo_off = ctx->stream_off;
+		ibo_off = vbo_off + vtx_bytes;
+		ctx->stream_off = ibo_off + idx_bytes;
+		vdst = (struct drm_vita_3d_vertex *)((uint8_t *)ctx->stream_bo.map + vbo_off);
+		idst = (uint16_t *)((uint8_t *)ctx->stream_bo.map + ibo_off);
 
 		for (s = 0; s < segs; s++) {
 			uint32_t i0 = (mode == GL_LINES) ? raw_idx[s * 2] : raw_idx[s];
@@ -1584,7 +1869,41 @@ static void emit_draw_internal(GLenum mode, GLint first, GLsizei count,
 			idst[s * 6 + 3] = b + 0; idst[s * 6 + 4] = b + 2; idst[s * 6 + 5] = b + 3;
 		}
 	} else {
+		struct drm_vita_3d_vertex *src_vtx = NULL;
+		uint8_t *vtx_out_flags = NULL;
+		int need_clip = 0;
 		uint32_t v;
+
+		if (is_persp) {
+			src_vtx = malloc((size_t)num_vtx * sizeof(*src_vtx));
+			vtx_out_flags = malloc((size_t)num_vtx);
+			if (!src_vtx || !vtx_out_flags) {
+				free(src_vtx);
+				free(vtx_out_flags);
+				free(raw_idx);
+				return;
+			}
+			vdst = src_vtx;
+		} else {
+			vtx_bytes = (num_vtx * sizeof(struct drm_vita_3d_vertex) + 15U) & ~15U;
+			idx_bytes = (num_tri_idx * sizeof(uint16_t) + 15U) & ~15U;
+			if (ctx->num_cmds >= VITA_GL_MAX_SCENE_CMDS ||
+			    ctx->stream_off + vtx_bytes + idx_bytes > ctx->stream_bo.size) {
+				vita_gl_flush_preserving_state(ctx, 1);
+				emit_preserve_quad_if_needed(ctx, rt_handle, rt_w, rt_h);
+			} else if (ctx->num_cmds == 0U && ctx->scene_preserve_color) {
+				emit_preserve_quad_if_needed(ctx, rt_handle, rt_w, rt_h);
+			}
+			if (ctx->stream_off + vtx_bytes + idx_bytes > ctx->stream_bo.size) {
+				free(raw_idx);
+				return;
+			}
+			vbo_off = ctx->stream_off;
+			ibo_off = vbo_off + vtx_bytes;
+			ctx->stream_off = ibo_off + idx_bytes;
+			vdst = (struct drm_vita_3d_vertex *)((uint8_t *)ctx->stream_bo.map + vbo_off);
+			idst = (uint16_t *)((uint8_t *)ctx->stream_bo.map + ibo_off);
+		}
 
 		for (v = 0; v < num_vtx; v++) {
 			uint32_t src_v = min_idx + v;
@@ -1636,56 +1955,267 @@ static void emit_draw_internal(GLenum mode, GLint first, GLsizei count,
 			vdst[v].a = col[3];
 			vdst[v].u = uv[0];
 			vdst[v].v = uv[1];
+
+			if (is_persp) {
+				float wc = mvp_clip_rm[12] * pos[0] + mvp_clip_rm[13] * pos[1] +
+					   mvp_clip_rm[14] * pos[2] + mvp_clip_rm[15];
+				float zc = mvp_clip_rm[8]  * pos[0] + mvp_clip_rm[9]  * pos[1] +
+					   mvp_clip_rm[10] * pos[2] + mvp_clip_rm[11];
+				uint8_t fl = 0U;
+
+				if (wc <= 1e-4f)
+					fl |= 1U;
+				if ((zc + wc) < 0.0f)
+					fl |= 2U;
+				vtx_out_flags[v] = fl;
+				if (fl)
+					need_clip = 1;
+			}
 		}
 
-		if (mode == GL_TRIANGLES) {
-			for (i = 0; (uint32_t)i < num_tri_idx; i++)
-				idst[i] = (uint16_t)(raw_idx[i] - min_idx);
-		} else if (mode == GL_TRIANGLE_STRIP) {
-			int t, tris = count - 2;
+		if (is_persp && need_clip) {
+			uint16_t *tri_idx = malloc((size_t)num_tri_idx * sizeof(uint16_t));
+			uint32_t max_clip_vtx = num_vtx + num_tri_idx;
+			uint32_t max_clip_idx = num_tri_idx * 3U;
+			struct drm_vita_3d_vertex *clip_vtx;
+			uint16_t *clip_idx;
+			int32_t *remap;
+			uint32_t out_nv = 0U, out_ni = 0U, t, num_tris;
 
-			for (t = 0; t < tris; t++) {
-				uint16_t a = (uint16_t)(raw_idx[t] - min_idx);
-				uint16_t b = (uint16_t)(raw_idx[t + 1] - min_idx);
-				uint16_t c = (uint16_t)(raw_idx[t + 2] - min_idx);
+			if (max_clip_vtx > 65535U)
+				max_clip_vtx = 65535U;
+			if (max_clip_idx > 65532U)
+				max_clip_idx = 65532U;
 
-				if ((t & 1) == 0) {
-					idst[t * 3 + 0] = a;
-					idst[t * 3 + 1] = b;
-					idst[t * 3 + 2] = c;
-				} else {
-					idst[t * 3 + 0] = b;
-					idst[t * 3 + 1] = a;
-					idst[t * 3 + 2] = c;
+			clip_vtx = malloc((size_t)max_clip_vtx * sizeof(*clip_vtx));
+			clip_idx = malloc((size_t)max_clip_idx * sizeof(uint16_t));
+			remap = malloc((size_t)num_vtx * sizeof(int32_t));
+			if (!tri_idx || !clip_vtx || !clip_idx || !remap) {
+				free(tri_idx);
+				free(clip_vtx);
+				free(clip_idx);
+				free(remap);
+				free(src_vtx);
+				free(vtx_out_flags);
+				free(raw_idx);
+				return;
+			}
+			for (v = 0; v < num_vtx; v++)
+				remap[v] = -1;
+
+			if (mode == GL_TRIANGLES) {
+				for (i = 0; (uint32_t)i < num_tri_idx; i++)
+					tri_idx[i] = (uint16_t)(raw_idx[i] - min_idx);
+			} else if (mode == GL_TRIANGLE_STRIP) {
+				int ts, tris = count - 2;
+
+				for (ts = 0; ts < tris; ts++) {
+					uint16_t a = (uint16_t)(raw_idx[ts] - min_idx);
+					uint16_t b = (uint16_t)(raw_idx[ts + 1] - min_idx);
+					uint16_t c = (uint16_t)(raw_idx[ts + 2] - min_idx);
+
+					if ((ts & 1) == 0) {
+						tri_idx[ts * 3 + 0] = a;
+						tri_idx[ts * 3 + 1] = b;
+						tri_idx[ts * 3 + 2] = c;
+					} else {
+						tri_idx[ts * 3 + 0] = b;
+						tri_idx[ts * 3 + 1] = a;
+						tri_idx[ts * 3 + 2] = c;
+					}
+				}
+			} else if (mode == GL_TRIANGLE_FAN) {
+				int ts, tris = count - 2;
+				uint16_t c0 = (uint16_t)(raw_idx[0] - min_idx);
+
+				for (ts = 0; ts < tris; ts++) {
+					tri_idx[ts * 3 + 0] = c0;
+					tri_idx[ts * 3 + 1] = (uint16_t)(raw_idx[ts + 1] - min_idx);
+					tri_idx[ts * 3 + 2] = (uint16_t)(raw_idx[ts + 2] - min_idx);
+				}
+			} else if (mode == GL_QUADS) {
+				int q, quads = count / 4;
+
+				for (q = 0; q < quads; q++) {
+					uint16_t a = (uint16_t)(raw_idx[q * 4 + 0] - min_idx);
+					uint16_t b = (uint16_t)(raw_idx[q * 4 + 1] - min_idx);
+					uint16_t c = (uint16_t)(raw_idx[q * 4 + 2] - min_idx);
+					uint16_t d = (uint16_t)(raw_idx[q * 4 + 3] - min_idx);
+
+					tri_idx[q * 6 + 0] = a; tri_idx[q * 6 + 1] = b; tri_idx[q * 6 + 2] = c;
+					tri_idx[q * 6 + 3] = a; tri_idx[q * 6 + 4] = c; tri_idx[q * 6 + 5] = d;
 				}
 			}
-		} else if (mode == GL_TRIANGLE_FAN) {
-			int t, tris = count - 2;
-			uint16_t c0 = (uint16_t)(raw_idx[0] - min_idx);
 
-			for (t = 0; t < tris; t++) {
-				idst[t * 3 + 0] = c0;
-				idst[t * 3 + 1] = (uint16_t)(raw_idx[t + 1] - min_idx);
-				idst[t * 3 + 2] = (uint16_t)(raw_idx[t + 2] - min_idx);
+			num_tris = num_tri_idx / 3U;
+			for (t = 0; t < num_tris; t++) {
+				uint16_t i0 = tri_idx[t * 3U + 0U];
+				uint16_t i1 = tri_idx[t * 3U + 1U];
+				uint16_t i2 = tri_idx[t * 3U + 2U];
+				uint8_t f0 = vtx_out_flags[i0];
+				uint8_t f1 = vtx_out_flags[i1];
+				uint8_t f2 = vtx_out_flags[i2];
+
+				if ((f0 & f1 & f2) != 0U)
+					continue;
+
+				if ((f0 | f1 | f2) == 0U) {
+					uint16_t ids[3] = { i0, i1, i2 };
+					int k;
+
+					if (out_ni + 3U > max_clip_idx)
+						break;
+					for (k = 0; k < 3; k++) {
+						if (remap[ids[k]] < 0) {
+							if (out_nv >= max_clip_vtx)
+								break;
+							remap[ids[k]] = (int32_t)out_nv;
+							clip_vtx[out_nv++] = src_vtx[ids[k]];
+						}
+					}
+					if (k < 3)
+						break;
+					clip_idx[out_ni++] = (uint16_t)remap[i0];
+					clip_idx[out_ni++] = (uint16_t)remap[i1];
+					clip_idx[out_ni++] = (uint16_t)remap[i2];
+				} else {
+					struct drm_vita_3d_vertex in_tri[3], clipped[8];
+					int n_out, k;
+
+					in_tri[0] = src_vtx[i0];
+					in_tri[1] = src_vtx[i1];
+					in_tri[2] = src_vtx[i2];
+					n_out = clip_tri_near_plane(mvp_clip_rm, in_tri, clipped);
+					if (n_out < 3)
+						continue;
+					if (out_nv + (uint32_t)n_out > max_clip_vtx ||
+					    out_ni + (uint32_t)(n_out - 2) * 3U > max_clip_idx)
+						break;
+					uint16_t base = (uint16_t)out_nv;
+
+					for (k = 0; k < n_out; k++)
+						clip_vtx[out_nv++] = clipped[k];
+					for (k = 1; k < n_out - 1; k++) {
+						clip_idx[out_ni++] = base;
+						clip_idx[out_ni++] = (uint16_t)(base + k);
+						clip_idx[out_ni++] = (uint16_t)(base + k + 1);
+					}
+				}
 			}
-		} else if (mode == GL_QUADS) {
-			int q, quads = count / 4;
 
-			for (q = 0; q < quads; q++) {
-				uint16_t a = (uint16_t)(raw_idx[q * 4 + 0] - min_idx);
-				uint16_t b = (uint16_t)(raw_idx[q * 4 + 1] - min_idx);
-				uint16_t c = (uint16_t)(raw_idx[q * 4 + 2] - min_idx);
-				uint16_t d = (uint16_t)(raw_idx[q * 4 + 3] - min_idx);
+			free(tri_idx);
+			free(remap);
+			free(src_vtx);
+			free(vtx_out_flags);
+			if (out_ni < 3U || out_nv == 0U) {
+				g_trace_clip_drops++;
+				free(clip_vtx);
+				free(clip_idx);
+				free(raw_idx);
+				return;
+			}
+			num_vtx = out_nv;
+			num_tri_idx = out_ni;
+			vtx_bytes = (num_vtx * sizeof(struct drm_vita_3d_vertex) + 15U) & ~15U;
+			idx_bytes = (num_tri_idx * sizeof(uint16_t) + 15U) & ~15U;
+			if (ctx->num_cmds >= VITA_GL_MAX_SCENE_CMDS ||
+			    ctx->stream_off + vtx_bytes + idx_bytes > ctx->stream_bo.size) {
+				vita_gl_flush_preserving_state(ctx, 1);
+				emit_preserve_quad_if_needed(ctx, rt_handle, rt_w, rt_h);
+			} else if (ctx->num_cmds == 0U && ctx->scene_preserve_color) {
+				emit_preserve_quad_if_needed(ctx, rt_handle, rt_w, rt_h);
+			}
+			if (ctx->stream_off + vtx_bytes + idx_bytes > ctx->stream_bo.size) {
+				g_trace_draw_skips++;
+				free(clip_vtx);
+				free(clip_idx);
+				free(raw_idx);
+				return;
+			}
+			vbo_off = ctx->stream_off;
+			ibo_off = vbo_off + vtx_bytes;
+			ctx->stream_off = ibo_off + idx_bytes;
+			vdst = (struct drm_vita_3d_vertex *)((uint8_t *)ctx->stream_bo.map + vbo_off);
+			idst = (uint16_t *)((uint8_t *)ctx->stream_bo.map + ibo_off);
+			memcpy(vdst, clip_vtx, (size_t)num_vtx * sizeof(*vdst));
+			memcpy(idst, clip_idx, (size_t)num_tri_idx * sizeof(uint16_t));
+			free(clip_vtx);
+			free(clip_idx);
+		} else {
+			if (is_persp) {
+				vtx_bytes = (num_vtx * sizeof(struct drm_vita_3d_vertex) + 15U) & ~15U;
+				idx_bytes = (num_tri_idx * sizeof(uint16_t) + 15U) & ~15U;
+				if (ctx->num_cmds >= VITA_GL_MAX_SCENE_CMDS ||
+				    ctx->stream_off + vtx_bytes + idx_bytes > ctx->stream_bo.size) {
+					vita_gl_flush_preserving_state(ctx, 1);
+					emit_preserve_quad_if_needed(ctx, rt_handle, rt_w, rt_h);
+				} else if (ctx->num_cmds == 0U && ctx->scene_preserve_color) {
+					emit_preserve_quad_if_needed(ctx, rt_handle, rt_w, rt_h);
+				}
+				if (ctx->stream_off + vtx_bytes + idx_bytes > ctx->stream_bo.size) {
+					free(src_vtx);
+					free(vtx_out_flags);
+					free(raw_idx);
+					return;
+				}
+				vbo_off = ctx->stream_off;
+				ibo_off = vbo_off + vtx_bytes;
+				ctx->stream_off = ibo_off + idx_bytes;
+				vdst = (struct drm_vita_3d_vertex *)((uint8_t *)ctx->stream_bo.map + vbo_off);
+				idst = (uint16_t *)((uint8_t *)ctx->stream_bo.map + ibo_off);
+				memcpy(vdst, src_vtx, (size_t)num_vtx * sizeof(*vdst));
+				free(src_vtx);
+				free(vtx_out_flags);
+			}
 
-				idst[q * 6 + 0] = a; idst[q * 6 + 1] = b; idst[q * 6 + 2] = c;
-				idst[q * 6 + 3] = a; idst[q * 6 + 4] = c; idst[q * 6 + 5] = d;
+			if (mode == GL_TRIANGLES) {
+				for (i = 0; (uint32_t)i < num_tri_idx; i++)
+					idst[i] = (uint16_t)(raw_idx[i] - min_idx);
+			} else if (mode == GL_TRIANGLE_STRIP) {
+				int t, tris = count - 2;
+
+				for (t = 0; t < tris; t++) {
+					uint16_t a = (uint16_t)(raw_idx[t] - min_idx);
+					uint16_t b = (uint16_t)(raw_idx[t + 1] - min_idx);
+					uint16_t c = (uint16_t)(raw_idx[t + 2] - min_idx);
+
+					if ((t & 1) == 0) {
+						idst[t * 3 + 0] = a;
+						idst[t * 3 + 1] = b;
+						idst[t * 3 + 2] = c;
+					} else {
+						idst[t * 3 + 0] = b;
+						idst[t * 3 + 1] = a;
+						idst[t * 3 + 2] = c;
+					}
+				}
+			} else if (mode == GL_TRIANGLE_FAN) {
+				int t, tris = count - 2;
+				uint16_t c0 = (uint16_t)(raw_idx[0] - min_idx);
+
+				for (t = 0; t < tris; t++) {
+					idst[t * 3 + 0] = c0;
+					idst[t * 3 + 1] = (uint16_t)(raw_idx[t + 1] - min_idx);
+					idst[t * 3 + 2] = (uint16_t)(raw_idx[t + 2] - min_idx);
+				}
+			} else if (mode == GL_QUADS) {
+				int q, quads = count / 4;
+
+				for (q = 0; q < quads; q++) {
+					uint16_t a = (uint16_t)(raw_idx[q * 4 + 0] - min_idx);
+					uint16_t b = (uint16_t)(raw_idx[q * 4 + 1] - min_idx);
+					uint16_t c = (uint16_t)(raw_idx[q * 4 + 2] - min_idx);
+					uint16_t d = (uint16_t)(raw_idx[q * 4 + 3] - min_idx);
+
+					idst[q * 6 + 0] = a; idst[q * 6 + 1] = b; idst[q * 6 + 2] = c;
+					idst[q * 6 + 3] = a; idst[q * 6 + 4] = c; idst[q * 6 + 5] = d;
+				}
 			}
 		}
 	}
 	free(raw_idx);
 
 	struct drm_vita_3d_cmd *cmd = &ctx->cmds[ctx->num_cmds];
-	float mvp_rm[16];
 
 	memset(cmd, 0, sizeof(*cmd));
 	cmd->vbo_handle = ctx->stream_bo.handle;
@@ -1718,8 +2248,8 @@ static void emit_draw_internal(GLenum mode, GLint first, GLsizei count,
 	if (ctx->cull_en && ctx->cull_mode != GL_FRONT_AND_BACK) {
 		int cull_ccw = ((ctx->cull_mode == GL_BACK && ctx->front_face == GL_CW) ||
 				(ctx->cull_mode == GL_FRONT && ctx->front_face == GL_CCW));
-		/* Note: negative vp_ys_f32 flips screen Y, inverting 2D area sign */
-		cmd->flags |= cull_ccw ? VITA_3D_CMD_CULL_CW : VITA_3D_CMD_CULL_CCW;
+		/* OpenGL CCW (+Y up) maps to CCW on screen (+Y down) via negative vp_ys */
+		cmd->flags |= cull_ccw ? VITA_3D_CMD_CULL_CCW : VITA_3D_CMD_CULL_CW;
 	}
 
 	int force_zero_alpha = 0;
@@ -1850,28 +2380,7 @@ static void emit_draw_internal(GLenum mode, GLint first, GLsizei count,
 	cmd->vp_w = (uint16_t)vw;
 	cmd->vp_h = (uint16_t)vh;
 
-	/* MVP matrix */
-	if (prog->uni_mvp >= 0) {
-		memcpy(mvp_rm, prog->uniforms[prog->uni_mvp].fval, sizeof(mvp_rm));
-	} else if (prog->uni_proj >= 0 && prog->uni_mv >= 0) {
-		mat4_mul_rm(mvp_rm, prog->uniforms[prog->uni_proj].fval,
-			    prog->uniforms[prog->uni_mv].fval);
-	} else if (prog->uni_proj >= 0) {
-		memcpy(mvp_rm, prog->uniforms[prog->uni_proj].fval, sizeof(mvp_rm));
-	} else if (prog->uni_mv >= 0) {
-		memcpy(mvp_rm, prog->uniforms[prog->uni_mv].fval, sizeof(mvp_rm));
-	} else {
-		mat4_set_identity(mvp_rm);
-	}
-	if (ctx->depth_near != 0.0f || ctx->depth_far != 1.0f) {
-		float zn = ctx->depth_near;
-		float zf = ctx->depth_far;
-		float zs = zf - zn;
-		float zb = zf + zn - 1.0f;
-
-		for (i = 0; i < 4; i++)
-			mvp_rm[8 + i] = zs * mvp_rm[8 + i] + zb * mvp_rm[12 + i];
-	}
+	/* MVP matrix (computed earlier for near-plane clipping) */
 	for (i = 0; i < 16; i++)
 		cmd->mvp[i] = f2u32(mvp_rm[i]);
 
@@ -2189,6 +2698,8 @@ VITA_GL_EXPORT void glClear(GLbitfield mask)
 		g_ctx->num_cmds = 0U;
 		g_ctx->stream_off = 0U;
 		g_ctx->scene_preserve_color = 0;
+		if (mask & GL_DEPTH_BUFFER_BIT)
+			g_ctx->scene_preserve_depth = 0;
 		g_ctx->scene_has_clear = 1;
 		memcpy(g_ctx->scene_clear_rgba, g_ctx->clear_rgba,
 		       sizeof(g_ctx->clear_rgba));
@@ -2197,8 +2708,9 @@ VITA_GL_EXPORT void glClear(GLbitfield mask)
 	} else if (mask & GL_DEPTH_BUFFER_BIT) {
 		if (g_ctx->num_cmds > 0U) {
 			/* Mid-frame depth-only clear: flush and preserve rendered color */
-			vita_gl_flush_preserving_color(g_ctx);
+			vita_gl_flush_preserving_state(g_ctx, 0);
 		}
+		g_ctx->scene_preserve_depth = 0;
 		g_ctx->scene_has_clear = 1;
 		g_ctx->scene_clear_depth = g_ctx->clear_depth;
 	}
@@ -2385,7 +2897,7 @@ VITA_GL_EXPORT void glDeleteTextures(GLsizei n, const GLuint *textures)
 
 		if (id > 0U && id < VITA_GL_MAX_TEXTURES && g_ctx->textures[id].used) {
 			if (tex_is_queued_in_scene(g_ctx, g_ctx->textures[id].bo.handle))
-				vita_gl_flush_preserving_color(g_ctx);
+				vita_gl_flush_preserving_state(g_ctx, 1);
 			cdram_bo_free(g_ctx->drm_fd, &g_ctx->textures[id].bo);
 			free(g_ctx->textures[id].raw_plane);
 			memset(&g_ctx->textures[id], 0, sizeof(g_ctx->textures[id]));
@@ -2716,7 +3228,7 @@ VITA_GL_EXPORT void glTexImage2D(GLenum target, GLint level, GLint internalforma
 	t = &g_ctx->textures[tid];
 
 	if (tex_is_queued_in_scene(g_ctx, t->bo.handle))
-		vita_gl_flush_preserving_color(g_ctx);
+		vita_gl_flush_preserving_state(g_ctx, 1);
 
 	if (type == GL_UNSIGNED_SHORT_5_6_5) {
 		hw_fmt = VITA_PTLA_FMT_RGB565;
@@ -2770,7 +3282,7 @@ VITA_GL_EXPORT void glTexSubImage2D(GLenum target, GLint level,
 	    (uint32_t)(yoffset + height) > t->height)
 		return;
 	if (tex_is_queued_in_scene(g_ctx, t->bo.handle))
-		vita_gl_flush_preserving_color(g_ctx);
+		vita_gl_flush_preserving_state(g_ctx, 1);
 	upload_tex_region(g_ctx, t, (uint32_t)xoffset, (uint32_t)yoffset,
 			  (uint32_t)width, (uint32_t)height, format, type, pixels);
 }

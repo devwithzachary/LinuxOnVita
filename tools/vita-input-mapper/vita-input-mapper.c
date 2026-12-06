@@ -37,6 +37,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
 #include <unistd.h>
 
 #define STICK_CENTER 128
@@ -237,6 +239,69 @@ static void drain_pending_events(int fd) {
   }
 }
 
+static int buttons_used_by_game(dev_t buttons_rdev, pid_t self_pid) {
+  DIR *proc_dir = opendir("/proc");
+  struct dirent *ent;
+  int found = 0;
+
+  if (!proc_dir)
+    return 0;
+
+  while ((ent = readdir(proc_dir)) != NULL && !found) {
+    char *endp = NULL;
+    long pid_val = strtol(ent->d_name, &endp, 10);
+    char path[320], comm[64];
+    FILE *cf;
+    DIR *fddir;
+    struct dirent *fdent;
+
+    if (!endp || *endp != '\0' || pid_val <= 1 || (pid_t)pid_val == self_pid)
+      continue;
+
+    snprintf(path, sizeof(path), "/proc/%ld/comm", pid_val);
+    cf = fopen(path, "r");
+    if (!cf)
+      continue;
+    memset(comm, 0, sizeof(comm));
+    if (fgets(comm, sizeof(comm), cf)) {
+      char *nl = strchr(comm, '\n');
+
+      if (nl)
+        *nl = '\0';
+    }
+    fclose(cf);
+
+    if (strcmp(comm, "Xorg") == 0 || strcmp(comm, "X") == 0 ||
+        strcmp(comm, "vita-powerd") == 0 ||
+        strcmp(comm, "vita-input-mapp") == 0 ||
+        strcmp(comm, "udevd") == 0 || strcmp(comm, "mdev") == 0 ||
+        strcmp(comm, "systemd-udevd") == 0)
+      continue;
+
+    snprintf(path, sizeof(path), "/proc/%ld/fd", pid_val);
+    fddir = opendir(path);
+    if (!fddir)
+      continue;
+    while ((fdent = readdir(fddir)) != NULL) {
+      struct stat fd_st;
+      char fdpath[512];
+
+      if (fdent->d_name[0] == '.')
+        continue;
+      snprintf(fdpath, sizeof(fdpath), "/proc/%ld/fd/%s", pid_val,
+               fdent->d_name);
+      if (stat(fdpath, &fd_st) == 0 && S_ISCHR(fd_st.st_mode) &&
+          fd_st.st_rdev == buttons_rdev) {
+        found = 1;
+        break;
+      }
+    }
+    closedir(fddir);
+  }
+  closedir(proc_dir);
+  return found;
+}
+
 static void show_help(const char *progname) {
   printf("Usage: %s [OPTIONS]\n", progname);
   printf("\n");
@@ -345,9 +410,45 @@ int main(int argc, char **argv) {
   pfd.fd = buttons_fd;
   pfd.events = POLLIN;
 
+  struct stat buttons_st;
+  dev_t buttons_rdev = 0;
+  pid_t self_pid = getpid();
+  unsigned int yield_tick = 0;
+  int yield_active = 0;
+
+  if (fstat(buttons_fd, &buttons_st) == 0)
+    buttons_rdev = buttons_st.st_rdev;
+
   struct input_event ev;
 
   while (g_running) {
+    if (buttons_rdev && (yield_tick++ & 31U) == 0U) {
+      int now_yield = buttons_used_by_game(buttons_rdev, self_pid);
+
+      if (now_yield != yield_active) {
+        yield_active = now_yield;
+        if (yield_active) {
+          printf("[InputMapper] Auto-yielding mouse/keys while game holds vita-buttons.\n");
+          if (g_mode_desktop) {
+            emit_event(uinput_fd, EV_KEY, BTN_LEFT, 0);
+            emit_event(uinput_fd, EV_KEY, BTN_RIGHT, 0);
+            emit_event(uinput_fd, EV_KEY, BTN_MIDDLE, 0);
+            emit_syn(uinput_fd);
+          }
+        } else {
+          printf("[InputMapper] Game released vita-buttons; resuming input mapping.\n");
+        }
+        stick_lx = STICK_CENTER;
+        stick_ly = STICK_CENTER;
+        stick_rx = STICK_CENTER;
+        stick_ry = STICK_CENTER;
+        scroll_accum = 0;
+        hscroll_accum = 0;
+        subpixel_accum_x = 0.0;
+        subpixel_accum_y = 0.0;
+      }
+    }
+
     if (g_resumed) {
       g_resumed = 0;
       drain_pending_events(buttons_fd);
@@ -392,6 +493,17 @@ int main(int argc, char **argv) {
           }
         } else if (ev.type == EV_KEY) {
           int press = ev.value; // 1 = press, 0 = release, 2 = repeat
+
+          if (yield_active) {
+            if (ev.code == BTN_MODE && press == 1) {
+              toggle_fbkeyboard();
+            } else if (ev.code == KEY_VOLUMEUP && press == 1) {
+              spawn_command("/usr/bin/vita-brightness up >/dev/null 2>&1");
+            } else if (ev.code == KEY_VOLUMEDOWN && press == 1) {
+              spawn_command("/usr/bin/vita-brightness down >/dev/null 2>&1");
+            }
+            continue;
+          }
 
           if (g_mode_desktop) {
             // Desktop Mode Button Mapping
@@ -522,7 +634,7 @@ int main(int argc, char **argv) {
     }
 
     // In Desktop Mode: Apply continuous Analog Stick Mouse & Scroll Movement
-    if (g_mode_desktop) {
+    if (g_mode_desktop && !yield_active) {
       int dx = stick_lx - STICK_CENTER;
       int dy = stick_ly - STICK_CENTER;
       int move_x = 0;

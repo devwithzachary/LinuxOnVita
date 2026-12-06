@@ -30,6 +30,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 /* EGL 1.4 / 1.5 types & constants */
@@ -273,6 +275,47 @@ struct vita_kms_fb {
 	void *map;
 };
 
+#define VITA_X11_PRESENT_SOCK		"/tmp/.vita-x11-present.sock"
+#define VITA_X11_OP_REGISTER		1U
+#define VITA_X11_OP_PRESENT		2U
+#define VITA_X11_OP_UNREG		3U
+
+#ifndef DRM_RDWR
+#define DRM_RDWR O_RDWR
+#endif
+#ifndef DRM_CLOEXEC
+#define DRM_CLOEXEC O_CLOEXEC
+#endif
+
+struct vita_drm_prime_handle {
+	uint32_t handle;
+	uint32_t flags;
+	int32_t fd;
+};
+
+#define VITA_DRM_IOCTL_PRIME_HANDLE_TO_FD \
+	DRM_IOWR(0x2D, struct vita_drm_prime_handle)
+
+struct vita_x11_req {
+	uint32_t op;
+	uint32_t win_id;
+	uint32_t buf_id;
+	uint32_t width;
+	uint32_t height;
+	uint32_t stride;
+	uint32_t fmt;
+	uint32_t seq;
+};
+
+struct vita_x11_rep {
+	uint32_t status;
+	uint32_t win_w;
+	uint32_t win_h;
+	uint32_t seq;
+	uint32_t dbg_xy;
+	uint32_t dbg_px;
+};
+
 struct vita_egl_surface {
 	struct vita_egl_display *dpy;
 	enum vita_surf_kind kind;
@@ -296,6 +339,20 @@ struct vita_egl_surface {
 	int use_shm;
 	VitaXShmSegmentInfo shminfo;
 
+	/* Zero-copy PRIME X11 double-buffered presentation */
+	int present_fd;
+	uint32_t x11_bo_handles[2];
+	uint32_t x11_bo_strides[2];
+	uint64_t x11_bo_sizes[2];
+	void *x11_bo_maps[2];
+	int x11_cur_buf;
+	uint32_t present_seq;
+	int present_inflight;
+	int present_soft_fails;
+	uint32_t present_frames;
+	uint32_t inflight_src_px;
+	uint32_t fallback_geom_tick;
+
 	/* Standalone KMS double-buffered scanout */
 	int kms_master;
 	uint32_t crtc_id;
@@ -318,6 +375,8 @@ static struct vita_egl_surface *g_cur_surf;
 static struct vita_egl_ctx_wrap *g_cur_ctx;
 static int g_active_ctx_count;
 static uint32_t g_saved_gpu_mhz;
+static int g_x11_present_mode; /* 0=uninit, 1=PRIME, 2=SHM */
+static int g_x11_present_logged;
 
 /* Static single-config descriptor (ARGB8888 + 24/32-bit Z, GBM XRGB8888 visual) */
 static const int g_vita_cfg_token = 1;
@@ -607,8 +666,17 @@ VITA_GL_EXPORT const char *eglQueryString(EGLDisplay dpy, EGLint name)
 	switch (name) {
 	case EGL_VENDOR:
 		return "LinuxOnVita SGX543MP4+";
-	case EGL_VERSION:
+	case EGL_VERSION: {
+		struct vita_egl_display *d = (struct vita_egl_display *)dpy;
+
+		if (d && d->plat == VITA_PLAT_X11) {
+			if (g_x11_present_mode == 1)
+				return "1.5 vita-drm (PRIME)";
+			if (g_x11_present_mode == 2)
+				return "1.5 vita-drm (SHM)";
+		}
 		return "1.5 vita-drm";
+	}
 	case EGL_CLIENT_APIS:
 		return "OpenGL_ES OpenGL";
 	case EGL_EXTENSIONS:
@@ -866,6 +934,222 @@ static void destroy_x11_image(struct vita_egl_display *d, struct vita_egl_surfac
 	s->ximg_buf = NULL;
 }
 
+static int present_read_full(int fd, void *buf, size_t len)
+{
+	uint8_t *p = (uint8_t *)buf;
+	size_t got = 0;
+
+	while (got < len) {
+		ssize_t r = recv(fd, p + got, len - got, 0);
+
+		if (r < 0) {
+			if (errno == EINTR)
+				continue;
+			return -1;
+		}
+		if (r == 0)
+			return -1;
+		got += (size_t)r;
+	}
+	return 0;
+}
+
+static int present_send_full(int fd, const void *buf, size_t len)
+{
+	const uint8_t *p = (const uint8_t *)buf;
+	size_t sent = 0;
+
+	while (sent < len) {
+		ssize_t w = send(fd, p + sent, len - sent, MSG_NOSIGNAL);
+
+		if (w < 0) {
+			if (errno == EINTR)
+				continue;
+			return -1;
+		}
+		if (w == 0)
+			return -1;
+		sent += (size_t)w;
+	}
+	return 0;
+}
+
+static void present_disconnect(struct vita_egl_surface *s)
+{
+	if (s->present_fd >= 0) {
+		close(s->present_fd);
+		s->present_fd = -1;
+	}
+	s->present_inflight = 0;
+}
+
+static int present_connect(struct vita_egl_surface *s)
+{
+	struct sockaddr_un sa;
+	int fd;
+
+	if (s->present_fd >= 0)
+		return 0;
+	fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (fd < 0)
+		return -1;
+	fcntl(fd, F_SETFD, FD_CLOEXEC);
+	memset(&sa, 0, sizeof(sa));
+	sa.sun_family = AF_UNIX;
+	snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", VITA_X11_PRESENT_SOCK);
+	if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
+		close(fd);
+		return -1;
+	}
+	s->present_fd = fd;
+	return 0;
+}
+
+static int present_drain_reply(struct vita_egl_surface *s,
+			       uint32_t *win_w, uint32_t *win_h)
+{
+	static int g_x11_diag_logged;
+	struct vita_x11_rep rep;
+
+	if (!s->present_inflight)
+		return 0;
+	s->present_inflight = 0;
+	if (s->present_fd < 0 || present_read_full(s->present_fd, &rep, sizeof(rep)) < 0) {
+		present_disconnect(s);
+		return -1;
+	}
+	if (win_w && rep.win_w > 0U)
+		*win_w = rep.win_w;
+	if (win_h && rep.win_h > 0U)
+		*win_h = rep.win_h;
+	s->present_frames++;
+	if ((s->present_frames == 2U && !g_x11_diag_logged) ||
+	    (rep.status != 0U && !g_x11_present_logged)) {
+		if (s->present_frames == 2U)
+			g_x11_diag_logged = 1;
+		if (rep.status != 0U)
+			g_x11_present_logged = 1;
+		fprintf(stderr,
+			"[vita-egl] PRIME diag: status=%u win=%ux%u dst=(%u,%u) is_scr=%u src_px=0x%08x dst_px=0x%08x\n",
+			rep.status, rep.win_w, rep.win_h,
+			rep.dbg_xy & 0x7FFFU, (rep.dbg_xy >> 16) & 0x7FFFU,
+			(rep.dbg_xy >> 31) & 1U,
+			s->inflight_src_px, rep.dbg_px);
+	}
+	if (rep.status == 0U) {
+		s->present_soft_fails = 0;
+	} else {
+		if (rep.status == (uint32_t)-1 || rep.status >= 1000U ||
+		    ++s->present_soft_fails >= 15) {
+			g_x11_present_mode = 2;
+			present_disconnect(s);
+			return -1;
+		}
+	}
+	return 0;
+}
+
+static int present_register_bo(struct vita_egl_surface *s, int drm_fd,
+			       uint32_t buf_id, uint32_t handle,
+			       uint32_t w, uint32_t h, uint32_t stride,
+			       uint32_t fmt)
+{
+	struct vita_drm_prime_handle pexp;
+	struct vita_x11_req req;
+	struct vita_x11_rep rep;
+	struct msghdr msg;
+	struct iovec iov;
+	char cbuf[CMSG_SPACE(sizeof(int))];
+	struct cmsghdr *cmsg;
+
+	if (s->present_fd < 0 || !handle)
+		return -1;
+
+	memset(&pexp, 0, sizeof(pexp));
+	pexp.handle = handle;
+	pexp.flags = DRM_CLOEXEC | DRM_RDWR;
+	if (egl_xioctl(drm_fd, VITA_DRM_IOCTL_PRIME_HANDLE_TO_FD, &pexp) < 0 ||
+	    pexp.fd < 0) {
+		if (!g_x11_present_logged) {
+			g_x11_present_logged = 1;
+			fprintf(stderr,
+				"[vita-egl] PRIME_HANDLE_TO_FD failed (errno=%d)\n",
+				errno);
+		}
+		return -1;
+	}
+
+	memset(&req, 0, sizeof(req));
+	req.op = VITA_X11_OP_REGISTER;
+	req.win_id = (uint32_t)s->x11_win;
+	req.buf_id = buf_id;
+	req.width = w;
+	req.height = h;
+	req.stride = stride;
+	req.fmt = fmt;
+	req.seq = ++s->present_seq;
+
+	memset(&msg, 0, sizeof(msg));
+	memset(cbuf, 0, sizeof(cbuf));
+	iov.iov_base = &req;
+	iov.iov_len = sizeof(req);
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = cbuf;
+	msg.msg_controllen = sizeof(cbuf);
+	cmsg = CMSG_FIRSTHDR(&msg);
+	cmsg->cmsg_level = SOL_SOCKET;
+	cmsg->cmsg_type = SCM_RIGHTS;
+	cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+	memcpy(CMSG_DATA(cmsg), &pexp.fd, sizeof(int));
+
+	if (sendmsg(s->present_fd, &msg, MSG_NOSIGNAL) != (ssize_t)sizeof(req)) {
+		if (!g_x11_present_logged) {
+			g_x11_present_logged = 1;
+			fprintf(stderr,
+				"[vita-egl] present sendmsg failed (errno=%d)\n",
+				errno);
+		}
+		close(pexp.fd);
+		present_disconnect(s);
+		return -1;
+	}
+	close(pexp.fd);
+
+	if (present_read_full(s->present_fd, &rep, sizeof(rep)) < 0 ||
+	    rep.status != 0U) {
+		if (!g_x11_present_logged) {
+			g_x11_present_logged = 1;
+			fprintf(stderr,
+				"[vita-egl] present REGISTER failed (status=%u errno=%d)\n",
+				rep.status, errno);
+		}
+		present_disconnect(s);
+		return -1;
+	}
+	return 0;
+}
+
+static void free_x11_render_bos(int drm_fd, struct vita_egl_surface *s)
+{
+	int i;
+
+	if (s->x11_bo_handles[0] || s->x11_bo_handles[1]) {
+		for (i = 0; i < 2; i++) {
+			free_render_bo(drm_fd, &s->x11_bo_handles[i],
+				       &s->x11_bo_sizes[i], &s->x11_bo_maps[i]);
+			s->x11_bo_strides[i] = 0U;
+		}
+		s->bo_handle = 0U;
+		s->bo_stride = 0U;
+		s->bo_size = 0ULL;
+		s->bo_map = NULL;
+	} else {
+		free_render_bo(drm_fd, &s->bo_handle, &s->bo_size, &s->bo_map);
+		s->bo_stride = 0U;
+	}
+}
+
 static int ensure_x11_buffers(struct vita_egl_display *d, struct vita_egl_surface *s,
 			      uint32_t w, uint32_t h)
 {
@@ -873,11 +1157,59 @@ static int ensure_x11_buffers(struct vita_egl_display *d, struct vita_egl_surfac
 
 	if (w < 32U) w = 32U;
 	if (h < 32U) h = 32U;
-	if (s->bo_handle && s->width == w && s->height == h && s->ximg)
+	if (s->present_fd >= 0 && s->x11_bo_handles[0] && s->x11_bo_handles[1] &&
+	    s->width == w && s->height == h)
+		return 0;
+	if (s->present_fd < 0 && s->bo_handle && s->width == w && s->height == h &&
+	    s->ximg)
 		return 0;
 
-	free_render_bo(d->drm_fd, &s->bo_handle, &s->bo_size, &s->bo_map);
+	if (s->present_inflight)
+		present_drain_reply(s, NULL, NULL);
+
+	free_x11_render_bos(d->drm_fd, s);
 	destroy_x11_image(d, s);
+
+	if (present_connect(s) == 0) {
+		int ok = 1, i;
+
+		for (i = 0; i < 2; i++) {
+			if (alloc_render_bo(d->drm_fd, w, h,
+					    &s->x11_bo_handles[i],
+					    &s->x11_bo_strides[i],
+					    &s->x11_bo_sizes[i],
+					    &s->x11_bo_maps[i]) < 0 ||
+			    present_register_bo(s, d->drm_fd, (uint32_t)i,
+						s->x11_bo_handles[i], w, h,
+						s->x11_bo_strides[i],
+						VITA_PTLA_FMT_ARGB8888) < 0) {
+				ok = 0;
+				break;
+			}
+		}
+		if (ok) {
+			s->x11_cur_buf = 0;
+			s->present_soft_fails = 0;
+			s->present_frames = 0U;
+			s->inflight_src_px = 0U;
+			s->bo_handle = s->x11_bo_handles[0];
+			s->bo_stride = s->x11_bo_strides[0];
+			s->bo_size = s->x11_bo_sizes[0];
+			s->bo_map = s->x11_bo_maps[0];
+			s->width = w;
+			s->height = h;
+			g_x11_present_mode = 1;
+			return 0;
+		}
+		present_disconnect(s);
+		free_x11_render_bos(d->drm_fd, s);
+	} else if (!g_x11_present_logged) {
+		g_x11_present_logged = 1;
+		fprintf(stderr,
+			"[vita-egl] present connect(%s) failed (errno=%d)\n",
+			VITA_X11_PRESENT_SOCK, errno);
+	}
+	g_x11_present_mode = 2;
 
 	if (alloc_render_bo(d->drm_fd, w, h, &s->bo_handle, &s->bo_stride,
 			    &s->bo_size, &s->bo_map) < 0)
@@ -963,8 +1295,10 @@ VITA_GL_EXPORT EGLSurface eglCreateWindowSurface(EGLDisplay dpy, EGLConfig confi
 		g_egl_err = EGL_BAD_ALLOC;
 		return EGL_NO_SURFACE;
 	}
+	s->present_fd = -1;
 	s->dpy = d;
 	s->fmt = VITA_PTLA_FMT_ARGB8888;
+	s->present_fd = -1;
 
 	if (d->plat == VITA_PLAT_GBM ||
 	    (d->plat != VITA_PLAT_X11 && win > 0x10000UL &&
@@ -1074,6 +1408,7 @@ VITA_GL_EXPORT EGLSurface eglCreatePbufferSurface(EGLDisplay dpy, EGLConfig conf
 		g_egl_err = EGL_BAD_ALLOC;
 		return EGL_NO_SURFACE;
 	}
+	s->present_fd = -1;
 	s->dpy = d;
 	s->kind = VITA_SURF_PBUFFER;
 	s->width = w;
@@ -1120,8 +1455,9 @@ VITA_GL_EXPORT EGLBoolean eglDestroySurface(EGLDisplay dpy, EGLSurface surface)
 			egl_xioctl(d->drm_fd, DRM_IOCTL_DROP_MASTER, 0);
 	}
 
+	present_disconnect(s);
 	destroy_x11_image(d, s);
-	free_render_bo(d->drm_fd, &s->bo_handle, &s->bo_size, &s->bo_map);
+	free_x11_render_bos(d->drm_fd, s);
 	free(s);
 	return EGL_TRUE;
 }
@@ -1315,6 +1651,68 @@ VITA_GL_EXPORT EGLBoolean eglSwapBuffers(EGLDisplay dpy, EGLSurface surface)
 	}
 
 	if (s->kind == VITA_SURF_X11 && d->x11_dpy && g_x11.ready) {
+		if (s->present_fd >= 0 && s->x11_bo_handles[0] && s->x11_bo_handles[1]) {
+			uint32_t rep_w = s->width, rep_h = s->height;
+			struct vita_x11_req req;
+
+			if (s->present_inflight &&
+			    present_drain_reply(s, &rep_w, &rep_h) < 0) {
+				ensure_x11_buffers(d, s, s->width, s->height);
+				if (g_cur_ctx && g_cur_ctx->gl) {
+					vita_gl_ctx_update_surface(
+						g_cur_ctx->gl, s->bo_handle,
+						s->bo_stride,
+						VITA_PTLA_FMT_ARGB8888,
+						s->width, s->height, s->bo_map);
+				}
+				return EGL_TRUE;
+			}
+
+			s->inflight_src_px = 0U;
+			if (s->bo_map && s->bo_stride >= 4U && s->width > 0U && s->height > 0U) {
+				size_t off = (size_t)(s->height / 2U) * (size_t)s->bo_stride +
+					     (size_t)(s->width / 2U) * 4U;
+				if (off + 4U <= (size_t)s->bo_size)
+					s->inflight_src_px = *(volatile uint32_t *)((const uint8_t *)s->bo_map + off);
+			}
+
+			memset(&req, 0, sizeof(req));
+			req.op = VITA_X11_OP_PRESENT;
+			req.win_id = (uint32_t)s->x11_win;
+			req.buf_id = (uint32_t)s->x11_cur_buf;
+			req.width = s->width;
+			req.height = s->height;
+			req.stride = s->bo_stride;
+			req.fmt = VITA_PTLA_FMT_ARGB8888;
+			req.seq = ++s->present_seq;
+
+			if (present_send_full(s->present_fd, &req, sizeof(req)) < 0) {
+				present_disconnect(s);
+				ensure_x11_buffers(d, s, s->width, s->height);
+			} else {
+				s->present_inflight = 1;
+				s->x11_cur_buf ^= 1;
+				s->bo_handle = s->x11_bo_handles[s->x11_cur_buf];
+				s->bo_stride = s->x11_bo_strides[s->x11_cur_buf];
+				s->bo_size = s->x11_bo_sizes[s->x11_cur_buf];
+				s->bo_map = s->x11_bo_maps[s->x11_cur_buf];
+			}
+
+			if (rep_w >= 32U && rep_h >= 32U &&
+			    (rep_w != s->width || rep_h != s->height)) {
+				ensure_x11_buffers(d, s, rep_w, rep_h);
+			}
+			if (g_cur_ctx && g_cur_ctx->gl && s->bo_handle) {
+				vita_gl_ctx_update_surface(g_cur_ctx->gl,
+							   s->bo_handle,
+							   s->bo_stride,
+							   VITA_PTLA_FMT_ARGB8888,
+							   s->width, s->height,
+							   s->bo_map);
+			}
+			return EGL_TRUE;
+		}
+
 		int scr = g_x11.XDefaultScreen(d->x11_dpy);
 		X11Window root = 0;
 		int wx = 0, wy = 0;
@@ -1365,7 +1763,8 @@ VITA_GL_EXPORT EGLBoolean eglSwapBuffers(EGLDisplay dpy, EGLSurface surface)
 				g_x11.XFlush(d->x11_dpy);
 			}
 		}
-		if (g_x11.XGetGeometry(d->x11_dpy, s->x11_win, &root, &wx, &wy,
+		if (((++s->fallback_geom_tick & 15U) == 0U) &&
+		    g_x11.XGetGeometry(d->x11_dpy, s->x11_win, &root, &wx, &wy,
 				       &ww, &wh, &bw, &dep) &&
 		    (ww != s->width || wh != s->height)) {
 			if (ensure_x11_buffers(d, s, ww, wh) == 0 &&

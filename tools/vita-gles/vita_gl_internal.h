@@ -313,6 +313,7 @@ struct drm_vita_3d_cmd {
 #define VITA_SUBMIT_3D_DEPTH_STORE	(1U << 1)
 #define VITA_SUBMIT_3D_IN_FENCE		(1U << 2)
 #define VITA_SUBMIT_3D_OUT_FENCE	(1U << 3)
+#define VITA_SUBMIT_3D_DEPTH_LOAD	(1U << 4)
 
 struct drm_vita_submit_3d {
 	uint64_t cmds_ptr;

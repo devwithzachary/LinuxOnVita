@@ -160,10 +160,10 @@ index 0000000..40da24a
 +obj-$(CONFIG_DRM_VITA) += vita_drm.o
 diff --git a/drivers/gpu/drm/vita/vita_drm.c b/drivers/gpu/drm/vita/vita_drm.c
 new file mode 100644
-index 0000000..28fa999
+index 0000000..1111111
 --- /dev/null
 +++ b/drivers/gpu/drm/vita/vita_drm.c
-@@ -0,0 +1,6166 @@
+@@ -0,0 +1,6172 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PlayStation Vita IFTU / DSI Atomic DRM/KMS & SGX543MP4+ PTLA 2D Driver
@@ -5025,7 +5025,9 @@ index 0000000..28fa999
 +	u32 pim_va       = SGX_3D_CTRL_VA + SGX_3D_PIM_TABLE_OFF;
 +	u32 bgobj_tag    = (((bgobj_va - SGX_3D_CTRL_VA) >> 4) & 0x00FFFFFFU) |
 +			   (2U << 24);
-+	bool zls_en      = !!(req->flags & VITA_SUBMIT_3D_DEPTH_STORE) && zls_va;
++	bool zls_store   = !!(req->flags & VITA_SUBMIT_3D_DEPTH_STORE) && zls_va;
++	bool zls_load    = !!(req->flags & VITA_SUBMIT_3D_DEPTH_LOAD) && zls_va;
++	bool zls_en      = zls_load || zls_store;
 +	u32 right_16     = (((req->width + 15U) & ~15U) >> 4) - 1U;
 +	u32 bottom_16    = (((req->height + 15U) & ~15U) >> 4) - 1U;
 +	u32 te_psg, zls_ctl = 0U, bif_st = 0U, core_bif = 0U;
@@ -5581,9 +5583,13 @@ index 0000000..28fa999
 +		      vita_sgx_rd32(vdev, EUR_CR_MASTER_DPM_PROACTIVE_PIM_SPEC) |
 +		      0x00001FFFU);
 +
-+	if (zls_en) {
-+		zls_ctl = 0x00140004U |
++	if (zls_load || zls_store) {
++		zls_ctl = 0x00000004U | /* EXTERNALZBUFFER | F32Z linear */
 +			  (((tiles_x - 1U) & 0xFFU) << 3);
++		if (zls_load)
++			zls_ctl |= 0x00014000U; /* ZLOADEN (bit 14) | FORCEZLOAD (bit 16) */
++		if (zls_store)
++			zls_ctl |= 0x00140000U; /* ZSTOREEN (bit 18) | FORCEZSTORE (bit 20) */
 +	}
 +
 +	vita_sgx_wr32(vdev, EUR_CR_MASTER_CORE, 3U);
@@ -5603,8 +5609,8 @@ index 0000000..28fa999
 +	vita_sgx_wr32(vdev, EUR_CR_ISP_PERPENDICULAR, 0x1E3CE508U);
 +	vita_sgx_wr32(vdev, EUR_CR_ISP_CULLVALUE, 0x1E3CE508U);
 +	vita_sgx_wr32(vdev, EUR_CR_ISP_ZLSCTL, zls_ctl);
-+	vita_sgx_wr32(vdev, EUR_CR_ISP_ZLOAD_BASE, 0U);
-+	vita_sgx_wr32(vdev, EUR_CR_ISP_ZSTORE_BASE, zls_en ? (zls_va & ~0xFU) : 0U);
++	vita_sgx_wr32(vdev, EUR_CR_ISP_ZLOAD_BASE, zls_load ? (zls_va & ~0xFU) : 0U);
++	vita_sgx_wr32(vdev, EUR_CR_ISP_ZSTORE_BASE, zls_store ? (zls_va & ~0xFU) : 0U);
 +	vita_sgx_wr32(vdev, EUR_CR_ISP_STENCIL_LOAD_BASE, 0U);
 +	vita_sgx_wr32(vdev, EUR_CR_ISP_STENCIL_STORE_BASE, 0U);
 +	vita_sgx_wr32(vdev, EUR_CR_ISP_MULTISAMPLECTL, 0x00000088U);
@@ -5714,13 +5720,13 @@ index 0000000..28fa999
 +	    atomic_read(&vita_sgx_mmio_aborts) > 0) {
 +		dev_err_ratelimited(
 +			vdev->drm.dev,
-+			"3D submit render %s (cmds=%u): m_evt=0x%08x m_isp=0x%08x m_bif=0x%08x c_bif=0x%08x fault=0x%08x\n",
++			"3D submit render %s (cmds=%u): m_evt=0x%08x m_isp=0x%08x m_bif=0x%08x c_bif=0x%08x fault=0x%08x zls=0x%08x zbase=0x%08x\n",
 +			((bif_st | core_bif) & BIF_INT_STAT_FAULT_REQ_MASK) ? "BIF fault" : "timeout",
 +			req->num_cmds,
 +			vita_sgx_rd32(vdev, EUR_CR_MASTER_EVENT_STATUS),
 +			vita_sgx_rd32(vdev, EUR_CR_MASTER_ISP_STATUS),
 +			bif_st, core_bif,
-+			vita_sgx_rd32(vdev, EUR_CR_MASTER_BIF_FAULT));
++			vita_sgx_rd32(vdev, EUR_CR_MASTER_BIF_FAULT), zls_ctl, zls_load ? (zls_va & ~0xFU) : 0U);
 +		vita_sgx_hw_start_reset(vdev);
 +		vita_sgx_restore_mmu_and_3d_regs(vdev);
 +		ret = ((bif_st | core_bif) & BIF_INT_STAT_FAULT_REQ_MASK) ?
@@ -5855,7 +5861,7 @@ index 0000000..28fa999
 +		goto out_put;
 +	}
 +
-+	if (req->flags & VITA_SUBMIT_3D_DEPTH_STORE) {
++	if (req->flags & (VITA_SUBMIT_3D_DEPTH_STORE | VITA_SUBMIT_3D_DEPTH_LOAD)) {
 +		u32 z_stride = ALIGN(req->width, 32U) * 4U;
 +		u32 z_h = ALIGN(req->height, 32U);
 +
@@ -6332,10 +6338,10 @@ index 0000000..28fa999
 +MODULE_LICENSE("GPL");
 diff --git a/include/uapi/drm/vita_drm.h b/include/uapi/drm/vita_drm.h
 new file mode 100644
-index 0000000..9f74b60
+index 0000000..1111111
 --- /dev/null
 +++ b/include/uapi/drm/vita_drm.h
-@@ -0,0 +1,336 @@
+@@ -0,0 +1,337 @@
 +/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
 +/*
 + * PlayStation Vita DRM/KMS + SGX543MP4+ PTLA 2D Acceleration UAPI
@@ -6597,6 +6603,7 @@ index 0000000..9f74b60
 +#define VITA_SUBMIT_3D_DEPTH_STORE	(1U << 1) /* Store linear F32 depth via ZLS */
 +#define VITA_SUBMIT_3D_IN_FENCE		(1U << 2) /* Wait on in_fence_fd before kick */
 +#define VITA_SUBMIT_3D_OUT_FENCE	(1U << 3) /* Return sync_file FD in out_fence_fd */
++#define VITA_SUBMIT_3D_DEPTH_LOAD	(1U << 4) /* Load linear F32 depth via ZLS */
 +
 +struct drm_vita_submit_3d {
 +	__u64 cmds_ptr;		/* Userspace struct drm_vita_3d_cmd[num_cmds] */

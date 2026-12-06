@@ -388,6 +388,27 @@ cat << 'EOF' > "${TARGET}/etc/profile.d/01-glycin.sh"
 export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
 EOF
 chmod 644 "${TARGET}/etc/profile.d/01-glycin.sh"
+cat << 'EOF' > "${TARGET}/etc/profile.d/02-vita-3d.sh"
+export SDL_JOYSTICK_DISABLE_UDEV=1
+export SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1
+if [ -z "${SDL_JOYSTICK_DEVICE:-}" ] && [ -r /proc/bus/input/devices ]; then
+    _vita_evdev="$(awk '
+        /^N: Name=.*Buttons/ { found=1 }
+        found && /^H: Handlers=/ {
+            for (i = 1; i <= NF; i++) {
+                if ($i ~ /^event[0-9]+$/) {
+                    print "/dev/input/" $i
+                    exit
+                }
+            }
+            found=0
+        }
+    ' /proc/bus/input/devices 2>/dev/null)"
+    [ -n "${_vita_evdev}" ] && [ -e "${_vita_evdev}" ] && export SDL_JOYSTICK_DEVICE="${_vita_evdev}"
+    unset _vita_evdev
+fi
+EOF
+chmod 644 "${TARGET}/etc/profile.d/02-vita-3d.sh"
 
 # Install safe reboot and storage utilities into chroot container
 [ -f /usr/bin/vita-reboot ] && cp -f /usr/bin/vita-reboot "${TARGET}/usr/bin/vita-reboot" 2>/dev/null || true

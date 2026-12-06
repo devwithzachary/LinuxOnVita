@@ -237,8 +237,8 @@ trap restore_mapper EXIT INT TERM HUP
     -basedir "${QUAKE_DIR}" \
     -heapsize 65536 \
     ${VID_ARGS} \
-    -noglsl -nomtex -novbo -nowarpmipmaps -nopackedpixels \
-    +set gl_max_size 512 \
+    -noglsl -nomtex -novbo -nowarpmipmaps \
+    +gl_max_size 512 \
     +exec vita.cfg \
     ${SND_ARGS} \
     ${START_ARGS} \
