@@ -1808,6 +1808,126 @@ static int clip_tri_near_plane(const float mvp[16],
   return clip_poly_plane(tmp1, n, dist, out_verts);
 }
 
+static int is_pot_u32(uint32_t v) { return v != 0U && (v & (v - 1U)) == 0U; }
+
+static uint32_t next_pot_u32(uint32_t v, uint32_t min_v, uint32_t max_v) {
+  uint32_t p = min_v;
+
+  while (p < v && p < max_v)
+    p <<= 1;
+  return p;
+}
+
+static void ensure_tex_pot_for_repeat(struct vita_gl_context *ctx, GLuint tid,
+                                      struct vita_gl_texture *t) {
+  uint32_t pw, ph, nstride, y, x, fi;
+  struct vita_cdram_bo nbo;
+  int nearest_only;
+
+  if (!t || t->external_bo || !t->bo.map || t->width == 0U ||
+      t->height == 0U || t->width > 512U || t->height > 512U)
+    return;
+  if (is_pot_u32(t->width) && is_pot_u32(t->height))
+    return;
+  if (t->wrap_s != GL_REPEAT && t->wrap_t != GL_REPEAT)
+    return;
+  if (t->hw_fmt != VITA_TEX_FMT_ABGR8888 && t->hw_fmt != VITA_PTLA_FMT_ARGB8888)
+    return;
+  for (fi = 1U; fi < VITA_GL_MAX_FBOS; fi++) {
+    if (ctx->fbos[fi].used && ctx->fbos[fi].color_tex == tid)
+      return;
+  }
+
+  pw = next_pot_u32(t->width, 8U, 512U);
+  ph = next_pot_u32(t->height, 8U, 512U);
+  nstride = (pw * 4U + 63U) & ~63U;
+  if (tex_is_queued_in_scene(ctx, t->bo.handle))
+    vita_gl_flush_preserving_state(ctx, 1);
+
+  memset(&nbo, 0, sizeof(nbo));
+  if (tex_bo_alloc(ctx->drm_fd, (uint64_t)nstride * (uint64_t)ph, 4096U,
+                   &nbo) < 0 ||
+      !nbo.map)
+    return;
+
+  nearest_only =
+      (t->mag_filter == GL_NEAREST && t->min_filter == GL_NEAREST) ? 1 : 0;
+  for (y = 0U; y < ph; y++) {
+    uint8_t *drow = (uint8_t *)nbo.map + (size_t)y * nstride;
+
+    if (nearest_only) {
+      uint32_t sy = (y * t->height) / ph;
+      const uint32_t *srow =
+          (const uint32_t *)((const uint8_t *)t->bo.map + (size_t)sy * t->stride);
+      uint32_t *d32 = (uint32_t *)drow;
+
+      if (sy >= t->height)
+        sy = t->height - 1U;
+      for (x = 0U; x < pw; x++) {
+        uint32_t sx = (x * t->width) / pw;
+        if (sx >= t->width)
+          sx = t->width - 1U;
+        d32[x] = srow[sx];
+      }
+    } else {
+      float fy = (((float)y + 0.5f) * (float)t->height / (float)ph) - 0.5f;
+      int y0, y1;
+      float wy;
+
+      if (fy < 0.0f)
+        fy = 0.0f;
+      y0 = (int)fy;
+      y1 = y0 + 1;
+      if (y0 >= (int)t->height)
+        y0 = (int)t->height - 1;
+      if (y1 >= (int)t->height)
+        y1 = (int)t->height - 1;
+      wy = fy - (float)y0;
+      const uint8_t *sr0 = (const uint8_t *)t->bo.map + (size_t)y0 * t->stride;
+      const uint8_t *sr1 = (const uint8_t *)t->bo.map + (size_t)y1 * t->stride;
+
+      for (x = 0U; x < pw; x++) {
+        float fx = (((float)x + 0.5f) * (float)t->width / (float)pw) - 0.5f;
+        int x0, x1;
+        float wx;
+        uint32_t ch;
+
+        if (fx < 0.0f)
+          fx = 0.0f;
+        x0 = (int)fx;
+        x1 = x0 + 1;
+        if (x0 >= (int)t->width)
+          x0 = (int)t->width - 1;
+        if (x1 >= (int)t->width)
+          x1 = (int)t->width - 1;
+        wx = fx - (float)x0;
+        for (ch = 0U; ch < 4U; ch++) {
+          float c00 = (float)sr0[x0 * 4 + ch];
+          float c10 = (float)sr0[x1 * 4 + ch];
+          float c01 = (float)sr1[x0 * 4 + ch];
+          float c11 = (float)sr1[x1 * 4 + ch];
+          float top = c00 + (c10 - c00) * wx;
+          float bot = c01 + (c11 - c01) * wx;
+          float val = top + (bot - top) * wy + 0.5f;
+
+          if (val < 0.0f)
+            val = 0.0f;
+          if (val > 255.0f)
+            val = 255.0f;
+          drow[x * 4U + ch] = (uint8_t)val;
+        }
+      }
+    }
+  }
+
+  tex_release_bo(ctx->drm_fd, t);
+  t->bo = nbo;
+  t->width = pw;
+  t->height = ph;
+  t->stride = nstride;
+  t->gen++;
+}
+
 static void emit_draw_internal(GLenum mode, GLint first, GLsizei count,
                                int indexed, GLenum idx_type,
                                const void *indices) {
@@ -2587,6 +2707,7 @@ static void emit_draw_internal(GLenum mode, GLint first, GLsizei count,
 
       if (t->bo_dirty)
         sync_raw_plane_to_bo(t);
+      ensure_tex_pot_for_repeat(ctx, tid, t);
       cmd->flags |= VITA_3D_CMD_TEXTURE_EN;
       if (t->mag_filter == GL_LINEAR || t->min_filter == GL_LINEAR ||
           t->min_filter == GL_LINEAR_MIPMAP_NEAREST ||
@@ -2614,6 +2735,7 @@ static void emit_draw_internal(GLenum mode, GLint first, GLsizei count,
 
           if (t1->bo_dirty)
             sync_raw_plane_to_bo(t1);
+          ensure_tex_pot_for_repeat(ctx, tid1, t1);
           ecmd->ext_flags |= VITA_3D_EXT_TEX1_EN;
           if (prog->mtex_scale2x)
             ecmd->ext_flags |= VITA_3D_EXT_TEX1_MOD2X;
@@ -3777,29 +3899,45 @@ VITA_GL_EXPORT void glTexSubImage2D(GLenum target, GLint level, GLint xoffset,
                     (uint32_t)width, (uint32_t)height, format, type, pixels);
 }
 
-VITA_GL_EXPORT void glCopyTexImage2D(GLenum t, GLint l, GLenum f, GLint x,
-                                     GLint y, GLsizei w, GLsizei h, GLint b) {
-  (void)t;
-  (void)l;
-  (void)f;
-  (void)x;
-  (void)y;
-  (void)w;
-  (void)h;
-  (void)b;
+VITA_GL_EXPORT void glReadPixels(GLint x, GLint y, GLsizei width,
+                                 GLsizei height, GLenum format, GLenum type,
+                                 GLvoid *pixels);
+
+VITA_GL_EXPORT void glCopyTexImage2D(GLenum target, GLint level,
+                                     GLenum internalformat, GLint x, GLint y,
+                                     GLsizei width, GLsizei height,
+                                     GLint border) {
+  uint8_t *tmp;
+
+  if (!g_ctx || target != GL_TEXTURE_2D || level != 0 || width <= 0 ||
+      height <= 0 || width > 2048 || height > 2048)
+    return;
+  tmp = malloc((size_t)width * (size_t)height * 4U);
+  if (!tmp)
+    return;
+  glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, tmp);
+  glTexImage2D(target, 0, (GLint)internalformat, width, height, border, GL_RGBA,
+               GL_UNSIGNED_BYTE, tmp);
+  free(tmp);
 }
 
-VITA_GL_EXPORT void glCopyTexSubImage2D(GLenum t, GLint l, GLint xo, GLint yo,
-                                        GLint x, GLint y, GLsizei w,
-                                        GLsizei h) {
-  (void)t;
-  (void)l;
-  (void)xo;
-  (void)yo;
-  (void)x;
-  (void)y;
-  (void)w;
-  (void)h;
+VITA_GL_EXPORT void glCopyTexSubImage2D(GLenum target, GLint level,
+                                        GLint xoffset, GLint yoffset, GLint x,
+                                        GLint y, GLsizei width,
+                                        GLsizei height) {
+  uint8_t *tmp;
+
+  if (!g_ctx || target != GL_TEXTURE_2D || level != 0 || xoffset < 0 ||
+      yoffset < 0 || width <= 0 || height <= 0 || width > 2048 ||
+      height > 2048)
+    return;
+  tmp = malloc((size_t)width * (size_t)height * 4U);
+  if (!tmp)
+    return;
+  glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, tmp);
+  glTexSubImage2D(target, 0, xoffset, yoffset, width, height, GL_RGBA,
+                  GL_UNSIGNED_BYTE, tmp);
+  free(tmp);
 }
 
 VITA_GL_EXPORT void glTexParameteri(GLenum target, GLenum pname, GLint param) {
@@ -5118,4 +5256,20 @@ unsigned char vita_gles2_is_buffer(uint32_t buffer) {
 void vita_gles2_get_integerv(uint32_t pname, int *params) {
   glGetIntegerv(pname, params);
 }
+void vita_gles2_get_floatv(uint32_t pname, float *params) {
+  glGetFloatv(pname, params);
+}
 void vita_gles2_generate_mipmap(uint32_t target) { glGenerateMipmap(target); }
+void vita_gles2_copy_tex_image_2d(uint32_t target, int level,
+                                  uint32_t internalformat, int x, int y,
+                                  int width, int height, int border) {
+  glCopyTexImage2D(target, level, internalformat, x, y, width, height, border);
+}
+void vita_gles2_copy_tex_sub_image_2d(uint32_t target, int level, int xoffset,
+                                      int yoffset, int x, int y, int width,
+                                      int height) {
+  glCopyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height);
+}
+void vita_gles2_polygon_offset(float factor, float units) {
+  glPolygonOffset(factor, units);
+}

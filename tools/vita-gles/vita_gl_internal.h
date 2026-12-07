@@ -558,7 +558,17 @@ VITA_GL_EXPORT void vita_gles2_get_buffer_parameteriv(uint32_t target, uint32_t 
 						      int *params);
 VITA_GL_EXPORT unsigned char vita_gles2_is_buffer(uint32_t buffer);
 VITA_GL_EXPORT void vita_gles2_get_integerv(uint32_t pname, int *params);
+VITA_GL_EXPORT void vita_gles2_get_floatv(uint32_t pname, float *params);
 VITA_GL_EXPORT void vita_gles2_generate_mipmap(uint32_t target);
+VITA_GL_EXPORT void vita_gles2_copy_tex_image_2d(uint32_t target, int level,
+						 uint32_t internalformat,
+						 int x, int y, int width,
+						 int height, int border);
+VITA_GL_EXPORT void vita_gles2_copy_tex_sub_image_2d(uint32_t target, int level,
+						     int xoffset, int yoffset,
+						     int x, int y, int width,
+						     int height);
+VITA_GL_EXPORT void vita_gles2_polygon_offset(float factor, float units);
 VITA_GL_EXPORT void glEGLImageTargetTexture2DOES(uint32_t target, void *image);
 
 #if defined(__cplusplus)

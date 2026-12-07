@@ -114,6 +114,24 @@ extern void *eglGetProcAddress(const char *name);
 #define GL_ARRAY_BUFFER_BINDING	0x8894
 #define GL_ELEMENT_ARRAY_BUFFER_BINDING 0x8895
 
+#define GL_FOG			0x0B60
+#define GL_FOG_DENSITY		0x0B62
+#define GL_FOG_START		0x0B63
+#define GL_FOG_END		0x0B64
+#define GL_FOG_MODE		0x0B65
+#define GL_FOG_COLOR		0x0B66
+#define GL_LINEAR		0x2601
+#define GL_EXP			0x0800
+#define GL_EXP2			0x0801
+#define GL_MODELVIEW_MATRIX	0x0BA6
+#define GL_PROJECTION_MATRIX	0x0BA7
+#define GL_TEXTURE_MATRIX	0x0BA8
+#define GL_CURRENT_COLOR	0x0B00
+#define GL_DEPTH_TEST		0x0B71
+#define GL_BLEND		0x0BE2
+#define GL_CULL_FACE		0x0B44
+#define MAX_ATTRIB_STACK	8
+
 #define GL_VERTEX_ARRAY		0x8074
 #define GL_NORMAL_ARRAY		0x8075
 #define GL_COLOR_ARRAY		0x8076
@@ -219,11 +237,57 @@ static struct {
 	const void *ca_vtx_p, *ca_col_p, *ca_uv_p[2], *ca_nrm_p;
 	GLuint ca_vtx_vbo, ca_col_vbo, ca_uv_vbo[2], ca_nrm_vbo;
 
+struct gl1_attrib_frame {
+	int tex2d_en[2];
+	int lighting_en;
+	int fog_en;
+	int blend_en;
+	int depth_en;
+	int cull_en;
+	int alpha_en;
+	float cur_col[4];
+	GLenum tex_env_mode[2];
+	float tex_rgb_scale[2];
+	GLenum fog_mode;
+	float fog_density;
+	float fog_start;
+	float fog_end;
+	float fog_color[4];
+};
+
 	/* Display lists */
 	GLuint cur_list;
 	GLenum list_mode;
 	struct gl1_dlist lists[MAX_DLISTS];
+
+	/* Fog & Texture Matrix Identity & Attrib Stack */
+	int tx_is_ident[2];
+	int fog_en;
+	GLenum fog_mode;
+	float fog_density;
+	float fog_start;
+	float fog_end;
+	float fog_color[4];
+	struct gl1_attrib_frame attrib_stack[MAX_ATTRIB_STACK];
+	int attrib_top;
 } g_gl1;
+
+static int m4_is_ident(const float m[16])
+{
+	static const float ident[16] = {
+		1.0f, 0.0f, 0.0f, 0.0f,
+		0.0f, 1.0f, 0.0f, 0.0f,
+		0.0f, 0.0f, 1.0f, 0.0f,
+		0.0f, 0.0f, 0.0f, 1.0f,
+	};
+	int i;
+
+	for (i = 0; i < 16; i++) {
+		if (fabsf(m[i] - ident[i]) > 1e-6f)
+			return 0;
+	}
+	return 1;
+}
 
 static void m4_ident(float m[16])
 {
@@ -284,6 +348,14 @@ static void ensure_gl1_init(void)
 	m4_ident(g_gl1.pr_stack[0]);
 	m4_ident(g_gl1.tx_stack[0][0]);
 	m4_ident(g_gl1.tx_stack[1][0]);
+	g_gl1.tx_is_ident[0] = 1;
+	g_gl1.tx_is_ident[1] = 1;
+	g_gl1.fog_en = 0;
+	g_gl1.fog_mode = GL_EXP;
+	g_gl1.fog_density = 1.0f;
+	g_gl1.fog_start = 0.0f;
+	g_gl1.fog_end = 1.0f;
+	memset(g_gl1.fog_color, 0, sizeof(g_gl1.fog_color));
 	g_gl1.cur_col[0] = g_gl1.cur_col[1] = g_gl1.cur_col[2] = g_gl1.cur_col[3] = 1.0f;
 	g_gl1.cur_nrm[2] = 1.0f;
 	g_gl1.light_pos[0] = 5.0f;
@@ -483,6 +555,10 @@ VITA_GL_EXPORT void glEnable(GLenum cap)
 		g_gl1.lighting_en = 1;
 		return;
 	}
+	if (cap == GL_FOG) {
+		g_gl1.fog_en = 1;
+		return;
+	}
 	vita_gles2_enable(cap);
 }
 
@@ -498,6 +574,10 @@ VITA_GL_EXPORT void glDisable(GLenum cap)
 		g_gl1.lighting_en = 0;
 		return;
 	}
+	if (cap == GL_FOG) {
+		g_gl1.fog_en = 0;
+		return;
+	}
 	vita_gles2_disable(cap);
 }
 
@@ -508,6 +588,8 @@ VITA_GL_EXPORT GLboolean glIsEnabled(GLenum cap)
 		return g_gl1.tex2d_en[g_gl1.active_tex_unit] ? 1 : 0;
 	if (cap == GL_LIGHTING)
 		return g_gl1.lighting_en ? 1 : 0;
+	if (cap == GL_FOG)
+		return g_gl1.fog_en ? 1 : 0;
 	return vita_gles2_is_enabled(cap);
 }
 
@@ -922,10 +1004,168 @@ VITA_GL_EXPORT void glAlphaFunc(GLenum func, GLclampf ref)
 	(void)func; (void)ref;
 }
 
-VITA_GL_EXPORT void glFogf(GLenum pname, GLfloat param) { (void)pname; (void)param; }
-VITA_GL_EXPORT void glFogi(GLenum pname, GLint param) { (void)pname; (void)param; }
-VITA_GL_EXPORT void glFogfv(GLenum pname, const GLfloat *params) { (void)pname; (void)params; }
-VITA_GL_EXPORT void glFogiv(GLenum pname, const GLint *params) { (void)pname; (void)params; }
+VITA_GL_EXPORT void glFogf(GLenum pname, GLfloat param)
+{
+	ensure_gl1_init();
+	if (g_gl1.fog_en)
+		gl1_flush_batch();
+	switch (pname) {
+	case GL_FOG_MODE:    g_gl1.fog_mode = (GLenum)(GLint)param; break;
+	case GL_FOG_DENSITY: g_gl1.fog_density = param; break;
+	case GL_FOG_START:   g_gl1.fog_start = param; break;
+	case GL_FOG_END:     g_gl1.fog_end = param; break;
+	default: break;
+	}
+}
+
+VITA_GL_EXPORT void glFogi(GLenum pname, GLint param)
+{
+	glFogf(pname, (GLfloat)param);
+}
+
+VITA_GL_EXPORT void glFogfv(GLenum pname, const GLfloat *params)
+{
+	if (!params)
+		return;
+	ensure_gl1_init();
+	if (pname == GL_FOG_COLOR) {
+		if (g_gl1.fog_en)
+			gl1_flush_batch();
+		memcpy(g_gl1.fog_color, params, 4 * sizeof(float));
+		return;
+	}
+	glFogf(pname, params[0]);
+}
+
+VITA_GL_EXPORT void glFogiv(GLenum pname, const GLint *params)
+{
+	if (!params)
+		return;
+	ensure_gl1_init();
+	if (pname == GL_FOG_COLOR) {
+		float c[4] = {
+			(float)params[0] / 2147483647.0f,
+			(float)params[1] / 2147483647.0f,
+			(float)params[2] / 2147483647.0f,
+			(float)params[3] / 2147483647.0f,
+		};
+		glFogfv(GL_FOG_COLOR, c);
+		return;
+	}
+	glFogf(pname, (GLfloat)params[0]);
+}
+
+VITA_GL_EXPORT void glPushAttrib(GLbitfield mask)
+{
+	struct gl1_attrib_frame *f;
+
+	(void)mask;
+	ensure_gl1_init();
+	gl1_flush_batch();
+	if (g_gl1.attrib_top >= MAX_ATTRIB_STACK)
+		return;
+	f = &g_gl1.attrib_stack[g_gl1.attrib_top++];
+	f->tex2d_en[0] = g_gl1.tex2d_en[0];
+	f->tex2d_en[1] = g_gl1.tex2d_en[1];
+	f->lighting_en = g_gl1.lighting_en;
+	f->fog_en = g_gl1.fog_en;
+	f->blend_en = vita_gles2_is_enabled(GL_BLEND) ? 1 : 0;
+	f->depth_en = vita_gles2_is_enabled(GL_DEPTH_TEST) ? 1 : 0;
+	f->cull_en = vita_gles2_is_enabled(GL_CULL_FACE) ? 1 : 0;
+	f->alpha_en = vita_gles2_is_enabled(GL_ALPHA_TEST) ? 1 : 0;
+	memcpy(f->cur_col, g_gl1.cur_col, sizeof(f->cur_col));
+	f->tex_env_mode[0] = g_gl1.tex_env_mode[0];
+	f->tex_env_mode[1] = g_gl1.tex_env_mode[1];
+	f->tex_rgb_scale[0] = g_gl1.tex_rgb_scale[0];
+	f->tex_rgb_scale[1] = g_gl1.tex_rgb_scale[1];
+	f->fog_mode = g_gl1.fog_mode;
+	f->fog_density = g_gl1.fog_density;
+	f->fog_start = g_gl1.fog_start;
+	f->fog_end = g_gl1.fog_end;
+	memcpy(f->fog_color, g_gl1.fog_color, sizeof(f->fog_color));
+}
+
+VITA_GL_EXPORT void glPopAttrib(void)
+{
+	const struct gl1_attrib_frame *f;
+
+	ensure_gl1_init();
+	gl1_flush_batch();
+	if (g_gl1.attrib_top <= 0)
+		return;
+	f = &g_gl1.attrib_stack[--g_gl1.attrib_top];
+	g_gl1.tex2d_en[0] = f->tex2d_en[0];
+	g_gl1.tex2d_en[1] = f->tex2d_en[1];
+	g_gl1.lighting_en = f->lighting_en;
+	g_gl1.fog_en = f->fog_en;
+	if (f->blend_en) vita_gles2_enable(GL_BLEND); else vita_gles2_disable(GL_BLEND);
+	if (f->depth_en) vita_gles2_enable(GL_DEPTH_TEST); else vita_gles2_disable(GL_DEPTH_TEST);
+	if (f->cull_en) vita_gles2_enable(GL_CULL_FACE); else vita_gles2_disable(GL_CULL_FACE);
+	if (f->alpha_en) vita_gles2_enable(GL_ALPHA_TEST); else vita_gles2_disable(GL_ALPHA_TEST);
+	memcpy(g_gl1.cur_col, f->cur_col, sizeof(g_gl1.cur_col));
+	g_gl1.tex_env_mode[0] = f->tex_env_mode[0];
+	g_gl1.tex_env_mode[1] = f->tex_env_mode[1];
+	g_gl1.tex_rgb_scale[0] = f->tex_rgb_scale[0];
+	g_gl1.tex_rgb_scale[1] = f->tex_rgb_scale[1];
+	g_gl1.fog_mode = f->fog_mode;
+	g_gl1.fog_density = f->fog_density;
+	g_gl1.fog_start = f->fog_start;
+	g_gl1.fog_end = f->fog_end;
+	memcpy(g_gl1.fog_color, f->fog_color, sizeof(g_gl1.fog_color));
+}
+
+VITA_GL_EXPORT void glGetFloatv(GLenum pname, GLfloat *params)
+{
+	ensure_gl1_init();
+	if (!params)
+		return;
+	if (pname == GL_MODELVIEW_MATRIX) {
+		memcpy(params, g_gl1.mv_stack[g_gl1.mv_top], 16 * sizeof(float));
+		return;
+	}
+	if (pname == GL_PROJECTION_MATRIX) {
+		memcpy(params, g_gl1.pr_stack[g_gl1.pr_top], 16 * sizeof(float));
+		return;
+	}
+	if (pname == GL_TEXTURE_MATRIX) {
+		int u = g_gl1.active_tex_unit;
+		memcpy(params, g_gl1.tx_stack[u][g_gl1.tx_top[u]], 16 * sizeof(float));
+		return;
+	}
+	if (pname == GL_CURRENT_COLOR) {
+		memcpy(params, g_gl1.cur_col, 4 * sizeof(float));
+		return;
+	}
+	if (pname == GL_FOG_COLOR) {
+		memcpy(params, g_gl1.fog_color, 4 * sizeof(float));
+		return;
+	}
+	vita_gles2_get_floatv(pname, params);
+}
+
+VITA_GL_EXPORT void glCopyTexImage2D(GLenum target, GLint level,
+				     GLenum internalformat, GLint x, GLint y,
+				     GLsizei width, GLsizei height, GLint border)
+{
+	gl1_flush_batch();
+	vita_gles2_copy_tex_image_2d(target, level, internalformat, x, y,
+				     width, height, border);
+}
+
+VITA_GL_EXPORT void glCopyTexSubImage2D(GLenum target, GLint level,
+					GLint xoffset, GLint yoffset, GLint x,
+					GLint y, GLsizei width, GLsizei height)
+{
+	gl1_flush_batch();
+	vita_gles2_copy_tex_sub_image_2d(target, level, xoffset, yoffset, x, y,
+					 width, height);
+}
+
+VITA_GL_EXPORT void glPolygonOffset(GLfloat factor, GLfloat units)
+{
+	gl1_flush_batch();
+	vita_gles2_polygon_offset(factor, units);
+}
 VITA_GL_EXPORT void glPolygonMode(GLenum face, GLenum mode) { (void)face; (void)mode; }
 VITA_GL_EXPORT void glPointSize(GLfloat size) { (void)size; }
 VITA_GL_EXPORT void glDrawBuffer(GLenum mode) { (void)mode; }
@@ -940,21 +1180,33 @@ VITA_GL_EXPORT void glMatrixMode(GLenum mode)
 
 VITA_GL_EXPORT void glLoadIdentity(void)
 {
-	m4_ident(cur_mat());
+	float *m = cur_mat();
+
+	m4_ident(m);
+	if (g_gl1.mat_mode == GL_TEXTURE)
+		g_gl1.tx_is_ident[g_gl1.active_tex_unit] = 1;
 }
 
 VITA_GL_EXPORT void glLoadMatrixf(const GLfloat *m)
 {
-	if (m)
-		memcpy(cur_mat(), m, 16 * sizeof(float));
+	float *c = cur_mat();
+
+	if (m) {
+		memcpy(c, m, 16 * sizeof(float));
+		if (g_gl1.mat_mode == GL_TEXTURE)
+			g_gl1.tx_is_ident[g_gl1.active_tex_unit] = m4_is_ident(c);
+	}
 }
 
 VITA_GL_EXPORT void glMultMatrixf(const GLfloat *m)
 {
 	float *c = cur_mat();
 
-	if (m)
+	if (m) {
 		m4_mul_cm(c, c, m);
+		if (g_gl1.mat_mode == GL_TEXTURE)
+			g_gl1.tx_is_ident[g_gl1.active_tex_unit] = m4_is_ident(c);
+	}
 }
 
 VITA_GL_EXPORT void glPushMatrix(void)
@@ -992,6 +1244,7 @@ VITA_GL_EXPORT void glPopMatrix(void)
 
 		if (g_gl1.tx_top[u] > 0)
 			g_gl1.tx_top[u]--;
+		g_gl1.tx_is_ident[u] = m4_is_ident(g_gl1.tx_stack[u][g_gl1.tx_top[u]]);
 	}
 }
 
@@ -1248,6 +1501,42 @@ VITA_GL_EXPORT void glVertex3f(GLfloat x, GLfloat y, GLfloat z)
 	v->v = g_gl1.cur_uv[0][1];
 	v->u1 = g_gl1.cur_uv[1][0];
 	v->v1 = g_gl1.cur_uv[1][1];
+	if (!g_gl1.tx_is_ident[0]) {
+		const float *m = g_gl1.tx_stack[0][g_gl1.tx_top[0]];
+		float u0 = v->u, v0 = v->v;
+
+		v->u = m[0] * u0 + m[4] * v0 + m[12];
+		v->v = m[1] * u0 + m[5] * v0 + m[13];
+	}
+	if (!g_gl1.tx_is_ident[1]) {
+		const float *m = g_gl1.tx_stack[1][g_gl1.tx_top[1]];
+		float u1 = v->u1, v1 = v->v1;
+
+		v->u1 = m[0] * u1 + m[4] * v1 + m[12];
+		v->v1 = m[1] * u1 + m[5] * v1 + m[13];
+	}
+	if (g_gl1.fog_en) {
+		const float *mv = g_gl1.mv_stack[g_gl1.mv_top];
+		float ez = fabsf(mv[2] * x + mv[6] * y + mv[10] * z + mv[14]);
+		float f = 1.0f;
+
+		if (g_gl1.fog_mode == GL_LINEAR) {
+			float denom = g_gl1.fog_end - g_gl1.fog_start;
+
+			f = (fabsf(denom) > 1e-6f) ? ((g_gl1.fog_end - ez) / denom) : 1.0f;
+		} else if (g_gl1.fog_mode == GL_EXP2) {
+			float d = g_gl1.fog_density * ez;
+
+			f = expf(-(d * d));
+		} else {
+			f = expf(-(g_gl1.fog_density * ez));
+		}
+		if (f < 0.0f) f = 0.0f;
+		if (f > 1.0f) f = 1.0f;
+		v->r = v->r * f + g_gl1.fog_color[0] * (1.0f - f);
+		v->g = v->g * f + g_gl1.fog_color[1] * (1.0f - f);
+		v->b = v->b * f + g_gl1.fog_color[2] * (1.0f - f);
+	}
 }
 
 VITA_GL_EXPORT void glVertex3fv(const GLfloat *v)

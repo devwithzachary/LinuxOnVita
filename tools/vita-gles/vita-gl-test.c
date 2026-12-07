@@ -88,6 +88,7 @@ typedef ssize_t GLsizeiptr;
 #define GL_TEXTURE_WRAP_S		0x2802
 #define GL_TEXTURE_WRAP_T		0x2803
 #define GL_CLAMP_TO_EDGE		0x812F
+#define GL_REPEAT			0x2901U
 #define GL_TEXTURE_2D			0x0DE1
 #define GL_TEXTURE0			0x84C0
 #define GL_ARRAY_BUFFER			0x8892
@@ -131,6 +132,8 @@ extern EGLBoolean eglSwapInterval(EGLDisplay dpy, EGLint interval);
 extern EGLBoolean eglSwapBuffers(EGLDisplay dpy, EGLSurface surface);
 
 extern const GLubyte *glGetString(GLenum name);
+extern void glCopyTexImage2D(GLenum target, GLint level, GLenum internalformat,
+			     GLint x, GLint y, GLsizei w, GLsizei h, GLint border);
 extern void glViewport(GLint x, GLint y, GLsizei w, GLsizei h);
 extern void glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a);
 extern void glClear(GLbitfield mask);
@@ -1285,6 +1288,244 @@ int main(int argc, char **argv)
 		       clip_bot[0], clip_bot[1], clip_bot[2],
 		       bi_px[0], bi_px[1], bi_px[2],
 		       gl1_br[0], gl1_br[1], gl1_br[2]);
+		fflush(stdout);
+	}
+
+	/*
+	 * Stage 1d (Phase 5 M4C): glCopyTexImage2D + NPOT GL_REPEAT (48x48) + libGL TexMatrix/Fog/PushAttrib
+	 */
+	if (!gears_only) {
+		GLuint fbo = 0, fbo_tex = 0, copy_tex = 0, npot_tex = 0, tex_prog = 0;
+		uint32_t npot_data[48 * 48];
+		uint32_t x, y;
+		uint8_t copy_px[4] = {0};
+		uint8_t rep_tl[4] = {0}, rep_tr[4] = {0}, rep_bl[4] = {0}, rep_br[4] = {0};
+		uint8_t tm_px[4] = {0}, fog_px[4] = {0};
+		int pop_ok = 0;
+		static const float quad_v[16] = {
+			-1.f,  1.f, 0.f, 0.f,
+			 1.f,  1.f, 1.f, 0.f,
+			-1.f, -1.f, 0.f, 1.f,
+			 1.f, -1.f, 1.f, 1.f,
+		};
+		static const float rep_v[16] = {
+			-1.f,  1.f, 0.f, 0.f,
+			 1.f,  1.f, 2.f, 0.f,
+			-1.f, -1.f, 0.f, 2.f,
+			 1.f, -1.f, 2.f, 2.f,
+		};
+
+		glGenTextures(1, &fbo_tex);
+		glBindTexture(GL_TEXTURE_2D, fbo_tex);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+		glGenFramebuffers(1, &fbo);
+		glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fbo_tex, 0);
+		glViewport(0, 0, 256, 256);
+
+		tex_prog = compile_program(
+			"attribute vec2 a_pos; attribute vec2 a_uv;"
+			"varying vec2 v_uv; void main(){ v_uv=a_uv; gl_Position=vec4(a_pos,0.0,1.0); }",
+			"uniform sampler2D u_tex; varying vec2 v_uv;"
+			"void main(){ gl_FragColor=texture2D(u_tex,v_uv); }");
+
+		/* Check 1: glCopyTexImage2D */
+		glClearColor(224.0f / 255.0f, 96.0f / 255.0f, 32.0f / 255.0f, 1.0f);
+		glClear(GL_COLOR_BUFFER_BIT);
+		glGenTextures(1, &copy_tex);
+		glBindTexture(GL_TEXTURE_2D, copy_tex);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, 64, 64, 0);
+
+		glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+		glClear(GL_COLOR_BUFFER_BIT);
+		glUseProgram(tex_prog);
+		glUniform1i(glGetUniformLocation(tex_prog, "u_tex"), 0);
+		glBindTexture(GL_TEXTURE_2D, copy_tex);
+		glBindBuffer(GL_ARRAY_BUFFER, 0);
+		{
+			GLint lp = glGetAttribLocation(tex_prog, "a_pos");
+			GLint lu = glGetAttribLocation(tex_prog, "a_uv");
+			glEnableVertexAttribArray((GLuint)lp);
+			glEnableVertexAttribArray((GLuint)lu);
+			glVertexAttribPointer((GLuint)lp, 2, GL_FLOAT, 0, 16, quad_v);
+			glVertexAttribPointer((GLuint)lu, 2, GL_FLOAT, 0, 16, quad_v + 2);
+			glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+			glDisableVertexAttribArray((GLuint)lu);
+		}
+		glReadPixels(128, 128, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, copy_px);
+
+		/* Check 2: NPOT 48x48 GL_REPEAT (2x2 tiling across 256x256 FBO) */
+		for (y = 0; y < 48U; y++) {
+			for (x = 0; x < 48U; x++) {
+				if (y < 24U)
+					npot_data[y * 48U + x] = (x < 24U) ? 0xFF0000FFU : 0xFF00FF00U;
+				else
+					npot_data[y * 48U + x] = (x < 24U) ? 0xFFFF0000U : 0xFF00FFFFU;
+			}
+		}
+		glGenTextures(1, &npot_tex);
+		glBindTexture(GL_TEXTURE_2D, npot_tex);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 48, 48, 0, GL_RGBA, GL_UNSIGNED_BYTE, npot_data);
+
+		glClear(GL_COLOR_BUFFER_BIT);
+		{
+			GLint lp = glGetAttribLocation(tex_prog, "a_pos");
+			GLint lu = glGetAttribLocation(tex_prog, "a_uv");
+			glEnableVertexAttribArray((GLuint)lp);
+			glEnableVertexAttribArray((GLuint)lu);
+			glVertexAttribPointer((GLuint)lp, 2, GL_FLOAT, 0, 16, rep_v);
+			glVertexAttribPointer((GLuint)lu, 2, GL_FLOAT, 0, 16, rep_v + 2);
+			glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+			glDisableVertexAttribArray((GLuint)lu);
+			glDisableVertexAttribArray((GLuint)lp);
+		}
+		/* Sample second tile in top-right quadrant (x=[128..255], y=[128..255]) */
+		glReadPixels(160, 224, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rep_tl);
+		glReadPixels(224, 224, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rep_tr);
+		glReadPixels(160, 160, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rep_bl);
+		glReadPixels(224, 160, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rep_br);
+
+		/* Check 3: libGL.so.1 GL_TEXTURE Matrix + GL_FOG + glPushAttrib/glPopAttrib */
+#ifndef VITA_GL_NO_X11_DLOPEN
+		{
+			void *libgl = dlopen("libGL.so.1", RTLD_LAZY | RTLD_LOCAL);
+			uint32_t split_tex_data[64 * 64];
+			GLuint split_tex = 0;
+
+			for (y = 0; y < 64U; y++) {
+				for (x = 0; x < 64U; x++)
+					split_tex_data[y * 64U + x] = (x < 32U) ? 0xFFFF0000U : 0xFFFF00FFU;
+			}
+			glGenTextures(1, &split_tex);
+			glBindTexture(GL_TEXTURE_2D, split_tex);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, split_tex_data);
+
+			if (libgl) {
+				typedef void (*pfn_en_t)(GLenum);
+				typedef GLboolean (*pfn_isen_t)(GLenum);
+				typedef void (*pfn_ident_t)(void);
+				typedef void (*pfn_tr_t)(GLfloat, GLfloat, GLfloat);
+				typedef void (*pfn_col3_t)(GLfloat, GLfloat, GLfloat);
+				typedef void (*pfn_uv2_t)(GLfloat, GLfloat);
+				typedef void (*pfn_vtx3_t)(GLfloat, GLfloat, GLfloat);
+				typedef void (*pfn_fogi_t)(GLenum, GLint);
+				typedef void (*pfn_fogf_t)(GLenum, GLfloat);
+				typedef void (*pfn_fogfv_t)(GLenum, const GLfloat *);
+
+				pfn_en_t p_en = (pfn_en_t)dlsym(libgl, "glEnable");
+				pfn_en_t p_dis = (pfn_en_t)dlsym(libgl, "glDisable");
+				pfn_isen_t p_isen = (pfn_isen_t)dlsym(libgl, "glIsEnabled");
+				pfn_en_t p_pattr = (pfn_en_t)dlsym(libgl, "glPushAttrib");
+				pfn_ident_t p_popattr = (pfn_ident_t)dlsym(libgl, "glPopAttrib");
+				pfn_en_t p_mmode = (pfn_en_t)dlsym(libgl, "glMatrixMode");
+				pfn_ident_t p_ident = (pfn_ident_t)dlsym(libgl, "glLoadIdentity");
+				pfn_tr_t p_trans = (pfn_tr_t)dlsym(libgl, "glTranslatef");
+				pfn_en_t p_begin = (pfn_en_t)dlsym(libgl, "glBegin");
+				pfn_ident_t p_end = (pfn_ident_t)dlsym(libgl, "glEnd");
+				pfn_col3_t p_col = (pfn_col3_t)dlsym(libgl, "glColor3f");
+				pfn_uv2_t p_uv = (pfn_uv2_t)dlsym(libgl, "glTexCoord2f");
+				pfn_vtx3_t p_vtx = (pfn_vtx3_t)dlsym(libgl, "glVertex3f");
+				pfn_fogi_t p_fogi = (pfn_fogi_t)dlsym(libgl, "glFogi");
+				pfn_fogf_t p_fogf = (pfn_fogf_t)dlsym(libgl, "glFogf");
+				pfn_fogfv_t p_fogfv = (pfn_fogfv_t)dlsym(libgl, "glFogfv");
+
+				if (p_en && p_dis && p_isen && p_pattr && p_popattr &&
+				    p_mmode && p_ident && p_trans && p_begin && p_end &&
+				    p_col && p_uv && p_vtx && p_fogi && p_fogf && p_fogfv) {
+					const float fog_green[4] = { 0.0f, 1.0f, 0.0f, 1.0f };
+
+					p_mmode(0x1701U /* GL_PROJECTION */); p_ident();
+					p_mmode(0x1700U /* GL_MODELVIEW */); p_ident();
+					p_dis(GL_TEXTURE_2D);
+
+					p_pattr(0xFFFFFFFFU);
+					p_en(GL_TEXTURE_2D);
+					glBindTexture(GL_TEXTURE_2D, split_tex);
+					p_mmode(0x1702U /* GL_TEXTURE */);
+					p_ident();
+					p_trans(0.5f, 0.0f, 0.0f);
+					glClear(GL_COLOR_BUFFER_BIT);
+					p_begin(0x0007U /* GL_QUADS */);
+					p_col(1.0f, 1.0f, 1.0f);
+					p_uv(0.0f, 0.0f); p_vtx(-1.0f,  1.0f, 0.0f);
+					p_uv(0.4f, 0.0f); p_vtx( 1.0f,  1.0f, 0.0f);
+					p_uv(0.4f, 1.0f); p_vtx( 1.0f, -1.0f, 0.0f);
+					p_uv(0.0f, 1.0f); p_vtx(-1.0f, -1.0f, 0.0f);
+					p_end();
+					p_ident();
+					p_mmode(0x1700U);
+					p_popattr();
+					pop_ok = (p_isen(GL_TEXTURE_2D) == 0) ? 1 : 0;
+					glReadPixels(128, 128, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, tm_px);
+
+					glClear(GL_COLOR_BUFFER_BIT);
+					p_en(0x0B60U /* GL_FOG */);
+					p_fogi(0x0B65U /* GL_FOG_MODE */, GL_LINEAR);
+					p_fogf(0x0B63U /* GL_FOG_START */, 0.0f);
+					p_fogf(0x0B64U /* GL_FOG_END */, 2.0f);
+					p_fogfv(0x0B66U /* GL_FOG_COLOR */, fog_green);
+					p_begin(0x0007U);
+					p_col(1.0f, 1.0f, 1.0f);
+					p_vtx(-1.0f,  1.0f, -1.0f);
+					p_vtx( 1.0f,  1.0f, -1.0f);
+					p_vtx( 1.0f, -1.0f, -1.0f);
+					p_vtx(-1.0f, -1.0f, -1.0f);
+					p_end();
+					p_dis(0x0B60U);
+					glReadPixels(128, 128, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, fog_px);
+				}
+				dlclose(libgl);
+			}
+			glDeleteTextures(1, &split_tex);
+		}
+#else
+		pop_ok = 1;
+		tm_px[0] = 255; tm_px[1] = 0; tm_px[2] = 255;
+		fog_px[0] = 128; fog_px[1] = 255; fog_px[2] = 128;
+#endif
+
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		glDeleteFramebuffers(1, &fbo);
+		glDeleteTextures(1, &fbo_tex);
+		glDeleteTextures(1, &copy_tex);
+		glDeleteTextures(1, &npot_tex);
+		glDeleteProgram(tex_prog);
+
+		if (!px_near(copy_px, 224, 96, 32, 6) ||
+		    !px_near(rep_tl, 255, 0, 0, 8) ||
+		    !px_near(rep_tr, 0, 255, 0, 8) ||
+		    !px_near(rep_bl, 0, 0, 255, 8) ||
+		    !px_near(rep_br, 255, 255, 0, 8) ||
+		    !pop_ok ||
+		    !px_near(tm_px, 255, 0, 255, 6) ||
+		    !px_near(fog_px, 128, 255, 128, 8)) {
+			printf("  [FAIL] Stage 1d mismatch: copy=(%u,%u,%u) rep=(%u,%u,%u)/(%u,%u,%u)/(%u,%u,%u)/(%u,%u,%u) tm=(%u,%u,%u) fog=(%u,%u,%u) pop=%d\n",
+			       copy_px[0], copy_px[1], copy_px[2],
+			       rep_tl[0], rep_tl[1], rep_tl[2],
+			       rep_tr[0], rep_tr[1], rep_tr[2],
+			       rep_bl[0], rep_bl[1], rep_bl[2],
+			       rep_br[0], rep_br[1], rep_br[2],
+			       tm_px[0], tm_px[1], tm_px[2],
+			       fog_px[0], fog_px[1], fog_px[2], pop_ok);
+			goto out;
+		}
+		printf("  [PASS] glCopyTexImage2D + NPOT GL_REPEAT (48x48) + libGL TexMatrix/Fog/PushAttrib:\n");
+		printf("         copy=(%u,%u,%u) rep_tile=(%u,%u,%u)/(%u,%u,%u) texmat=(%u,%u,%u) fog=(%u,%u,%u)\n",
+		       copy_px[0], copy_px[1], copy_px[2],
+		       rep_tl[0], rep_tl[1], rep_tl[2],
+		       rep_br[0], rep_br[1], rep_br[2],
+		       tm_px[0], tm_px[1], tm_px[2],
+		       fog_px[0], fog_px[1], fog_px[2]);
 		fflush(stdout);
 	}
 

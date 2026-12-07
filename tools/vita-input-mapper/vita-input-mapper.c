@@ -34,12 +34,21 @@
 #include <linux/uinput.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
+
+static int64_t monotonic_ms(void) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+    return 0;
+  return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
 
 #define STICK_CENTER 128
 #define STICK_DEADZONE 18
@@ -420,6 +429,7 @@ int main(int argc, char **argv) {
     buttons_rdev = buttons_st.st_rdev;
 
   struct input_event ev;
+  int64_t last_tick_ms = monotonic_ms();
 
   while (g_running) {
     if (buttons_rdev && (yield_tick++ & 31U) == 0U) {
@@ -460,10 +470,14 @@ int main(int argc, char **argv) {
       hscroll_accum = 0;
       subpixel_accum_x = 0.0;
       subpixel_accum_y = 0.0;
+      last_tick_ms = monotonic_ms();
       continue;
     }
 
-    int poll_ret = poll(&pfd, 1, TICK_MS);
+    int64_t now_ms = monotonic_ms();
+    int64_t rem = (last_tick_ms + TICK_MS) - now_ms;
+    int poll_ms = (rem <= 0) ? 0 : (rem > TICK_MS ? TICK_MS : (int)rem);
+    int poll_ret = poll(&pfd, 1, poll_ms);
     if (poll_ret < 0) {
       if (errno == EINTR) {
         continue;
@@ -633,8 +647,18 @@ int main(int argc, char **argv) {
       }
     }
 
-    // In Desktop Mode: Apply continuous Analog Stick Mouse & Scroll Movement
-    if (g_mode_desktop && !yield_active) {
+    // In Desktop Mode: Apply continuous Analog Stick Mouse & Scroll Movement at 60 Hz
+    now_ms = monotonic_ms();
+    if (!g_mode_desktop || yield_active) {
+      last_tick_ms = now_ms;
+    } else if (now_ms - last_tick_ms >= TICK_MS) {
+      int64_t elapsed = now_ms - last_tick_ms;
+      if (elapsed > 50)
+        elapsed = 50;
+      if (elapsed < 1)
+        elapsed = TICK_MS;
+      last_tick_ms = now_ms;
+
       int dx = stick_lx - STICK_CENTER;
       int dy = stick_ly - STICK_CENTER;
       int move_x = 0;
@@ -650,7 +674,7 @@ int main(int argc, char **argv) {
         // Continuous dual linear + quadratic curve:
         // Slow fine control at low tilt (0.4-10 px/sec), ramping to ~340 px/sec at full tilt
         double speed_px_sec = 340.0 * (0.12 * norm + 0.88 * norm * norm);
-        double delta_px = (speed_px_sec / (1000.0 / TICK_MS)) * sign;
+        double delta_px = (speed_px_sec * ((double)elapsed / 1000.0)) * sign;
         subpixel_accum_x += delta_px;
       } else {
         subpixel_accum_x = 0.0;
@@ -664,7 +688,7 @@ int main(int argc, char **argv) {
           norm = 1.0;
         }
         double speed_px_sec = 340.0 * (0.12 * norm + 0.88 * norm * norm);
-        double delta_px = (speed_px_sec / (1000.0 / TICK_MS)) * sign;
+        double delta_px = (speed_px_sec * ((double)elapsed / 1000.0)) * sign;
         subpixel_accum_y += delta_px;
       } else {
         subpixel_accum_y = 0.0;
