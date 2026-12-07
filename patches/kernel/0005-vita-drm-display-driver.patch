@@ -163,7 +163,7 @@ new file mode 100644
 index 0000000..1111111
 --- /dev/null
 +++ b/drivers/gpu/drm/vita/vita_drm.c
-@@ -0,0 +1,6172 @@
+@@ -0,0 +1,6177 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PlayStation Vita IFTU / DSI Atomic DRM/KMS & SGX543MP4+ PTLA 2D Driver
@@ -5587,7 +5587,7 @@ index 0000000..1111111
 +		zls_ctl = 0x00000004U | /* EXTERNALZBUFFER | F32Z linear */
 +			  (((tiles_x - 1U) & 0xFFU) << 3);
 +		if (zls_load)
-+			zls_ctl |= 0x00014000U; /* ZLOADEN (bit 14) | FORCEZLOAD (bit 16) */
++			zls_ctl |= 0x00004002U; /* ZLOADEN (bit 14) | FORCEZLOAD (bit 1) */
 +		if (zls_store)
 +			zls_ctl |= 0x00140000U; /* ZSTOREEN (bit 18) | FORCEZSTORE (bit 20) */
 +	}
@@ -5718,6 +5718,11 @@ index 0000000..1111111
 +	if (((bif_st | core_bif) & BIF_INT_STAT_FAULT_REQ_MASK) ||
 +	    atomic_read(&vdev->threed_irqs) == before_3d ||
 +	    atomic_read(&vita_sgx_mmio_aborts) > 0) {
++		u32 fault_va = vita_sgx_rd32(vdev, EUR_CR_MASTER_BIF_FAULT);
++
++		for (c = 0; c < 4U && !fault_va; c++)
++			fault_va = vita_sgx_rd32(vdev, SGX_CORE_BASE(c) +
++							       EUR_CR_BIF_FAULT);
 +		dev_err_ratelimited(
 +			vdev->drm.dev,
 +			"3D submit render %s (cmds=%u): m_evt=0x%08x m_isp=0x%08x m_bif=0x%08x c_bif=0x%08x fault=0x%08x zls=0x%08x zbase=0x%08x\n",
@@ -5726,7 +5731,7 @@ index 0000000..1111111
 +			vita_sgx_rd32(vdev, EUR_CR_MASTER_EVENT_STATUS),
 +			vita_sgx_rd32(vdev, EUR_CR_MASTER_ISP_STATUS),
 +			bif_st, core_bif,
-+			vita_sgx_rd32(vdev, EUR_CR_MASTER_BIF_FAULT), zls_ctl, zls_load ? (zls_va & ~0xFU) : 0U);
++			fault_va, zls_ctl, zls_load ? (zls_va & ~0xFU) : 0U);
 +		vita_sgx_hw_start_reset(vdev);
 +		vita_sgx_restore_mmu_and_3d_regs(vdev);
 +		ret = ((bif_st | core_bif) & BIF_INT_STAT_FAULT_REQ_MASK) ?

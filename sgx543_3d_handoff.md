@@ -1,9 +1,9 @@
-# SGX543MP4+ 3D GPU Handoff & Universal Alpine 3D Roadmap (`v1.8.0-BETA18`)
+# SGX543MP4+ 3D GPU Handoff & Universal Alpine 3D Roadmap (`v1.8.0-BETA31`+)
 
 ## 1. Current Workspace & Hardware Status
 
 - **Branch:** `GPU-TESTING` (leave changes uncommitted in working tree per `AGENTS.md` / `AI.md` policy)
-- **Active Test Build:** `v1.8.0-BETA18` in [`app/updater.h`](app/updater.h) (`output/LinuxOnVita.vpk`)
+- **Active Test Build:** `v1.8.0-BETA31` in [`app/updater.h`](app/updater.h) (with `output/ux0/linux/zImage` updated for direct `scp` testing)
 - **Required Build Chain (`AGENTS.md`):**
   - Any edit to `tools/` or `rootfs-overlay/`: `./build.sh rootfs` -> `./build.sh kernel` -> `./build.sh loaders`
   - Any edit to `vita_drm.c` / `vita_drm.h`: keep [`patches/kernel/0005-vita-drm-display-driver.patch`](patches/kernel/0005-vita-drm-display-driver.patch) synced with `sources/vita-linux-port/linux_vita/`, then run `./build.sh kernel` -> `./build.sh loaders` (or full chain if userspace also changed).
@@ -26,12 +26,12 @@
     - [`rootfs-overlay/usr/bin/alpine-chroot`](rootfs-overlay/usr/bin/alpine-chroot)
     - [`rootfs-overlay/usr/bin/vita-quake`](rootfs-overlay/usr/bin/vita-quake)
 
-### Hardware-Verified Milestones (`BETA4` - `BETA18`)
+### Hardware-Verified Milestones (`BETA4` - `BETA31` / Milestone 1)
 1. **4-Core SGX543MP4+ 3D Pipeline & DVFS (`41..222 MHz`):**
    - `130.4 FPS` (`7.67 ms/frame`) offscreen `960x544` 3D `es2gears` (`800 tris/frame`).
    - `39.19 FPS` live VSync KMS/GBM `es2gears` and `29.6 FPS` `960x544` Moonlight `YUV420P` dynamic upload + render.
    - Automatic `111 MHz -> 222 MHz -> 111 MHz` clock scaling with `56/56 MB` CDRAM 3D heap reclaim on process exit.
-2. ** SGX543 CDRAM Memory Map (`0x20000000..0x27FFFFFF`, 128 MB 1:1 BIF MMU):**
+2. **SGX543 CDRAM Memory Map (`0x20000000..0x27FFFFFF`, 128 MB 1:1 BIF MMU):**
    - `0x20000000..0x23FFFFFF` (`64 MB`): KMS dumb scanout & Xorg EXA 2D pixmap pool.
    - `0x24000000..0x243FFFFF` (`4 MB`): PTLA same-surface overlapping blit bounce buffer.
    - `0x24400000..0x247FFFFF` (`4 MB`, `SGX_3D_CTRL_PA`):
@@ -45,10 +45,19 @@
      - `+0x3C0000..+0x3FFFFF`: Multi-draw VDM control stream (`SGX_3D_SCENE_VDM_OFF`).
    - `0x24800000..0x27FFFFFF` (`56 MB`, `SGX_3D_HEAP_PA`): Dynamic `gen_pool` 3D GEM heap (`DRM_IOCTL_VITA_GEM_CREATE`).
    - `0x50000000..0x500FFFFF` (`1 MB`, `SGX_VA_UPLOAD_BUF`): Cache-consistent system DRAM staging buffer (`SGX_MMU_PTE_CACHECONSISTENT`) for `DRM_IOCTL_VITA_PTLA_UPLOAD` and `DRM_IOCTL_VITA_PTLA_READBACK`.
-3. **X11 Windowed 3D & Alpine `musl` Coexistence (`BETA17` - `BETA18`):**
-   - Live X11 windowed `es2gears` (`13.35 FPS` in `BETA18` via `DRM_IOCTL_VITA_PTLA_READBACK` + `MIT-SHM`).
-   - Zero `libgstgl-1.0.so.0` / `libSDL2` missing GLX/EGL symbol relocation warnings.
-   - Alpine `quakespasm` (`v0.97.0`) + LibreQuake (`V0.09-beta`) initializes OpenGL over GLX/EGL, detects `"PlayStation Vita Buttons (Syscon)"`, and renders the 3D textured shotgun viewmodel, status bar (`100` health / `22` ammo), crosshair, and FPS counter cleanly on hardware.
+3. **Zero-Copy X11 `DRM_PRIME` Direct Scanout (`BETA24` verified):**
+   - Disabled Xorg `Composite` extension in `10-vita-gpu.conf` (`alpine-desktop`) while preserving `DamageRegionAppend` / `DamageRegionProcessPending` fallback in `vita_drv.c`.
+   - Windowed X11 `es2gears` jumped from `13.35 FPS` to **97.95 FPS** (`2058 frames in 21.01 s`, `is_scr=1`, direct CDRAM `PTLA_BLIT` scanout).
+4. **Hardware `SOP2 MODULATE` / `MODULATE_2X`, `LINEAR_STRIDED GL_REPEAT` & MTE Face Culling (`BETA24` - `BETA26` verified):**
+   - `vita-drm-test --3d` Stage 3d2 verified hardware `SOP2` `MOD=0xff3f205f` and `MOD2X=0xff7f40be`.
+   - Stage 3b2 verified `TCU LINEAR_STRIDED` native `GL_REPEAT` wrap across `uv = -2..+2` (`TL=0xff00ffff TR=0xffffff00 BL=0xffff00ff BR=0xffffffff`) with no CPU Morton swizzling required.
+   - Fixed inverted MTE face culling in `vita_gles2.c` (`cull_ccw ? VITA_3D_CMD_CULL_CCW : VITA_3D_CMD_CULL_CW`, verified by Stage 3d3).
+   - Live Alpine `quakespasm` (`v0.97.0`) + LibreQuake `start.bsp` now renders full 3D world geometry, lighting, shotgun viewmodel, and HUD cleanly on hardware.
+5. **Hardware `ZLS` 32-bit Depth Store -> Load Round-Trip (`BETA31`+ verified):**
+   - Isolated `EUR_CR_ISP_ZLSCTL` (`0x0480`) depth load bitmask on physical SGX543MP4+ (Rev 216) silicon:
+     - `zls_load`: `zls_ctl |= 0x00004002U` (`ZLOADEN (bit 14) | FORCEZLOAD (bit 1)`) + `EUR_CR_ISP_ZLOAD_BASE = zls_va & ~0xFU` + `EUR_CR_ISP_BGOBJ = 0x00000300U` + `EUR_CR_BIF_ZLS_REQ_BASE = 0U`.
+     - `zls_store`: `zls_ctl |= 0x00140000U` (`ZSTOREEN (bit 18) | FORCEZSTORE (bit 20)`) + `EUR_CR_ISP_ZSTORE_BASE = zls_va & ~0xFU`.
+   - Verified in `vita-drm-test --3d` Stage 3e (`[PASS] Hardware ZLS Store->Load Round-Trip`).
 
 ---
 
@@ -96,17 +105,17 @@ Comparing `BETA17` (`demo1.dem` small protocol-15 map: walls and characters visi
 
 To reach the standard where an end user can run `apk add <any-3d-app>` (games, emulators, media players, benchmarks) inside `alpine-desktop` and launch it with **zero custom flags, wrappers, or patches**, the following 6 engineering pillars remain:
 
-### Pillar 1: Zero-Copy X11 `DRI2`/`DRI3` Presentation & Hardware Cursor (Eliminates X11 Bottleneck & Mouse Freeze)
-1. **Direct CDRAM-to-CDRAM Window Blit:** Replace `PTLA_READBACK -> MIT-SHM -> XShmPutImage` with a direct CDRAM render-BO -> Xorg screen/pixmap `PTLA_BLIT` (`DRI2` / `DRI3` `PRIME` FD). Drops X11 `eglSwapBuffers` overhead from `~65 ms` (`13 FPS` ceiling) to `< 0.5 ms` (`60 FPS` windowed X11).
-2. **Decouple 2D & 3D Locks + Remove Sync X11 Round-Trips:** Separate `ptla_lock` from 3D command preparation, cache window dimensions via X11 `ConfigureNotify` events instead of calling `XGetGeometry` every frame, and avoid blocking `XSync` on swap.
-3. **Hardware X11 Cursor Plane:** Route Xorg's cursor (`xf86_cursors` in `vita_drv.so`) to an IFTU hardware overlay plane (or cap `vita-input-mapper` `EV_REL` emission to `60 Hz`) so moving the analog stick generates zero software EXA save-under blits.
+### Pillar 1: Zero-Copy X11 `DRI2`/`DRI3` Presentation & Hardware Cursor (Direct Scanout Completed in `BETA24`)
+1. **Direct CDRAM-to-CDRAM Window Blit (DONE - `97.95 FPS`):** Direct CDRAM render-BO -> Xorg screen `PTLA_BLIT` via `DRM_PRIME` with Xorg `Composite` disabled (`is_scr=1`).
+2. **Decouple 2D & 3D Locks + Remove Sync X11 Round-Trips (Remaining):** Separate `ptla_lock` from 3D command preparation and cache window dimensions via X11 `ConfigureNotify` events instead of calling `XGetGeometry` every frame.
+3. **Hardware X11 Cursor Plane (Remaining):** Route Xorg's cursor (`xf86_cursors` in `vita_drv.so`) to an IFTU hardware overlay plane (or cap `vita-input-mapper` `EV_REL` emission to `60 Hz`).
 
 ### Pillar 2: Real GLSL ES 1.00 -> SGX543 USSE Compiler + `gl4es` Desktop OpenGL 2.1
 1. **Bundle `gl4es` as `/usr/local/lib/libGL.so.1`:** `gl4es` translates full Desktop OpenGL 1.5 / 2.1 (`GL_ARB_multitexture`, `GL_ARB_texture_env_combine` `RGB_SCALE=2x`, `GL_ARB_vertex_buffer_object`, display lists, `glGenerateMipmap`, fog, user clip planes, and shader-based `GL_ALPHA_TEST` `discard`) directly onto OpenGL ES 2.0. This removes the need for `-noglsl -nomtex -novbo -nowarpmipmaps` on Desktop GL games (`quakespasm`, `neverball`, `extremetuxracer`, `foobillard++`, `minetest`).
 2. **Real GLSL ES 1.00 Compiler in `libGLESv2.so.2`:** Replace pattern-matched shaders in [`tools/vita-gles/vita_gles2.c`](tools/vita-gles/vita_gles2.c) with a clean GLSL ES 1.00 tokenizer/parser -> SSA -> SGX543 USSE code generator (emitting `FMAD`, `FADD`, `FMUL`, `FRC`, `FRSQ`, `FSOP`, `SMP2D` across `TEX0..TEX3`, `ATST` discard, and dynamic PDS `DOUTI`/`DOUTT` descriptors) so both `gl4es`-generated shaders and native GLES2 apps (`glmark2-es2`, `RetroArch`, `SDL2`, `mpv --vo=gpu`, `WebKitGTK`) execute natively on hardware.
 
-### Pillar 3: Complete SGX543 3D Pipeline State (`ZLS` Load/Store, MTE Clipping, Multitexture, Punchthrough & Stencil)
-1. **Hardware `ZLS` Depth Load + Store (`VITA_SUBMIT_3D_DEPTH_LOAD | DEPTH_STORE`):** Wire `EUR_CR_ISP_ZLOAD_BASE` (`0x0484`) alongside `EUR_CR_ISP_ZSTORE_BASE` (`0x0488`) in `vita_drm.c` so mid-frame flushes (`> 1,536` draws or dynamic texture updates) preserve both color and 32-bit Z-buffer state seamlessly.
+### Pillar 3: Complete SGX543 3D Pipeline State (`ZLS` Load/Store DONE, MTE Clipping, Multitexture, Punchthrough & Stencil)
+1. **Hardware `ZLS` Depth Load + Store (`VITA_SUBMIT_3D_DEPTH_LOAD | DEPTH_STORE` - DONE):** Wired `EUR_CR_ISP_ZLSCTL` (`0x00004002U` load / `0x00140000U` store), `EUR_CR_ISP_ZLOAD_BASE` (`0x0484`), and `EUR_CR_ISP_ZSTORE_BASE` (`0x0488`) in `vita_drm.c` with `EUR_CR_ISP_BGOBJ = 0x00000300U` and `EUR_CR_BIF_ZLS_REQ_BASE = 0U`.
 2. **Near-Plane (`w <= 0`) Homogeneous Clipping:** Enable SGX543 MTE homogeneous clipping (`EURASIA_TAOBJCTRL_CLIPENABLE`) and Sutherland-Hodgman `w >= w_near` clipping for camera-straddling triangles so large indoor BSP/voxel worlds render every wall, floor, and ceiling accurately.
 3. **4-Unit Multitexturing (`DOUTT[0..3]`):** Allow up to 4 bound CDRAM textures per draw in `struct drm_vita_3d_cmd` for single-pass diffuse + lightmap + fullbright + detail rendering.
 4. **True `PASSTYPE_PUNCHTHROUGH` (`ATST`) & 8-Bit Stencil (`EURASIA_ISPC`):** Discard alpha-tested fragments before ISP depth write so transparent foliage/grates never punch invisible Z holes, and expose 8-bit hardware stencil (`glStencilFunc`/`glStencilOp`) for shadows and UI clipping.

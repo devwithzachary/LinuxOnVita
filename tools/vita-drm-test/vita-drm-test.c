@@ -2406,47 +2406,36 @@ static int run_3d_pipeline_test(int fd, uint32_t crtc_id, uint32_t conn_id,
 				printf("  [FAIL] ZLS store pass ioctl failed (errno=%d)\n", errno);
 				stage_fail = 1;
 			} else {
-				unsigned int p;
-				int zls_ok = 0;
-				uint32_t last_corner = 0U, last_center = 0U;
+				float z_p2_corner, z_p2_center;
 
 				z_p1_corner = f32_from_bits(zls_bo.map[32U * z_pitch_px + 32U]);
 				z_p1_center = f32_from_bits(zls_bo.map[(h / 2U) * z_pitch_px + (w / 2U)]);
 
-				for (p = 1U; p <= 24U; p++) {
-					cmd.ibo_offset = 0U;
-					sub.flags = VITA_SUBMIT_3D_DEPTH_STORE;
-					if (xioctl(fd, DRM_IOCTL_VITA_SUBMIT_3D, &sub) < 0) {
-						printf("  [ZLS probe %2u] store ioctl errno=%d\n", p, errno);
-						continue;
-					}
-					cmd.ibo_offset = 6U * sizeof(uint16_t);
-					sub.flags = VITA_SUBMIT_3D_DEPTH_LOAD | (p << 16);
-					if (xioctl(fd, DRM_IOCTL_VITA_SUBMIT_3D, &sub) < 0) {
-						printf("  [ZLS probe %2u] ioctl errno=%d\n", p, errno);
-						continue;
-					}
+				cmd.ibo_offset = 6U * sizeof(uint16_t);
+				sub.flags = VITA_SUBMIT_3D_DEPTH_LOAD | VITA_SUBMIT_3D_DEPTH_STORE;
+				if (xioctl(fd, DRM_IOCTL_VITA_SUBMIT_3D, &sub) < 0) {
+					printf("  [FAIL] ZLS load pass ioctl failed (errno=%d)\n", errno);
+					stage_fail = 1;
+				} else {
 					px_corner = bufs[0].map[32U * pitch_px + 32U];
 					px_center = bufs[0].map[(h / 2U) * pitch_px + (w / 2U)];
-					last_corner = px_corner;
-					last_center = px_center;
+					z_p2_corner = f32_from_bits(zls_bo.map[32U * z_pitch_px + 32U]);
+					z_p2_center = f32_from_bits(zls_bo.map[(h / 2U) * z_pitch_px + (w / 2U)]);
 					if (rgb_close(px_corner, 255, 0, 0, 5) &&
-					    !rgb_close(px_center, 255, 0, 0, 5)) {
-						printf("  [PASS] Hardware ZLS Store->Load Round-Trip (probe=%u z_p1=(%.2f, %.2f) corner=0x%08x center=0x%08x)\n",
-						       p, z_p1_corner, z_p1_center, px_corner, px_center);
-						zls_ok = 1;
-						break;
+					    !rgb_close(px_center, 255, 0, 0, 5) &&
+					    z_p2_corner > 0.45f && z_p2_corner < 0.55f &&
+					    z_p2_center > 0.20f && z_p2_center < 0.30f) {
+						printf("  [PASS] Hardware ZLS Store->Load Round-Trip (z_p1=(%.2f, %.2f) z_p2=(%.2f, %.2f) corner=0x%08x center=0x%08x)\n",
+						       z_p1_corner, z_p1_center,
+						       z_p2_corner, z_p2_center,
+						       px_corner, px_center);
+					} else {
+						printf("  [FAIL] ZLS Store->Load round-trip mismatch (z_p1=(%.2f, %.2f) z_p2=(%.2f, %.2f) corner=0x%08x center=0x%08x)\n",
+						       z_p1_corner, z_p1_center,
+						       z_p2_corner, z_p2_center,
+						       px_corner, px_center);
+						stage_fail = 1;
 					}
-					if (!rgb_close(px_corner, 255, 0, 0, 5) ||
-					    !rgb_close(px_center, 255, 0, 0, 5)) {
-						printf("  [ZLS probe %2u] corner=0x%08x center=0x%08x\n",
-						       p, px_corner, px_center);
-					}
-				}
-				if (!zls_ok) {
-					printf("  [FAIL] ZLS Store->Load round-trip failed across all 24 probes (last corner=0x%08x center=0x%08x)\n",
-					       last_corner, last_center);
-					stage_fail = 1;
 				}
 			}
 			destroy_heap_bo(fd, &zls_vbo);
