@@ -19,6 +19,21 @@ extern "C" {
 
 #define VITA_GL_EXPORT __attribute__((visibility("default")))
 
+#define VITA_EGL_IMAGE_MAGIC	0x5645494DU /* 'VEIM' */
+
+struct vita_egl_image {
+	uint32_t magic;
+	int drm_fd;
+	uint32_t gem_handle;
+	uint32_t sgx_va;
+	uint32_t width;
+	uint32_t height;
+	uint32_t stride;
+	uint32_t offset;
+	uint32_t hw_fmt;
+	int owns_handle;
+};
+
 /* Magic tags to distinguish GBM pointers from X11 Display/Window handles */
 #define VITA_GBM_DEV_MAGIC	0x5647424DU /* 'VGBM' */
 #define VITA_GBM_SURF_MAGIC	0x56474253U /* 'VGBS' */
@@ -184,6 +199,8 @@ struct drm_mode_destroy_dumb {
 #define VITA_PARAM_3D_HEAP_TOTAL	12U
 #define VITA_PARAM_3D_HEAP_FREE		13U
 #define VITA_PARAM_3D_SUBMITS		14U
+#define VITA_PARAM_DRAM_HEAP_TOTAL	15U
+#define VITA_PARAM_DRAM_HEAP_FREE	16U
 
 #define VITA_PTLA_FMT_RGB565		0x03U
 #define VITA_PTLA_FMT_ARGB8888		0x06U
@@ -191,6 +208,9 @@ struct drm_mode_destroy_dumb {
 
 #define VITA_GEM_BO_SCANOUT		1U
 #define VITA_GEM_BO_3D_HEAP		2U
+#define VITA_GEM_BO_DRAM		3U
+
+#define VITA_GEM_CREATE_DRAM		(1U << 0)
 
 struct drm_vita_get_param {
 	uint32_t param;
@@ -273,6 +293,8 @@ struct drm_vita_set_gpu_clk {
 #define VITA_3D_CMD_DCMP_SHIFT		12U
 #define VITA_3D_CMD_DCMP_MASK		(7U << 12)
 #define VITA_3D_CMD_USE_DCMP		(1U << 15)
+#define VITA_3D_CMD_FRAG_OFF_SHIFT	16U
+#define VITA_3D_CMD_FRAG_OFF_MASK	(0x7FFU << 16)
 
 #define VITA_3D_BLEND_ALPHA		0U
 #define VITA_3D_BLEND_ADD		1U
@@ -310,10 +332,53 @@ struct drm_vita_3d_cmd {
 	uint32_t mvp[16];
 };
 
+#define VITA_3D_EXT_TEX1_EN		(1U << 0)
+#define VITA_3D_EXT_TEX1_LINEAR		(1U << 1)
+#define VITA_3D_EXT_TEX1_CLAMP		(1U << 2)
+#define VITA_3D_EXT_MTEX_UV1		(1U << 3)
+#define VITA_3D_EXT_STENCIL_EN		(1U << 4)
+#define VITA_3D_EXT_COLOR_MASK_DIS	(1U << 5)
+#define VITA_3D_EXT_PUNCHTHROUGH	(1U << 6)
+#define VITA_3D_EXT_TEX1_MOD2X		(1U << 7)
+
+struct drm_vita_3d_vertex_mtex {
+	float x, y, z;
+	float r, g, b, a;
+	float u0, v0;
+	float u1, v1;
+};
+
+struct drm_vita_3d_cmd_ext {
+	struct drm_vita_3d_cmd base;
+	uint32_t tex1_handle;
+	uint32_t tex1_offset;
+	uint32_t tex1_stride;
+	uint32_t tex1_width;
+	uint32_t tex1_height;
+	uint32_t tex1_fmt;
+	uint32_t ext_flags;
+	uint8_t  stencil_ref;
+	uint8_t  stencil_cmp_mask;
+	uint8_t  stencil_write_mask;
+	uint8_t  stencil_func;
+	uint8_t  stencil_sfail;
+	uint8_t  stencil_dpfail;
+	uint8_t  stencil_dppass;
+	uint8_t  pad0;
+	uint32_t alpha_ref;
+	uint32_t pad1;
+};
+
 #define VITA_SUBMIT_3D_DEPTH_STORE	(1U << 1)
 #define VITA_SUBMIT_3D_IN_FENCE		(1U << 2)
 #define VITA_SUBMIT_3D_OUT_FENCE	(1U << 3)
 #define VITA_SUBMIT_3D_DEPTH_LOAD	(1U << 4)
+#define VITA_SUBMIT_3D_CMD_EXT		(1U << 5)
+#define VITA_SUBMIT_3D_STENCIL_CLEAR	(1U << 6)
+#define VITA_SUBMIT_3D_STENCIL_LOAD	(1U << 7)
+#define VITA_SUBMIT_3D_STENCIL_STORE	(1U << 8)
+#define VITA_SUBMIT_3D_CLEAR_STENCIL_SHIFT 24U
+#define VITA_SUBMIT_3D_CLEAR_STENCIL_MASK  (0xFFU << 24)
 
 struct drm_vita_submit_3d {
 	uint64_t cmds_ptr;
@@ -481,6 +546,20 @@ VITA_GL_EXPORT void vita_gles2_read_pixels(int x, int y, int width, int height,
 					   uint32_t format, uint32_t type, void *pixels);
 VITA_GL_EXPORT void vita_gles2_get_tex_image(uint32_t target, int level,
 					     uint32_t format, uint32_t type, void *pixels);
+VITA_GL_EXPORT void vita_gles2_active_texture(uint32_t texture);
+VITA_GL_EXPORT void vita_gles2_gen_buffers(int n, uint32_t *buffers);
+VITA_GL_EXPORT void vita_gles2_delete_buffers(int n, const uint32_t *buffers);
+VITA_GL_EXPORT void vita_gles2_bind_buffer(uint32_t target, uint32_t buffer);
+VITA_GL_EXPORT void vita_gles2_buffer_data(uint32_t target, ptrdiff_t size,
+					   const void *data, uint32_t usage);
+VITA_GL_EXPORT void vita_gles2_buffer_sub_data(uint32_t target, ptrdiff_t offset,
+					       ptrdiff_t size, const void *data);
+VITA_GL_EXPORT void vita_gles2_get_buffer_parameteriv(uint32_t target, uint32_t pname,
+						      int *params);
+VITA_GL_EXPORT unsigned char vita_gles2_is_buffer(uint32_t buffer);
+VITA_GL_EXPORT void vita_gles2_get_integerv(uint32_t pname, int *params);
+VITA_GL_EXPORT void vita_gles2_generate_mipmap(uint32_t target);
+VITA_GL_EXPORT void glEGLImageTargetTexture2DOES(uint32_t target, void *image);
 
 #if defined(__cplusplus)
 }

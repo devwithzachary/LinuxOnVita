@@ -100,6 +100,19 @@ extern void *eglGetProcAddress(const char *name);
 #define GL_REPLACE		0x1E01
 #define GL_TEXTURE_ENV		0x2300
 #define GL_TEXTURE_ENV_MODE	0x2200
+#define GL_COMBINE		0x8570
+#define GL_RGB_SCALE		0x8573
+
+#define GL_TEXTURE0		0x84C0
+#define GL_TEXTURE1		0x84C1
+#define GL_ACTIVE_TEXTURE	0x84E0
+#define GL_CLIENT_ACTIVE_TEXTURE 0x84E1
+#define GL_MAX_TEXTURE_UNITS	0x84E2
+
+#define GL_ARRAY_BUFFER		0x8892
+#define GL_ELEMENT_ARRAY_BUFFER	0x8893
+#define GL_ARRAY_BUFFER_BINDING	0x8894
+#define GL_ELEMENT_ARRAY_BUFFER_BINDING 0x8895
 
 #define GL_VERTEX_ARRAY		0x8074
 #define GL_NORMAL_ARRAY		0x8075
@@ -127,6 +140,7 @@ struct gl1_vtx {
 	float nx, ny, nz;
 	float r, g, b, a;
 	float u, v;
+	float u1, v1;
 };
 
 struct gl1_dlist_batch {
@@ -150,9 +164,13 @@ static struct {
 	int inited;
 	GLuint prog_unlit;
 	GLuint prog_tex;
+	GLuint prog_mtex;
+	GLuint prog_mtex2x;
 	GLuint prog_lit;
 	GLint u_unlit_mvp;
 	GLint u_tex_mvp, u_tex_smp;
+	GLint u_mtex_mvp, u_mtex_s0, u_mtex_s1;
+	GLint u_mtex2x_mvp, u_mtex2x_s0, u_mtex2x_s1;
 	GLint u_lit_mvp, u_lit_nmat, u_lit_lpos, u_lit_mcol;
 
 	GLenum mat_mode;
@@ -160,15 +178,18 @@ static struct {
 	int mv_top;
 	float pr_stack[8][16];
 	int pr_top;
-	float tx_stack[4][16];
-	int tx_top;
+	float tx_stack[2][4][16];
+	int tx_top[2];
 
-	int tex2d_en;
+	int active_tex_unit;
+	int client_tex_unit;
+	int tex2d_en[2];
 	int lighting_en;
-	GLenum tex_env_mode;
+	GLenum tex_env_mode[2];
+	float tex_rgb_scale[2];
 	float cur_col[4];
 	float cur_nrm[3];
-	float cur_uv[2];
+	float cur_uv[2][2];
 	float light_pos[4];
 	float mat_diffuse[4];
 
@@ -182,15 +203,21 @@ static struct {
 	struct gl1_vtx batch_buf[MAX_BATCH_VERTS];
 	int batch_cnt;
 	int batch_lit;
-	int batch_tex2d;
+	int batch_tex2d0;
+	int batch_tex2d1;
+	int batch_mtex2x;
 	float batch_mat[4];
 
-	/* Client arrays */
-	int ca_vtx_en, ca_col_en, ca_uv_en, ca_nrm_en;
-	GLint ca_vtx_sz, ca_col_sz, ca_uv_sz;
-	GLenum ca_vtx_type, ca_col_type, ca_uv_type, ca_nrm_type;
-	GLsizei ca_vtx_st, ca_col_st, ca_uv_st, ca_nrm_st;
-	const void *ca_vtx_p, *ca_col_p, *ca_uv_p, *ca_nrm_p;
+	/* Client arrays & VBO bindings */
+	GLuint bound_array_buf;
+	GLuint bound_elem_buf;
+	int ca_vtx_en, ca_col_en, ca_nrm_en;
+	int ca_uv_en[2];
+	GLint ca_vtx_sz, ca_col_sz, ca_uv_sz[2];
+	GLenum ca_vtx_type, ca_col_type, ca_uv_type[2], ca_nrm_type;
+	GLsizei ca_vtx_st, ca_col_st, ca_uv_st[2], ca_nrm_st;
+	const void *ca_vtx_p, *ca_col_p, *ca_uv_p[2], *ca_nrm_p;
+	GLuint ca_vtx_vbo, ca_col_vbo, ca_uv_vbo[2], ca_nrm_vbo;
 
 	/* Display lists */
 	GLuint cur_list;
@@ -238,6 +265,7 @@ static GLuint build_gl1_prog(const char *vs_s, const char *fs_s)
 	glBindAttribLocation(pr, 1, "a_col");
 	glBindAttribLocation(pr, 2, "a_uv");
 	glBindAttribLocation(pr, 3, "a_norm");
+	glBindAttribLocation(pr, 4, "a_uv1");
 	glLinkProgram(pr);
 	return pr;
 }
@@ -248,10 +276,14 @@ static void ensure_gl1_init(void)
 		return;
 	g_gl1.inited = 1;
 	g_gl1.mat_mode = GL_MODELVIEW;
-	g_gl1.tex_env_mode = GL_MODULATE;
+	g_gl1.tex_env_mode[0] = GL_MODULATE;
+	g_gl1.tex_env_mode[1] = GL_MODULATE;
+	g_gl1.tex_rgb_scale[0] = 1.0f;
+	g_gl1.tex_rgb_scale[1] = 1.0f;
 	m4_ident(g_gl1.mv_stack[0]);
 	m4_ident(g_gl1.pr_stack[0]);
-	m4_ident(g_gl1.tx_stack[0]);
+	m4_ident(g_gl1.tx_stack[0][0]);
+	m4_ident(g_gl1.tx_stack[1][0]);
 	g_gl1.cur_col[0] = g_gl1.cur_col[1] = g_gl1.cur_col[2] = g_gl1.cur_col[3] = 1.0f;
 	g_gl1.cur_nrm[2] = 1.0f;
 	g_gl1.light_pos[0] = 5.0f;
@@ -277,6 +309,26 @@ static void ensure_gl1_init(void)
 	g_gl1.u_tex_mvp = glGetUniformLocation(g_gl1.prog_tex, "u_mvp");
 	g_gl1.u_tex_smp = glGetUniformLocation(g_gl1.prog_tex, "u_tex");
 
+	g_gl1.prog_mtex = build_gl1_prog(
+		"attribute vec3 a_pos; attribute vec4 a_col; attribute vec2 a_uv; attribute vec2 a_uv1; uniform mat4 u_mvp;"
+		"varying vec4 v_col; varying vec2 v_uv0; varying vec2 v_uv1;"
+		"void main(){ v_col=a_col; v_uv0=a_uv; v_uv1=a_uv1; gl_Position=u_mvp*vec4(a_pos,1.0); }",
+		"uniform sampler2D u_tex0; uniform sampler2D u_tex1; varying vec4 v_col; varying vec2 v_uv0; varying vec2 v_uv1;"
+		"void main(){ gl_FragColor=texture2D(u_tex0,v_uv0)*texture2D(u_tex1,v_uv1)*v_col; }");
+	g_gl1.u_mtex_mvp = glGetUniformLocation(g_gl1.prog_mtex, "u_mvp");
+	g_gl1.u_mtex_s0  = glGetUniformLocation(g_gl1.prog_mtex, "u_tex0");
+	g_gl1.u_mtex_s1  = glGetUniformLocation(g_gl1.prog_mtex, "u_tex1");
+
+	g_gl1.prog_mtex2x = build_gl1_prog(
+		"attribute vec3 a_pos; attribute vec4 a_col; attribute vec2 a_uv; attribute vec2 a_uv1; uniform mat4 u_mvp;"
+		"varying vec4 v_col; varying vec2 v_uv0; varying vec2 v_uv1;"
+		"void main(){ v_col=a_col; v_uv0=a_uv; v_uv1=a_uv1; gl_Position=u_mvp*vec4(a_pos,1.0); }",
+		"uniform sampler2D u_tex0; uniform sampler2D u_tex1; varying vec4 v_col; varying vec2 v_uv0; varying vec2 v_uv1;"
+		"void main(){ gl_FragColor=texture2D(u_tex0,v_uv0)*texture2D(u_tex1,v_uv1)*v_col*2.0; }");
+	g_gl1.u_mtex2x_mvp = glGetUniformLocation(g_gl1.prog_mtex2x, "u_mvp");
+	g_gl1.u_mtex2x_s0  = glGetUniformLocation(g_gl1.prog_mtex2x, "u_tex0");
+	g_gl1.u_mtex2x_s1  = glGetUniformLocation(g_gl1.prog_mtex2x, "u_tex1");
+
 	g_gl1.prog_lit = build_gl1_prog(
 		"attribute vec3 a_pos; attribute vec3 a_norm;"
 		"uniform mat4 u_mvp; uniform mat3 NormalMatrix;"
@@ -289,7 +341,12 @@ static void ensure_gl1_init(void)
 	g_gl1.u_lit_mcol = glGetUniformLocation(g_gl1.prog_lit, "MaterialColor");
 }
 
-static void prepare_ffp_prog(int lit, int tex2d, const float mat_rgba[4])
+static int gl1_is_mtex2x(void)
+{
+	return (g_gl1.tex_rgb_scale[0] > 1.5f || g_gl1.tex_rgb_scale[1] > 1.5f) ? 1 : 0;
+}
+
+static void prepare_ffp_prog(int lit, int tex0, int tex1, int mtex2x, const float mat_rgba[4])
 {
 	float mvp[16], nmat[9];
 	const float *mv = g_gl1.mv_stack[g_gl1.mv_top];
@@ -306,10 +363,22 @@ static void prepare_ffp_prog(int lit, int tex2d, const float mat_rgba[4])
 			    g_gl1.light_pos[1], g_gl1.light_pos[2], 1.0f);
 		glUniform4f(g_gl1.u_lit_mcol, mat_rgba[0], mat_rgba[1],
 			    mat_rgba[2], mat_rgba[3]);
-	} else if (tex2d) {
+	} else if (tex0 && tex1) {
+		if (mtex2x) {
+			glUseProgram(g_gl1.prog_mtex2x);
+			glUniformMatrix4fv(g_gl1.u_mtex2x_mvp, 1, 0, mvp);
+			glUniform1i(g_gl1.u_mtex2x_s0, 0);
+			glUniform1i(g_gl1.u_mtex2x_s1, 1);
+		} else {
+			glUseProgram(g_gl1.prog_mtex);
+			glUniformMatrix4fv(g_gl1.u_mtex_mvp, 1, 0, mvp);
+			glUniform1i(g_gl1.u_mtex_s0, 0);
+			glUniform1i(g_gl1.u_mtex_s1, 1);
+		}
+	} else if (tex0 || tex1) {
 		glUseProgram(g_gl1.prog_tex);
 		glUniformMatrix4fv(g_gl1.u_tex_mvp, 1, 0, mvp);
-		glUniform1i(g_gl1.u_tex_smp, 0);
+		glUniform1i(g_gl1.u_tex_smp, tex0 ? 0 : 1);
 	} else {
 		glUseProgram(g_gl1.prog_unlit);
 		glUniformMatrix4fv(g_gl1.u_unlit_mvp, 1, 0, mvp);
@@ -326,30 +395,44 @@ static GLenum normalize_gl1_mode(GLenum mode)
 }
 
 static void draw_vtx_batch(const struct gl1_vtx *verts, int first, int count,
-			   GLenum mode, int lit, int tex2d, const float mat_rgba[4])
+			   GLenum mode, int lit, int tex0, int tex1,
+			   int mtex2x, const float mat_rgba[4])
 {
 	const struct gl1_vtx *base = verts + first;
+	GLuint saved_vbo = g_gl1.bound_array_buf;
 
-	prepare_ffp_prog(lit, tex2d, mat_rgba);
+	if (saved_vbo != 0U)
+		vita_gles2_bind_buffer(GL_ARRAY_BUFFER, 0U);
+	prepare_ffp_prog(lit, tex0, tex1, mtex2x, mat_rgba);
 	glEnableVertexAttribArray(0);
 	glVertexAttribPointer(0, 3, GL_FLOAT, 0, sizeof(struct gl1_vtx), &base->x);
 	if (lit) {
 		glDisableVertexAttribArray(1);
 		glDisableVertexAttribArray(2);
+		glDisableVertexAttribArray(4);
 		glEnableVertexAttribArray(3);
 		glVertexAttribPointer(3, 3, GL_FLOAT, 0, sizeof(struct gl1_vtx), &base->nx);
 	} else {
 		glDisableVertexAttribArray(3);
 		glEnableVertexAttribArray(1);
 		glVertexAttribPointer(1, 4, GL_FLOAT, 0, sizeof(struct gl1_vtx), &base->r);
-		if (tex2d) {
+		if (tex0 || tex1) {
 			glEnableVertexAttribArray(2);
-			glVertexAttribPointer(2, 2, GL_FLOAT, 0, sizeof(struct gl1_vtx), &base->u);
+			glVertexAttribPointer(2, 2, GL_FLOAT, 0, sizeof(struct gl1_vtx),
+					      tex0 ? &base->u : &base->u1);
 		} else {
 			glDisableVertexAttribArray(2);
 		}
+		if (tex0 && tex1) {
+			glEnableVertexAttribArray(4);
+			glVertexAttribPointer(4, 2, GL_FLOAT, 0, sizeof(struct gl1_vtx), &base->u1);
+		} else {
+			glDisableVertexAttribArray(4);
+		}
 	}
 	vita_gles2_draw_arrays(normalize_gl1_mode(mode), 0, count);
+	if (saved_vbo != 0U)
+		vita_gles2_bind_buffer(GL_ARRAY_BUFFER, saved_vbo);
 }
 
 static void gl1_flush_batch(void)
@@ -360,7 +443,8 @@ static void gl1_flush_batch(void)
 		return;
 	g_gl1.batch_cnt = 0;
 	draw_vtx_batch(g_gl1.batch_buf, 0, cnt, GL_TRIANGLES,
-		       g_gl1.batch_lit, g_gl1.batch_tex2d, g_gl1.batch_mat);
+		       g_gl1.batch_lit, g_gl1.batch_tex2d0, g_gl1.batch_tex2d1,
+		       g_gl1.batch_mtex2x, g_gl1.batch_mat);
 }
 
 static float *cur_mat(void)
@@ -369,8 +453,11 @@ static float *cur_mat(void)
 	gl1_flush_batch();
 	if (g_gl1.mat_mode == GL_PROJECTION)
 		return g_gl1.pr_stack[g_gl1.pr_top];
-	if (g_gl1.mat_mode == GL_TEXTURE)
-		return g_gl1.tx_stack[g_gl1.tx_top];
+	if (g_gl1.mat_mode == GL_TEXTURE) {
+		int u = g_gl1.active_tex_unit;
+
+		return g_gl1.tx_stack[u][g_gl1.tx_top[u]];
+	}
 	return g_gl1.mv_stack[g_gl1.mv_top];
 }
 
@@ -380,7 +467,7 @@ VITA_GL_EXPORT const GLubyte *glGetString(GLenum name)
 	if (name == GL_VERSION)
 		return (const GLubyte *)"1.5 vita-sgx543 (SGX543MP4+)";
 	if (name == GL_EXTENSIONS)
-		return (const GLubyte *)"GL_ARB_texture_non_power_of_two";
+		return (const GLubyte *)"GL_ARB_multitexture GL_ARB_texture_env_combine GL_ARB_vertex_buffer_object GL_ARB_texture_non_power_of_two GL_EXT_texture_edge_clamp";
 	return vita_gles2_get_string(name);
 }
 
@@ -389,7 +476,7 @@ VITA_GL_EXPORT void glEnable(GLenum cap)
 	ensure_gl1_init();
 	gl1_flush_batch();
 	if (cap == GL_TEXTURE_2D) {
-		g_gl1.tex2d_en = 1;
+		g_gl1.tex2d_en[g_gl1.active_tex_unit] = 1;
 		return;
 	}
 	if (cap == GL_LIGHTING) {
@@ -404,7 +491,7 @@ VITA_GL_EXPORT void glDisable(GLenum cap)
 	ensure_gl1_init();
 	gl1_flush_batch();
 	if (cap == GL_TEXTURE_2D) {
-		g_gl1.tex2d_en = 0;
+		g_gl1.tex2d_en[g_gl1.active_tex_unit] = 0;
 		return;
 	}
 	if (cap == GL_LIGHTING) {
@@ -418,7 +505,7 @@ VITA_GL_EXPORT GLboolean glIsEnabled(GLenum cap)
 {
 	ensure_gl1_init();
 	if (cap == GL_TEXTURE_2D)
-		return g_gl1.tex2d_en ? 1 : 0;
+		return g_gl1.tex2d_en[g_gl1.active_tex_unit] ? 1 : 0;
 	if (cap == GL_LIGHTING)
 		return g_gl1.lighting_en ? 1 : 0;
 	return vita_gles2_is_enabled(cap);
@@ -550,29 +637,284 @@ VITA_GL_EXPORT void glGetTexImage(GLenum target, GLint level,
 
 VITA_GL_EXPORT void glTexEnvi(GLenum target, GLenum pname, GLint param)
 {
+	int u;
+
 	ensure_gl1_init();
+	u = g_gl1.active_tex_unit;
 	if (target == GL_TEXTURE_ENV && pname == GL_TEXTURE_ENV_MODE &&
-	    g_gl1.tex_env_mode != (GLenum)param) {
+	    g_gl1.tex_env_mode[u] != (GLenum)param) {
 		gl1_flush_batch();
-		g_gl1.tex_env_mode = (GLenum)param;
+		g_gl1.tex_env_mode[u] = (GLenum)param;
+		if ((GLenum)param != GL_COMBINE)
+			g_gl1.tex_rgb_scale[u] = 1.0f;
+	} else if (target == GL_TEXTURE_ENV && pname == GL_RGB_SCALE) {
+		float sc = (param >= 2) ? 2.0f : 1.0f;
+
+		if (g_gl1.tex_rgb_scale[u] != sc) {
+			gl1_flush_batch();
+			g_gl1.tex_rgb_scale[u] = sc;
+		}
 	}
 }
 
 VITA_GL_EXPORT void glTexEnvf(GLenum target, GLenum pname, GLfloat param)
 {
+	ensure_gl1_init();
+	if (target == GL_TEXTURE_ENV && pname == GL_RGB_SCALE) {
+		int u = g_gl1.active_tex_unit;
+		float sc = (param > 1.5f) ? 2.0f : 1.0f;
+
+		if (g_gl1.tex_rgb_scale[u] != sc) {
+			gl1_flush_batch();
+			g_gl1.tex_rgb_scale[u] = sc;
+		}
+		return;
+	}
 	glTexEnvi(target, pname, (GLint)param);
 }
 
 VITA_GL_EXPORT void glTexEnvfv(GLenum target, GLenum pname, const GLfloat *params)
 {
-	if (params && pname == GL_TEXTURE_ENV_MODE)
-		glTexEnvi(target, pname, (GLint)params[0]);
+	if (params)
+		glTexEnvf(target, pname, params[0]);
 }
 
 VITA_GL_EXPORT void glTexEnviv(GLenum target, GLenum pname, const GLint *params)
 {
-	if (params && pname == GL_TEXTURE_ENV_MODE)
+	if (params)
 		glTexEnvi(target, pname, params[0]);
+}
+
+VITA_GL_EXPORT void glActiveTexture(GLenum texture)
+{
+	int unit = (int)texture - (int)GL_TEXTURE0;
+
+	ensure_gl1_init();
+	if (unit < 0 || unit > 1)
+		unit = 0;
+	g_gl1.active_tex_unit = unit;
+	vita_gles2_active_texture(texture);
+}
+
+VITA_GL_EXPORT void glActiveTextureARB(GLenum texture)
+{
+	glActiveTexture(texture);
+}
+
+VITA_GL_EXPORT void glClientActiveTexture(GLenum texture)
+{
+	int unit = (int)texture - (int)GL_TEXTURE0;
+
+	ensure_gl1_init();
+	if (unit < 0 || unit > 1)
+		unit = 0;
+	g_gl1.client_tex_unit = unit;
+}
+
+VITA_GL_EXPORT void glClientActiveTextureARB(GLenum texture)
+{
+	glClientActiveTexture(texture);
+}
+
+VITA_GL_EXPORT void glMultiTexCoord2f(GLenum target, GLfloat s, GLfloat t)
+{
+	int unit = (int)target - (int)GL_TEXTURE0;
+
+	ensure_gl1_init();
+	if (unit < 0 || unit > 1)
+		unit = 0;
+	g_gl1.cur_uv[unit][0] = s;
+	g_gl1.cur_uv[unit][1] = t;
+}
+
+VITA_GL_EXPORT void glMultiTexCoord2fARB(GLenum target, GLfloat s, GLfloat t)
+{
+	glMultiTexCoord2f(target, s, t);
+}
+
+VITA_GL_EXPORT void glMultiTexCoord2fv(GLenum target, const GLfloat *v)
+{
+	if (v)
+		glMultiTexCoord2f(target, v[0], v[1]);
+}
+
+VITA_GL_EXPORT void glMultiTexCoord2fvARB(GLenum target, const GLfloat *v)
+{
+	if (v)
+		glMultiTexCoord2f(target, v[0], v[1]);
+}
+
+VITA_GL_EXPORT void glMultiTexCoord2d(GLenum target, GLdouble s, GLdouble t)
+{
+	glMultiTexCoord2f(target, (GLfloat)s, (GLfloat)t);
+}
+
+VITA_GL_EXPORT void glMultiTexCoord2dARB(GLenum target, GLdouble s, GLdouble t)
+{
+	glMultiTexCoord2f(target, (GLfloat)s, (GLfloat)t);
+}
+
+VITA_GL_EXPORT void glMultiTexCoord2dv(GLenum target, const GLdouble *v)
+{
+	if (v)
+		glMultiTexCoord2f(target, (GLfloat)v[0], (GLfloat)v[1]);
+}
+
+VITA_GL_EXPORT void glMultiTexCoord2dvARB(GLenum target, const GLdouble *v)
+{
+	if (v)
+		glMultiTexCoord2f(target, (GLfloat)v[0], (GLfloat)v[1]);
+}
+
+VITA_GL_EXPORT void glMultiTexCoord2i(GLenum target, GLint s, GLint t)
+{
+	glMultiTexCoord2f(target, (GLfloat)s, (GLfloat)t);
+}
+
+VITA_GL_EXPORT void glMultiTexCoord2iARB(GLenum target, GLint s, GLint t)
+{
+	glMultiTexCoord2f(target, (GLfloat)s, (GLfloat)t);
+}
+
+VITA_GL_EXPORT void glMultiTexCoord2s(GLenum target, short s, short t)
+{
+	glMultiTexCoord2f(target, (GLfloat)s, (GLfloat)t);
+}
+
+VITA_GL_EXPORT void glMultiTexCoord2sARB(GLenum target, short s, short t)
+{
+	glMultiTexCoord2f(target, (GLfloat)s, (GLfloat)t);
+}
+
+VITA_GL_EXPORT void glGenBuffers(GLsizei n, GLuint *buffers)
+{
+	vita_gles2_gen_buffers(n, buffers);
+}
+
+VITA_GL_EXPORT void glGenBuffersARB(GLsizei n, GLuint *buffers)
+{
+	vita_gles2_gen_buffers(n, buffers);
+}
+
+VITA_GL_EXPORT void glDeleteBuffers(GLsizei n, const GLuint *buffers)
+{
+	GLsizei i;
+
+	gl1_flush_batch();
+	if (buffers) {
+		for (i = 0; i < n; i++) {
+			if (g_gl1.bound_array_buf == buffers[i])
+				g_gl1.bound_array_buf = 0U;
+			if (g_gl1.bound_elem_buf == buffers[i])
+				g_gl1.bound_elem_buf = 0U;
+		}
+	}
+	vita_gles2_delete_buffers(n, buffers);
+}
+
+VITA_GL_EXPORT void glDeleteBuffersARB(GLsizei n, const GLuint *buffers)
+{
+	glDeleteBuffers(n, buffers);
+}
+
+VITA_GL_EXPORT void glBindBuffer(GLenum target, GLuint buffer)
+{
+	ensure_gl1_init();
+	gl1_flush_batch();
+	if (target == GL_ARRAY_BUFFER)
+		g_gl1.bound_array_buf = buffer;
+	else if (target == GL_ELEMENT_ARRAY_BUFFER)
+		g_gl1.bound_elem_buf = buffer;
+	vita_gles2_bind_buffer(target, buffer);
+}
+
+VITA_GL_EXPORT void glBindBufferARB(GLenum target, GLuint buffer)
+{
+	glBindBuffer(target, buffer);
+}
+
+VITA_GL_EXPORT void glBufferData(GLenum target, ptrdiff_t size,
+				 const void *data, GLenum usage)
+{
+	vita_gles2_buffer_data(target, size, data, usage);
+}
+
+VITA_GL_EXPORT void glBufferDataARB(GLenum target, ptrdiff_t size,
+				    const void *data, GLenum usage)
+{
+	vita_gles2_buffer_data(target, size, data, usage);
+}
+
+VITA_GL_EXPORT void glBufferSubData(GLenum target, ptrdiff_t offset,
+				    ptrdiff_t size, const void *data)
+{
+	vita_gles2_buffer_sub_data(target, offset, size, data);
+}
+
+VITA_GL_EXPORT void glBufferSubDataARB(GLenum target, ptrdiff_t offset,
+				       ptrdiff_t size, const void *data)
+{
+	vita_gles2_buffer_sub_data(target, offset, size, data);
+}
+
+VITA_GL_EXPORT void glGetBufferParameteriv(GLenum target, GLenum pname,
+					   GLint *params)
+{
+	vita_gles2_get_buffer_parameteriv(target, pname, params);
+}
+
+VITA_GL_EXPORT void glGetBufferParameterivARB(GLenum target, GLenum pname,
+					      GLint *params)
+{
+	vita_gles2_get_buffer_parameteriv(target, pname, params);
+}
+
+VITA_GL_EXPORT GLboolean glIsBuffer(GLuint buffer)
+{
+	return vita_gles2_is_buffer(buffer);
+}
+
+VITA_GL_EXPORT GLboolean glIsBufferARB(GLuint buffer)
+{
+	return vita_gles2_is_buffer(buffer);
+}
+
+VITA_GL_EXPORT void glGetIntegerv(GLenum pname, GLint *params)
+{
+	ensure_gl1_init();
+	if (!params)
+		return;
+	if (pname == GL_MAX_TEXTURE_UNITS) {
+		*params = 2;
+		return;
+	}
+	if (pname == GL_ACTIVE_TEXTURE) {
+		*params = (GLint)(GL_TEXTURE0 + (GLenum)g_gl1.active_tex_unit);
+		return;
+	}
+	if (pname == GL_CLIENT_ACTIVE_TEXTURE) {
+		*params = (GLint)(GL_TEXTURE0 + (GLenum)g_gl1.client_tex_unit);
+		return;
+	}
+	if (pname == GL_ARRAY_BUFFER_BINDING) {
+		*params = (GLint)g_gl1.bound_array_buf;
+		return;
+	}
+	if (pname == GL_ELEMENT_ARRAY_BUFFER_BINDING) {
+		*params = (GLint)g_gl1.bound_elem_buf;
+		return;
+	}
+	vita_gles2_get_integerv(pname, params);
+}
+
+VITA_GL_EXPORT void glGenerateMipmap(GLenum target)
+{
+	vita_gles2_generate_mipmap(target);
+}
+
+VITA_GL_EXPORT void glGenerateMipmapEXT(GLenum target)
+{
+	vita_gles2_generate_mipmap(target);
 }
 
 VITA_GL_EXPORT void glAlphaFunc(GLenum func, GLclampf ref)
@@ -626,6 +968,14 @@ VITA_GL_EXPORT void glPushMatrix(void)
 		memcpy(g_gl1.mv_stack[g_gl1.mv_top + 1],
 		       g_gl1.mv_stack[g_gl1.mv_top], 64);
 		g_gl1.mv_top++;
+	} else if (g_gl1.mat_mode == GL_TEXTURE) {
+		int u = g_gl1.active_tex_unit;
+
+		if (g_gl1.tx_top[u] < 3) {
+			memcpy(g_gl1.tx_stack[u][g_gl1.tx_top[u] + 1],
+			       g_gl1.tx_stack[u][g_gl1.tx_top[u]], 64);
+			g_gl1.tx_top[u]++;
+		}
 	}
 }
 
@@ -633,10 +983,16 @@ VITA_GL_EXPORT void glPopMatrix(void)
 {
 	ensure_gl1_init();
 	gl1_flush_batch();
-	if (g_gl1.mat_mode == GL_PROJECTION && g_gl1.pr_top > 0)
+	if (g_gl1.mat_mode == GL_PROJECTION && g_gl1.pr_top > 0) {
 		g_gl1.pr_top--;
-	else if (g_gl1.mat_mode == GL_MODELVIEW && g_gl1.mv_top > 0)
+	} else if (g_gl1.mat_mode == GL_MODELVIEW && g_gl1.mv_top > 0) {
 		g_gl1.mv_top--;
+	} else if (g_gl1.mat_mode == GL_TEXTURE) {
+		int u = g_gl1.active_tex_unit;
+
+		if (g_gl1.tx_top[u] > 0)
+			g_gl1.tx_top[u]--;
+	}
 }
 
 VITA_GL_EXPORT void glTranslatef(GLfloat x, GLfloat y, GLfloat z)
@@ -742,6 +1098,31 @@ VITA_GL_EXPORT void glMaterialfv(GLenum face, GLenum pname, const GLfloat *param
 	}
 }
 
+VITA_GL_EXPORT void glLightf(GLenum light, GLenum pname, GLfloat param)
+{
+	(void)light; (void)pname; (void)param;
+}
+
+VITA_GL_EXPORT void glMaterialf(GLenum face, GLenum pname, GLfloat param)
+{
+	(void)face; (void)pname; (void)param;
+}
+
+VITA_GL_EXPORT void glLightModelf(GLenum pname, GLfloat param)
+{
+	(void)pname; (void)param;
+}
+
+VITA_GL_EXPORT void glLightModelfv(GLenum pname, const GLfloat *params)
+{
+	(void)pname; (void)params;
+}
+
+VITA_GL_EXPORT void glClipPlanef(GLenum plane, const GLfloat *equation)
+{
+	(void)plane; (void)equation;
+}
+
 /* Immediate Mode Attributes & Vertices */
 VITA_GL_EXPORT void glColor4f(GLfloat r, GLfloat g, GLfloat b, GLfloat a)
 {
@@ -800,7 +1181,8 @@ VITA_GL_EXPORT void glNormal3fv(const GLfloat *v)
 VITA_GL_EXPORT void glTexCoord2f(GLfloat s, GLfloat t)
 {
 	ensure_gl1_init();
-	g_gl1.cur_uv[0] = s; g_gl1.cur_uv[1] = t;
+	g_gl1.cur_uv[0][0] = s;
+	g_gl1.cur_uv[0][1] = t;
 }
 
 VITA_GL_EXPORT void glTexCoord2d(GLdouble s, GLdouble t)
@@ -850,20 +1232,22 @@ VITA_GL_EXPORT void glVertex3f(GLfloat x, GLfloat y, GLfloat z)
 	v = &g_gl1.imm_buf[g_gl1.imm_cnt++];
 	v->x = x; v->y = y; v->z = z;
 	v->nx = g_gl1.cur_nrm[0]; v->ny = g_gl1.cur_nrm[1]; v->nz = g_gl1.cur_nrm[2];
-	if (g_gl1.tex2d_en &&
-	    (g_gl1.tex_env_mode == GL_REPLACE || g_gl1.tex_env_mode == GL_DECAL)) {
+	if (g_gl1.tex2d_en[0] &&
+	    (g_gl1.tex_env_mode[0] == GL_REPLACE || g_gl1.tex_env_mode[0] == GL_DECAL)) {
 		v->r = 1.0f;
 		v->g = 1.0f;
 		v->b = 1.0f;
-		v->a = (g_gl1.tex_env_mode == GL_REPLACE) ? 1.0f : g_gl1.cur_col[3];
+		v->a = (g_gl1.tex_env_mode[0] == GL_REPLACE) ? 1.0f : g_gl1.cur_col[3];
 	} else {
 		v->r = g_gl1.cur_col[0];
 		v->g = g_gl1.cur_col[1];
 		v->b = g_gl1.cur_col[2];
 		v->a = g_gl1.cur_col[3];
 	}
-	v->u = g_gl1.cur_uv[0];
-	v->v = g_gl1.cur_uv[1];
+	v->u = g_gl1.cur_uv[0][0];
+	v->v = g_gl1.cur_uv[0][1];
+	v->u1 = g_gl1.cur_uv[1][0];
+	v->v1 = g_gl1.cur_uv[1][1];
 }
 
 VITA_GL_EXPORT void glVertex3fv(const GLfloat *v)
@@ -912,7 +1296,8 @@ static void append_imm_to_batch(GLenum mode, const struct gl1_vtx *src, int cnt)
 	default:
 		gl1_flush_batch();
 		draw_vtx_batch(src, 0, cnt, mode, g_gl1.lighting_en,
-			       g_gl1.tex2d_en, g_gl1.mat_diffuse);
+			       g_gl1.tex2d_en[0], g_gl1.tex2d_en[1],
+			       gl1_is_mtex2x(), g_gl1.mat_diffuse);
 		return;
 	}
 
@@ -921,7 +1306,9 @@ static void append_imm_to_batch(GLenum mode, const struct gl1_vtx *src, int cnt)
 
 	if (g_gl1.batch_cnt > 0 &&
 	    (g_gl1.batch_lit != g_gl1.lighting_en ||
-	     g_gl1.batch_tex2d != g_gl1.tex2d_en ||
+	     g_gl1.batch_tex2d0 != g_gl1.tex2d_en[0] ||
+	     g_gl1.batch_tex2d1 != g_gl1.tex2d_en[1] ||
+	     g_gl1.batch_mtex2x != gl1_is_mtex2x() ||
 	     (g_gl1.lighting_en &&
 	      memcmp(g_gl1.batch_mat, g_gl1.mat_diffuse, 16) != 0) ||
 	     g_gl1.batch_cnt + tri_verts > MAX_BATCH_VERTS)) {
@@ -930,13 +1317,16 @@ static void append_imm_to_batch(GLenum mode, const struct gl1_vtx *src, int cnt)
 
 	if (tri_verts > MAX_BATCH_VERTS) {
 		draw_vtx_batch(src, 0, cnt, mode, g_gl1.lighting_en,
-			       g_gl1.tex2d_en, g_gl1.mat_diffuse);
+			       g_gl1.tex2d_en[0], g_gl1.tex2d_en[1],
+			       gl1_is_mtex2x(), g_gl1.mat_diffuse);
 		return;
 	}
 
 	if (g_gl1.batch_cnt == 0) {
 		g_gl1.batch_lit = g_gl1.lighting_en;
-		g_gl1.batch_tex2d = g_gl1.tex2d_en;
+		g_gl1.batch_tex2d0 = g_gl1.tex2d_en[0];
+		g_gl1.batch_tex2d1 = g_gl1.tex2d_en[1];
+		g_gl1.batch_mtex2x = gl1_is_mtex2x();
 		memcpy(g_gl1.batch_mat, g_gl1.mat_diffuse, 16);
 	}
 
@@ -1089,7 +1479,7 @@ VITA_GL_EXPORT void glCallList(GLuint list)
 		struct gl1_dlist_batch *b = &dl->batches[i];
 
 		draw_vtx_batch(dl->verts, b->first, b->count, b->mode,
-			       b->lit, 0, b->mat_rgba);
+			       b->lit, 0, 0, 0, b->mat_rgba);
 	}
 }
 
@@ -1114,7 +1504,7 @@ VITA_GL_EXPORT void glEnableClientState(GLenum cap)
 	gl1_flush_batch();
 	if (cap == GL_VERTEX_ARRAY) g_gl1.ca_vtx_en = 1;
 	else if (cap == GL_COLOR_ARRAY) g_gl1.ca_col_en = 1;
-	else if (cap == GL_TEXTURE_COORD_ARRAY) g_gl1.ca_uv_en = 1;
+	else if (cap == GL_TEXTURE_COORD_ARRAY) g_gl1.ca_uv_en[g_gl1.client_tex_unit] = 1;
 	else if (cap == GL_NORMAL_ARRAY) g_gl1.ca_nrm_en = 1;
 }
 
@@ -1123,35 +1513,48 @@ VITA_GL_EXPORT void glDisableClientState(GLenum cap)
 	gl1_flush_batch();
 	if (cap == GL_VERTEX_ARRAY) g_gl1.ca_vtx_en = 0;
 	else if (cap == GL_COLOR_ARRAY) g_gl1.ca_col_en = 0;
-	else if (cap == GL_TEXTURE_COORD_ARRAY) g_gl1.ca_uv_en = 0;
+	else if (cap == GL_TEXTURE_COORD_ARRAY) g_gl1.ca_uv_en[g_gl1.client_tex_unit] = 0;
 	else if (cap == GL_NORMAL_ARRAY) g_gl1.ca_nrm_en = 0;
 }
 
 VITA_GL_EXPORT void glVertexPointer(GLint sz, GLenum t, GLsizei st, const void *p)
 {
 	g_gl1.ca_vtx_sz = sz; g_gl1.ca_vtx_type = t; g_gl1.ca_vtx_st = st; g_gl1.ca_vtx_p = p;
+	g_gl1.ca_vtx_vbo = g_gl1.bound_array_buf;
 }
 
 VITA_GL_EXPORT void glColorPointer(GLint sz, GLenum t, GLsizei st, const void *p)
 {
 	g_gl1.ca_col_sz = sz; g_gl1.ca_col_type = t; g_gl1.ca_col_st = st; g_gl1.ca_col_p = p;
+	g_gl1.ca_col_vbo = g_gl1.bound_array_buf;
 }
 
 VITA_GL_EXPORT void glTexCoordPointer(GLint sz, GLenum t, GLsizei st, const void *p)
 {
-	g_gl1.ca_uv_sz = sz; g_gl1.ca_uv_type = t; g_gl1.ca_uv_st = st; g_gl1.ca_uv_p = p;
+	int u = g_gl1.client_tex_unit;
+
+	g_gl1.ca_uv_sz[u] = sz; g_gl1.ca_uv_type[u] = t; g_gl1.ca_uv_st[u] = st; g_gl1.ca_uv_p[u] = p;
+	g_gl1.ca_uv_vbo[u] = g_gl1.bound_array_buf;
 }
 
 VITA_GL_EXPORT void glNormalPointer(GLenum t, GLsizei st, const void *p)
 {
 	g_gl1.ca_nrm_type = t; g_gl1.ca_nrm_st = st; g_gl1.ca_nrm_p = p;
+	g_gl1.ca_nrm_vbo = g_gl1.bound_array_buf;
 }
 
 static void setup_client_arrays(void)
 {
 	int lit = (g_gl1.lighting_en && g_gl1.ca_nrm_en);
+	int tex0 = g_gl1.tex2d_en[0];
+	int tex1 = g_gl1.tex2d_en[1];
+	GLuint cur_vbo = g_gl1.bound_array_buf;
 
-	prepare_ffp_prog(lit, g_gl1.tex2d_en, g_gl1.mat_diffuse);
+	prepare_ffp_prog(lit, tex0, tex1, gl1_is_mtex2x(), g_gl1.mat_diffuse);
+	if (cur_vbo != g_gl1.ca_vtx_vbo) {
+		vita_gles2_bind_buffer(GL_ARRAY_BUFFER, g_gl1.ca_vtx_vbo);
+		cur_vbo = g_gl1.ca_vtx_vbo;
+	}
 	glEnableVertexAttribArray(0);
 	glVertexAttribPointer(0, g_gl1.ca_vtx_sz ? g_gl1.ca_vtx_sz : 3,
 			      g_gl1.ca_vtx_type ? g_gl1.ca_vtx_type : GL_FLOAT,
@@ -1159,43 +1562,79 @@ static void setup_client_arrays(void)
 	if (lit) {
 		glDisableVertexAttribArray(1);
 		glDisableVertexAttribArray(2);
+		glDisableVertexAttribArray(4);
+		if (cur_vbo != g_gl1.ca_nrm_vbo) {
+			vita_gles2_bind_buffer(GL_ARRAY_BUFFER, g_gl1.ca_nrm_vbo);
+			cur_vbo = g_gl1.ca_nrm_vbo;
+		}
 		glEnableVertexAttribArray(3);
 		glVertexAttribPointer(3, 3,
 				      g_gl1.ca_nrm_type ? g_gl1.ca_nrm_type : GL_FLOAT,
 				      1, g_gl1.ca_nrm_st, g_gl1.ca_nrm_p);
 	} else {
 		glDisableVertexAttribArray(3);
-		if (g_gl1.ca_col_en && g_gl1.ca_col_p) {
+		if (g_gl1.ca_col_en && (g_gl1.ca_col_p || g_gl1.ca_col_vbo != 0U)) {
 			GLboolean norm = (g_gl1.ca_col_type == GL_UNSIGNED_BYTE) ? 1 : 0;
 
+			if (cur_vbo != g_gl1.ca_col_vbo) {
+				vita_gles2_bind_buffer(GL_ARRAY_BUFFER, g_gl1.ca_col_vbo);
+				cur_vbo = g_gl1.ca_col_vbo;
+			}
 			glEnableVertexAttribArray(1);
 			glVertexAttribPointer(1, g_gl1.ca_col_sz ? g_gl1.ca_col_sz : 4,
 					      g_gl1.ca_col_type ? g_gl1.ca_col_type : GL_FLOAT,
 					      norm, g_gl1.ca_col_st, g_gl1.ca_col_p);
 		} else {
 			glDisableVertexAttribArray(1);
-			if (g_gl1.tex2d_en &&
-			    (g_gl1.tex_env_mode == GL_REPLACE || g_gl1.tex_env_mode == GL_DECAL))
+			if (tex0 &&
+			    (g_gl1.tex_env_mode[0] == GL_REPLACE || g_gl1.tex_env_mode[0] == GL_DECAL))
 				glVertexAttrib4f(1, 1.0f, 1.0f, 1.0f, 1.0f);
 			else
 				glVertexAttrib4f(1, g_gl1.cur_col[0], g_gl1.cur_col[1],
 						 g_gl1.cur_col[2], g_gl1.cur_col[3]);
 		}
-		if (g_gl1.tex2d_en && g_gl1.ca_uv_en && g_gl1.ca_uv_p) {
-			glEnableVertexAttribArray(2);
-			glVertexAttribPointer(2, g_gl1.ca_uv_sz ? g_gl1.ca_uv_sz : 2,
-					      g_gl1.ca_uv_type ? g_gl1.ca_uv_type : GL_FLOAT,
-					      0, g_gl1.ca_uv_st, g_gl1.ca_uv_p);
+		if ((tex0 || tex1)) {
+			int u_main = tex0 ? 0 : 1;
+
+			if (g_gl1.ca_uv_en[u_main] &&
+			    (g_gl1.ca_uv_p[u_main] || g_gl1.ca_uv_vbo[u_main] != 0U)) {
+				if (cur_vbo != g_gl1.ca_uv_vbo[u_main]) {
+					vita_gles2_bind_buffer(GL_ARRAY_BUFFER, g_gl1.ca_uv_vbo[u_main]);
+					cur_vbo = g_gl1.ca_uv_vbo[u_main];
+				}
+				glEnableVertexAttribArray(2);
+				glVertexAttribPointer(2, g_gl1.ca_uv_sz[u_main] ? g_gl1.ca_uv_sz[u_main] : 2,
+						      g_gl1.ca_uv_type[u_main] ? g_gl1.ca_uv_type[u_main] : GL_FLOAT,
+						      0, g_gl1.ca_uv_st[u_main], g_gl1.ca_uv_p[u_main]);
+			} else {
+				glDisableVertexAttribArray(2);
+			}
+			if (tex0 && tex1 && g_gl1.ca_uv_en[1] &&
+			    (g_gl1.ca_uv_p[1] || g_gl1.ca_uv_vbo[1] != 0U)) {
+				if (cur_vbo != g_gl1.ca_uv_vbo[1]) {
+					vita_gles2_bind_buffer(GL_ARRAY_BUFFER, g_gl1.ca_uv_vbo[1]);
+					cur_vbo = g_gl1.ca_uv_vbo[1];
+				}
+				glEnableVertexAttribArray(4);
+				glVertexAttribPointer(4, g_gl1.ca_uv_sz[1] ? g_gl1.ca_uv_sz[1] : 2,
+						      g_gl1.ca_uv_type[1] ? g_gl1.ca_uv_type[1] : GL_FLOAT,
+						      0, g_gl1.ca_uv_st[1], g_gl1.ca_uv_p[1]);
+			} else {
+				glDisableVertexAttribArray(4);
+			}
 		} else {
 			glDisableVertexAttribArray(2);
+			glDisableVertexAttribArray(4);
 		}
 	}
+	if (cur_vbo != g_gl1.bound_array_buf)
+		vita_gles2_bind_buffer(GL_ARRAY_BUFFER, g_gl1.bound_array_buf);
 }
 
 VITA_GL_EXPORT void glDrawArrays(GLenum mode, GLint first, GLsizei count)
 {
 	gl1_flush_batch();
-	if (g_gl1.ca_vtx_en && g_gl1.ca_vtx_p) {
+	if (g_gl1.ca_vtx_en && (g_gl1.ca_vtx_p || g_gl1.ca_vtx_vbo != 0U)) {
 		setup_client_arrays();
 		vita_gles2_draw_arrays(normalize_gl1_mode(mode), first, count);
 		return;
@@ -1207,7 +1646,7 @@ VITA_GL_EXPORT void glDrawElements(GLenum mode, GLsizei count, GLenum type,
 				   const void *indices)
 {
 	gl1_flush_batch();
-	if (g_gl1.ca_vtx_en && g_gl1.ca_vtx_p) {
+	if (g_gl1.ca_vtx_en && (g_gl1.ca_vtx_p || g_gl1.ca_vtx_vbo != 0U)) {
 		setup_client_arrays();
 		vita_gles2_draw_elements(normalize_gl1_mode(mode), count, type, indices);
 		return;

@@ -107,29 +107,27 @@ To reach the standard where an end user can run `apk add <any-3d-app>` (games, e
 
 ### Pillar 1: Zero-Copy X11 `DRI2`/`DRI3` Presentation & Hardware Cursor (Direct Scanout Completed in `BETA24`)
 1. **Direct CDRAM-to-CDRAM Window Blit (DONE - `97.95 FPS`):** Direct CDRAM render-BO -> Xorg screen `PTLA_BLIT` via `DRM_PRIME` with Xorg `Composite` disabled (`is_scr=1`).
-2. **Decouple 2D & 3D Locks + Remove Sync X11 Round-Trips (Remaining):** Separate `ptla_lock` from 3D command preparation and cache window dimensions via X11 `ConfigureNotify` events instead of calling `XGetGeometry` every frame.
+2. **Async X11 Swap (DONE) & Lock Decoupling (Optional):** `vita_egl.c` presents via async `present_fd` without per-frame `XGetGeometry`/`XSync` round-trips; splitting `ptla_lock` from 3D command preparation remains optional.
 3. **Hardware X11 Cursor Plane (Remaining):** Route Xorg's cursor (`xf86_cursors` in `vita_drv.so`) to an IFTU hardware overlay plane (or cap `vita-input-mapper` `EV_REL` emission to `60 Hz`).
 
-### Pillar 2: Real GLSL ES 1.00 -> SGX543 USSE Compiler + `gl4es` Desktop OpenGL 2.1
-1. **Bundle `gl4es` as `/usr/local/lib/libGL.so.1`:** `gl4es` translates full Desktop OpenGL 1.5 / 2.1 (`GL_ARB_multitexture`, `GL_ARB_texture_env_combine` `RGB_SCALE=2x`, `GL_ARB_vertex_buffer_object`, display lists, `glGenerateMipmap`, fog, user clip planes, and shader-based `GL_ALPHA_TEST` `discard`) directly onto OpenGL ES 2.0. This removes the need for `-noglsl -nomtex -novbo -nowarpmipmaps` on Desktop GL games (`quakespasm`, `neverball`, `extremetuxracer`, `foobillard++`, `minetest`).
-2. **Real GLSL ES 1.00 Compiler in `libGLESv2.so.2`:** Replace pattern-matched shaders in [`tools/vita-gles/vita_gles2.c`](tools/vita-gles/vita_gles2.c) with a clean GLSL ES 1.00 tokenizer/parser -> SSA -> SGX543 USSE code generator (emitting `FMAD`, `FADD`, `FMUL`, `FRC`, `FRSQ`, `FSOP`, `SMP2D` across `TEX0..TEX3`, `ATST` discard, and dynamic PDS `DOUTI`/`DOUTT` descriptors) so both `gl4es`-generated shaders and native GLES2 apps (`glmark2-es2`, `RetroArch`, `SDL2`, `mpv --vo=gpu`, `WebKitGTK`) execute natively on hardware.
+### Pillar 2: Real GLSL ES 1.00 -> SGX543 USSE Compiler + Desktop OpenGL 1.5 (`libGL.so.1`)
+1. **Desktop OpenGL 1.5 Multitexturing, Texture Env Combine & VBOs (M4B - Implemented in `vita_gl1.c`):** Added `GL_ARB_multitexture`, `GL_ARB_texture_env_combine` (`GL_RGB_SCALE=2.0`), and `GL_ARB_vertex_buffer_object` directly in [`tools/vita-gles/vita_gl1.c`](tools/vita-gles/vita_gl1.c) via `vita_gles2_*` bridge calls, allowing `vita-quake` to run without `-nomtex` or `-novbo`.
+2. **Core GLSL ES 1.00 -> SGX543 USSE2 Fragment Compiler (DONE & Expanded in M4B):** Implemented `tools/vita-gles/vita_glsl_usse.c` + 12 KB per-scene multi-shader USSE pool (`SGX_3D_USSE_CUSTOM_OFF = 0x5000`, `3072` dwords) emitting `PHAS`, `LIMM`, `VMAD` (`s0_comp=w0[18]`, `s1_comp=w0[20]`, `s2_comp=w1[13]`), `VPCKUNPCK`, all 6 `SOP2` blend variants, `sa0..sa3` scalar uniforms, and algebraic built-ins (`reflect`, `smoothstep`, `pow`, `cross`, `saturate`, plus constant-folded `abs`/`min`/`max`/`floor`/`fract`/`length`/`distance`); remaining (M4C): GLSL `discard`/`ATST`.
 
-### Pillar 3: Complete SGX543 3D Pipeline State (`ZLS` Load/Store DONE, MTE Clipping, Multitexture, Punchthrough & Stencil)
+### Pillar 3: Complete SGX543 3D Pipeline State (`ZLS`, Frustum Clipping, 2-Unit 1x/2x TBDR Multitexture & Punchthrough Plumbing)
 1. **Hardware `ZLS` Depth Load + Store (`VITA_SUBMIT_3D_DEPTH_LOAD | DEPTH_STORE` - DONE):** Wired `EUR_CR_ISP_ZLSCTL` (`0x00004002U` load / `0x00140000U` store), `EUR_CR_ISP_ZLOAD_BASE` (`0x0484`), and `EUR_CR_ISP_ZSTORE_BASE` (`0x0488`) in `vita_drm.c` with `EUR_CR_ISP_BGOBJ = 0x00000300U` and `EUR_CR_BIF_ZLS_REQ_BASE = 0U`.
-2. **Near-Plane (`w <= 0`) Homogeneous Clipping:** Enable SGX543 MTE homogeneous clipping (`EURASIA_TAOBJCTRL_CLIPENABLE`) and Sutherland-Hodgman `w >= w_near` clipping for camera-straddling triangles so large indoor BSP/voxel worlds render every wall, floor, and ceiling accurately.
-3. **4-Unit Multitexturing (`DOUTT[0..3]`):** Allow up to 4 bound CDRAM textures per draw in `struct drm_vita_3d_cmd` for single-pass diffuse + lightmap + fullbright + detail rendering.
-4. **True `PASSTYPE_PUNCHTHROUGH` (`ATST`) & 8-Bit Stencil (`EURASIA_ISPC`):** Discard alpha-tested fragments before ISP depth write so transparent foliage/grates never punch invisible Z holes, and expose 8-bit hardware stencil (`glStencilFunc`/`glStencilOp`) for shadows and UI clipping.
+2. **Near-Plane (`w <= 0`) Homogeneous Clipping (M4A):** Implemented 3-plane homogeneous frustum clipping in `vita_gles2.c` (`clip_tri_homogeneous`, handling `w < 0` camera-straddling triangles cleanly).
+3. **2-Unit 1x & 2x Overbright Multitexturing (M4A/M4B - On-Chip TBDR 2-Draw `SOP2 MODULATE` / `MODULATE_2X`):** `vita_drm.c` transparently expands `VITA_3D_EXT_TEX1_EN` draws into two on-chip TBDR passes (`TEX0` then `TEX1` using `TC2 = 0x0C00F902U` with `sgx543_usse_p4_tex_modulate` at `+0x0980U`, or `sgx543_usse_p4_tex_modulate_2x` at `+0x0900U` when `VITA_3D_EXT_TEX1_MOD2X` is set).
+4. **`TAGWRITEDIS` + `PASSTYPE_PUNCHTHROUGH` + S8 ZLS Plumbing (M4A) & 8-Bit Stencil / `ATST` (M4C):** Wired `TAGWRITEDIS` (`1 << 21`), `PASSTYPE_PUNCHTHROUGH` (`2 << 25`), and S8 ZLS load/store UAPI (`VITA_SUBMIT_3D_CMD_EXT`); SGX543 rev-216 `ISPA`/`ISPB` 8-bit stencil bits and USSE `ATST` alpha discard remain for Milestone 4C.
 5. **Mipmaps & NPOT `GL_REPEAT`:** Support mipmap levels in `glTexImage2D` / `glGenerateMipmap` (`DOUTT` mip filter) and handle non-power-of-two `GL_REPEAT` textures cleanly.
 
-### Pillar 4: Virtualized 3D Memory via SGX BIF MMU (`256+ MB` Texture Address Space)
-- SGX543's 2-level BIF MMU already supports mapping cache-consistent system DRAM (`SGX_MMU_PTE_CACHECONSISTENT`, proven by `SGX_VA_UPLOAD_BUF` at `0x50000000`).
-- Keep render targets and hot textures in the fast **56 MB CDRAM 3D Heap**, and automatically spill/map cold textures from system DRAM into SGX VA `0x60000000..0x7FFFFFFF` so memory-heavy Alpine 3D games (`Minetest`, `SuperTuxKart`, HD texture packs) never fail `glTexImage2D`.
+### Pillar 4: Virtualized 3D Memory via SGX BIF MMU (`256 MB` DRAM Texture Address Space - DONE & Hardware-Verified)
+- Added a 256 MB BIF MMU DRAM heap (`0x60000000..0x6FFFFFFF`, `VITA_GEM_CREATE_DRAM`, 64 lazy coherent page tables) alongside the 56 MB CDRAM heap (`312 MB` total GPU memory).
+- Automatic texture overflow to DRAM and FBO DRAM->CDRAM migration verified on silicon in `vita-drm-test --3d` (`DRAM_Tex=0xffff00ff`, `DRAM_Heap=256/256 MB free`) and `VITA_GL_FORCE_DRAM_TEX=1 vita-gpu gl`.
 
-### Pillar 5: Complete Standard Library & `EGLImage` / `GLESv1_CM` Surface
-- Provide `libGLESv1_CM.so.1` alongside `libGLESv2.so.2` and `libGL.so.1`.
-- Implement `EGL_KHR_image_base` + `EGL_EXT_image_dma_buf_import` so GStreamer (`libgstgl`), FFmpeg, `mpv`, and `WebKitGTK` import decoded video frames zero-copy without CPU conversion.
-- Ensure default X11 visual IDs match without requiring `SDL_VIDEO_GL_DRIVER` environment overrides.
+### Pillar 5: Complete Standard Library & `EGLImage` / `GLESv1_CM` Surface (DONE & Hardware-Verified)
+- Implemented and verified `libGLESv1_CM.so.1`, `EGL_KHR_image_base`, `EGL_KHR_image`, `EGL_EXT_image_dma_buf_import`, `GL_OES_EGL_image`, `GL_OES_EGL_image_external`, and `glEGLImageTargetTexture2DOES` zero-copy on physical hardware in `vita-gpu gl` (`dmabuf=(0,220,240)`).
 
-### Pillar 6: Zero-Config Vita Controller Auto-Mapping & Mouse Auto-Yield
-1. **Session-Wide SDL2 Gamepad Config:** Set `SDL_JOYSTICK_DISABLE_UDEV=1`, `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1`, and `SDL_GAMECONTROLLERCONFIG` for `"PlayStation Vita Buttons (Syscon)"` globally in `/etc/profile.d/` inside the Alpine desktop container so any newly `apk add`-ed SDL2 / GLFW / RetroArch game recognizes the Vita twin sticks, triggers, D-pad, and face buttons automatically.
-2. **Automatic `vita-input-mapper` Coexistence:** Update `vita-input-mapper` to detect when a game process opens the `vita-buttons` evdev node (or enters `_NET_WM_STATE_FULLSCREEN`) and automatically pause desktop mouse-cursor emulation until the game closes, eliminating manual wrapper scripts.
+### Pillar 6: Zero-Config Vita Controller Auto-Mapping & Mouse Auto-Yield (DONE)
+1. **Session-Wide SDL2 Gamepad Config:** `/etc/profile.d/vita-gpu.sh` exports `SDL_JOYSTICK_DISABLE_UDEV=1` and `SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1` (paired with `alpine-desktop`/`alpine-chroot` library sync) so SDL2 games recognize `"PlayStation Vita Buttons (Syscon)"` automatically.
+2. **Automatic `vita-input-mapper` Coexistence:** `vita-input-mapper` implements automatic mouse/key auto-yield (`buttons_used_by_game()`) whenever a game opens the `vita-buttons` evdev node.

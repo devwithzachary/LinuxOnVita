@@ -226,6 +226,8 @@ struct drm_gem_close {
 #define VITA_PARAM_3D_HEAP_TOTAL	12
 #define VITA_PARAM_3D_HEAP_FREE		13
 #define VITA_PARAM_3D_SUBMITS		14
+#define VITA_PARAM_DRAM_HEAP_TOTAL	15
+#define VITA_PARAM_DRAM_HEAP_FREE	16
 
 #define VITA_PTLA_FMT_RGB565		0x03U
 #define VITA_PTLA_FMT_ARGB8888		0x06U
@@ -387,6 +389,9 @@ typedef char vita_3d_draw_sz_chk[(sizeof(struct drm_vita_3d_draw) == 168U) ? 1 :
 /* Phase 3 UAPI: Dynamic 56 MB CDRAM 3D GEM Heap, GPU DVFS, Multi-Draw & Fences */
 #define VITA_GEM_BO_SCANOUT		1U
 #define VITA_GEM_BO_3D_HEAP		2U
+#define VITA_GEM_BO_DRAM		3U
+
+#define VITA_GEM_CREATE_DRAM		(1U << 0)
 
 struct drm_vita_gem_create {
 	uint64_t size;
@@ -426,6 +431,8 @@ struct drm_vita_set_gpu_clk {
 #define VITA_3D_CMD_DCMP_SHIFT		12U
 #define VITA_3D_CMD_DCMP_MASK		(7U << 12)
 #define VITA_3D_CMD_USE_DCMP		(1U << 15)
+#define VITA_3D_CMD_FRAG_OFF_SHIFT	16U
+#define VITA_3D_CMD_FRAG_OFF_MASK	(0x7FFU << 16)
 
 #define VITA_3D_BLEND_MODULATE		3U
 #define VITA_3D_BLEND_MODULATE_2X	4U
@@ -453,10 +460,53 @@ struct drm_vita_3d_cmd {
 	uint32_t mvp[16];
 };
 
+#define VITA_3D_EXT_TEX1_EN		(1U << 0)
+#define VITA_3D_EXT_TEX1_LINEAR		(1U << 1)
+#define VITA_3D_EXT_TEX1_CLAMP		(1U << 2)
+#define VITA_3D_EXT_MTEX_UV1		(1U << 3)
+#define VITA_3D_EXT_STENCIL_EN		(1U << 4)
+#define VITA_3D_EXT_COLOR_MASK_DIS	(1U << 5)
+#define VITA_3D_EXT_PUNCHTHROUGH	(1U << 6)
+#define VITA_3D_EXT_TEX1_MOD2X		(1U << 7)
+
+struct drm_vita_3d_vertex_mtex {
+	uint32_t x, y, z;
+	uint32_t r, g, b, a;
+	uint32_t u0, v0;
+	uint32_t u1, v1;
+};
+
+struct drm_vita_3d_cmd_ext {
+	struct drm_vita_3d_cmd base;
+	uint32_t tex1_handle;
+	uint32_t tex1_offset;
+	uint32_t tex1_stride;
+	uint32_t tex1_width;
+	uint32_t tex1_height;
+	uint32_t tex1_fmt;
+	uint32_t ext_flags;
+	uint8_t  stencil_ref;
+	uint8_t  stencil_cmp_mask;
+	uint8_t  stencil_write_mask;
+	uint8_t  stencil_func;
+	uint8_t  stencil_sfail;
+	uint8_t  stencil_dpfail;
+	uint8_t  stencil_dppass;
+	uint8_t  pad0;
+	uint32_t alpha_ref;
+	uint32_t pad1;
+};
+
 #define VITA_SUBMIT_3D_DEPTH_STORE	(1U << 1)
 #define VITA_SUBMIT_3D_IN_FENCE		(1U << 2)
 #define VITA_SUBMIT_3D_OUT_FENCE	(1U << 3)
 #define VITA_SUBMIT_3D_DEPTH_LOAD	(1U << 4)
+#define VITA_SUBMIT_3D_CMD_EXT		(1U << 5)
+#define VITA_SUBMIT_3D_STENCIL_CLEAR	(1U << 6)
+#define VITA_SUBMIT_3D_STENCIL_LOAD	(1U << 7)
+#define VITA_SUBMIT_3D_STENCIL_STORE	(1U << 8)
+#define VITA_SUBMIT_3D_CLEAR_STENCIL_SHIFT 24U
+#define VITA_SUBMIT_3D_CLEAR_STENCIL_MASK  (0xFFU << 24)
 
 #ifndef DRM_RDWR
 #define DRM_RDWR O_RDWR
@@ -625,7 +675,8 @@ static void destroy_dumb_fb(int fd, struct dumb_buf *b)
 	memset(b, 0, sizeof(*b));
 }
 
-static int create_heap_bo(int fd, uint64_t size, uint32_t align, struct vita_heap_bo *bo)
+static int create_heap_bo_flags(int fd, uint64_t size, uint32_t align,
+				uint32_t flags, struct vita_heap_bo *bo)
 {
 	struct drm_vita_gem_create creq;
 
@@ -633,6 +684,7 @@ static int create_heap_bo(int fd, uint64_t size, uint32_t align, struct vita_hea
 	memset(&creq, 0, sizeof(creq));
 	creq.size = size;
 	creq.align = align;
+	creq.flags = flags;
 	if (xioctl(fd, DRM_IOCTL_VITA_GEM_CREATE, &creq) < 0) {
 		perror("DRM_IOCTL_VITA_GEM_CREATE");
 		return -1;
@@ -652,6 +704,11 @@ static int create_heap_bo(int fd, uint64_t size, uint32_t align, struct vita_hea
 		return -1;
 	}
 	return 0;
+}
+
+static int create_heap_bo(int fd, uint64_t size, uint32_t align, struct vita_heap_bo *bo)
+{
+	return create_heap_bo_flags(fd, size, align, 0U, bo);
 }
 
 static void destroy_heap_bo(int fd, struct vita_heap_bo *bo)
@@ -2551,6 +2608,490 @@ prime_done:
 	}
 
 	/*
+	 * Stage 3g (Phase 5): Virtualized BIF MMU DRAM Texture + 12 KB Multi-Shader USSE Pool
+	 */
+	{
+		static const struct drm_vita_3d_vertex quad_vtx[4] = {
+			{ -1.0f,  1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f },
+			{  1.0f,  1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f },
+			{  1.0f, -1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
+			{ -1.0f, -1.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 1.0f },
+		};
+		static const uint16_t quad_idx[6] = { 0, 1, 2, 0, 2, 3 };
+		/* Two distinct USSE fragment shaders packed into 1 submission (28 dwords) */
+		static const uint32_t multi_usse[28] = {
+			/* Shader 0 (inst_off = 0): standard vtxcol * frag_rgba */
+			0x00000000U, 0xFA440700U, 0x00800000U, 0xFCA00000U,
+			0xC0000002U, 0x00800084U, 0xC0140002U, 0x00800104U,
+			0xC0401042U, 0x00800084U, 0xC0541042U, 0x00800104U,
+			0x001D8002U, 0x40840C3DU,
+			/* Shader 1 (inst_off = 7): channel-swapped custom_usse_swap */
+			0x00000000U, 0xFA440700U, 0x00800000U, 0xFCA00000U,
+			0xC0000002U, 0x00800084U, 0xC0140002U, 0x00800104U,
+			0xC0401042U, 0x00800084U, 0xC0541042U, 0x00800104U,
+			0x001D8100U, 0x40840C3DU,
+		};
+		struct vita_heap_bo dram_tex, m_vbo, m_ibo;
+		struct drm_vita_gem_info ginfo;
+		struct drm_vita_3d_cmd cmds[3];
+		struct drm_vita_submit_3d sub;
+		uint64_t dram_before = query_vita_param(fd, VITA_PARAM_DRAM_HEAP_FREE);
+		uint64_t dram_after = 0ULL;
+		uint32_t dram_va = 0U;
+		uint32_t px_dram = 0U, px_sh0 = 0U, px_sh1 = 0U;
+
+		memset(&dram_tex, 0, sizeof(dram_tex));
+		memset(&m_vbo, 0, sizeof(m_vbo));
+		memset(&m_ibo, 0, sizeof(m_ibo));
+
+		if (create_heap_bo(fd, 4096U, 4096U, &m_vbo) < 0 ||
+		    create_heap_bo(fd, 4096U, 4096U, &m_ibo) < 0 ||
+		    create_heap_bo_flags(fd, 64U * 64U * 4U, 4096U,
+					 VITA_GEM_CREATE_DRAM, &dram_tex) < 0) {
+			printf("  [FAIL] Stage 3g BO alloc failed (errno=%d)\n", errno);
+			stage_fail = 1;
+		} else {
+			memset(&ginfo, 0, sizeof(ginfo));
+			ginfo.handle = dram_tex.handle;
+			if (xioctl(fd, DRM_IOCTL_VITA_GEM_INFO, &ginfo) < 0 ||
+			    ginfo.bo_type != VITA_GEM_BO_DRAM ||
+			    ginfo.sgx_va < 0x60000000U) {
+				printf("  [FAIL] DRAM GEM info mismatch (type=%u va=0x%08x)\n",
+				       ginfo.bo_type, ginfo.sgx_va);
+				stage_fail = 1;
+			} else {
+				uint32_t *dpx = (uint32_t *)dram_tex.map;
+				uint32_t k;
+
+				dram_va = ginfo.sgx_va;
+				for (k = 0; k < 64U * 64U; k++)
+					dpx[k] = 0xFFFF00FFU; /* Magenta in ARGB8888 */
+				memcpy(m_vbo.map, quad_vtx, sizeof(quad_vtx));
+				memcpy(m_ibo.map, quad_idx, sizeof(quad_idx));
+
+				memset(cmds, 0, sizeof(cmds));
+				/* Draw 0: Left third samples DRAM texture (0x60000000+) */
+				cmds[0].vbo_handle = m_vbo.handle;
+				cmds[0].num_vertices = 4U;
+				cmds[0].ibo_handle = m_ibo.handle;
+				cmds[0].num_indices = 6U;
+				cmds[0].flags = VITA_3D_CMD_TEXTURE_EN | VITA_3D_CMD_TEX_CLAMP;
+				cmds[0].tex_handle = dram_tex.handle;
+				cmds[0].tex_stride = 64U * 4U;
+				cmds[0].tex_width = 64U;
+				cmds[0].tex_height = 64U;
+				cmds[0].tex_fmt = VITA_PTLA_FMT_ARGB8888;
+				cmds[0].vp_x = 0U;
+				cmds[0].vp_y = 0U;
+				cmds[0].vp_w = (uint16_t)(w / 3U);
+				cmds[0].vp_h = (uint16_t)h;
+				cmds[0].frag_rgba[0] = f32_bits(1.0f);
+				cmds[0].frag_rgba[1] = f32_bits(1.0f);
+				cmds[0].frag_rgba[2] = f32_bits(1.0f);
+				cmds[0].frag_rgba[3] = f32_bits(1.0f);
+				mat4_identity_bits(cmds[0].mvp);
+
+				/* Draw 1: Middle third executes packed USSE shader 0 (inst_off=0) */
+				cmds[1].vbo_handle = m_vbo.handle;
+				cmds[1].num_vertices = 4U;
+				cmds[1].ibo_handle = m_ibo.handle;
+				cmds[1].num_indices = 6U;
+				cmds[1].flags = VITA_3D_CMD_CUSTOM_FRAG;
+				cmds[1].vp_x = (uint16_t)(w / 3U);
+				cmds[1].vp_y = 0U;
+				cmds[1].vp_w = (uint16_t)(w / 3U);
+				cmds[1].vp_h = (uint16_t)h;
+				cmds[1].frag_rgba[0] = f32_bits(0.0f);
+				cmds[1].frag_rgba[1] = f32_bits(0.5f);
+				cmds[1].frag_rgba[2] = f32_bits(1.0f);
+				cmds[1].frag_rgba[3] = f32_bits(1.0f);
+				mat4_identity_bits(cmds[1].mvp);
+
+				/* Draw 2: Right third executes packed USSE shader 1 (inst_off=7) */
+				cmds[2] = cmds[1];
+				cmds[2].flags = VITA_3D_CMD_CUSTOM_FRAG |
+						(7U << VITA_3D_CMD_FRAG_OFF_SHIFT);
+				cmds[2].vp_x = (uint16_t)((w * 2U) / 3U);
+				cmds[2].vp_w = (uint16_t)(w - (w * 2U) / 3U);
+
+				memset(&sub, 0, sizeof(sub));
+				sub.cmds_ptr = (uintptr_t)cmds;
+				sub.num_cmds = 3U;
+				sub.usse_frag_ptr = (uintptr_t)multi_usse;
+				sub.usse_frag_dwords = 28U;
+				sub.dst_handle = bufs[0].handle;
+				sub.dst_stride = bufs[0].stride;
+				sub.dst_fmt = VITA_PTLA_FMT_ARGB8888;
+				sub.width = w;
+				sub.height = h;
+				sub.clear_depth = f32_bits(1.0f);
+				sub.clear_rgba[3] = f32_bits(1.0f);
+				sub.in_fence_fd = -1;
+				sub.out_fence_fd = -1;
+
+				if (xioctl(fd, DRM_IOCTL_VITA_SUBMIT_3D, &sub) < 0) {
+					printf("  [FAIL] Stage 3g SUBMIT_3D failed (errno=%d)\n", errno);
+					stage_fail = 1;
+				} else {
+					px_dram = bufs[0].map[(h / 2U) * pitch_px + (w / 6U)];
+					px_sh0  = bufs[0].map[(h / 2U) * pitch_px + (w / 2U)];
+					px_sh1  = bufs[0].map[(h / 2U) * pitch_px + ((w * 5U) / 6U)];
+					if (!rgb_close(px_dram, 255, 0, 255, 5) ||
+					    !rgb_close(px_sh0, 0, 128, 255, 5) ||
+					    !rgb_close(px_sh1, 255, 255, 0, 5)) {
+						printf("  [FAIL] Stage 3g pixel mismatch: dram=0x%08x sh0=0x%08x sh1=0x%08x\n",
+						       px_dram, px_sh0, px_sh1);
+						stage_fail = 1;
+					}
+				}
+			}
+		}
+
+		destroy_heap_bo(fd, &dram_tex);
+		destroy_heap_bo(fd, &m_vbo);
+		destroy_heap_bo(fd, &m_ibo);
+		dram_after = query_vita_param(fd, VITA_PARAM_DRAM_HEAP_FREE);
+		if (!stage_fail && dram_after != dram_before) {
+			printf("  [FAIL] DRAM heap reclaim mismatch: before=%llu after=%llu\n",
+			       (unsigned long long)dram_before,
+			       (unsigned long long)dram_after);
+			stage_fail = 1;
+		} else if (!stage_fail) {
+			printf("  [PASS] Hardware BIF MMU DRAM Texture (va=0x%08x) + Multi-Shader USSE Pool:\n",
+			       dram_va);
+			printf("         DRAM_Tex=0x%08x Sh0=0x%08x Sh1=0x%08x (DRAM_Heap_Free=%llu MB)\n",
+			       px_dram, px_sh0, px_sh1,
+			       (unsigned long long)(dram_after / (1024ULL * 1024ULL)));
+		}
+		fflush(stdout);
+	}
+
+	/*
+	 * Stage 3h (Phase 5 M4A): Hardware 2-Unit Multitexturing (TEX0 + TEX1 + TC2 u1,v1)
+	 */
+	{
+		struct vita_heap_bo mtex_vbo, mtex_ibo, tex0_bo, tex1_bo;
+		struct drm_vita_3d_vertex_mtex verts[4];
+		uint16_t inds[6] = { 0, 1, 2, 0, 2, 3 };
+		struct drm_vita_3d_cmd_ext ecmd;
+		struct drm_vita_submit_3d sub;
+		uint32_t *t0p, *t1p;
+		uint32_t x, y, tl, tr, bl, br;
+		int ok = 1;
+
+		memset(&mtex_vbo, 0, sizeof(mtex_vbo));
+		memset(&mtex_ibo, 0, sizeof(mtex_ibo));
+		memset(&tex0_bo, 0, sizeof(tex0_bo));
+		memset(&tex1_bo, 0, sizeof(tex1_bo));
+		if (create_heap_bo(fd, 4096U, 4096U, &mtex_vbo) < 0 ||
+		    create_heap_bo(fd, 4096U, 4096U, &mtex_ibo) < 0 ||
+		    create_heap_bo(fd, 64U * 64U * 4U, 4096U, &tex0_bo) < 0 ||
+		    create_heap_bo(fd, 64U * 64U * 4U, 4096U, &tex1_bo) < 0) {
+			printf("  [FAIL] Stage 3h BO alloc failed (errno=%d)\n", errno);
+			goto out;
+		}
+		t0p = (uint32_t *)tex0_bo.map;
+		t1p = (uint32_t *)tex1_bo.map;
+		for (y = 0; y < 64U; y++) {
+			for (x = 0; x < 64U; x++) {
+				t0p[y * 64U + x] = (x < 32U) ? 0xFFFFFFFFU : 0xFFFF8040U;
+				t1p[y * 64U + x] = (y < 32U) ? 0xFFFFFF80U : 0xFF80FFFFU;
+			}
+		}
+
+		/* u0,v0 = (0..1, 0..1), u1,v1 = (u0, 1 - v0) */
+		memset(verts, 0, sizeof(verts));
+		{
+			const float pos[4][2] = { { -1.f, 1.f }, { 1.f, 1.f }, { 1.f, -1.f }, { -1.f, -1.f } };
+			const float uv0[4][2] = { { 0.f, 0.f }, { 1.f, 0.f }, { 1.f, 1.f }, { 0.f, 1.f } };
+
+			for (i = 0; i < 4; i++) {
+				verts[i].x = f32_bits(pos[i][0]);
+				verts[i].y = f32_bits(pos[i][1]);
+				verts[i].z = f32_bits(0.0f);
+				verts[i].r = f32_bits(1.0f);
+				verts[i].g = f32_bits(1.0f);
+				verts[i].b = f32_bits(1.0f);
+				verts[i].a = f32_bits(1.0f);
+				verts[i].u0 = f32_bits(uv0[i][0]);
+				verts[i].v0 = f32_bits(uv0[i][1]);
+				verts[i].u1 = f32_bits(uv0[i][0]);
+				verts[i].v1 = f32_bits(1.0f - uv0[i][1]);
+			}
+		}
+		memcpy(mtex_vbo.map, verts, sizeof(verts));
+		memcpy(mtex_ibo.map, inds, sizeof(inds));
+
+		memset(&ecmd, 0, sizeof(ecmd));
+		ecmd.base.vbo_handle = mtex_vbo.handle;
+		ecmd.base.vtx_stride = sizeof(struct drm_vita_3d_vertex_mtex);
+		ecmd.base.num_vertices = 4U;
+		ecmd.base.ibo_handle = mtex_ibo.handle;
+		ecmd.base.num_indices = 6U;
+		ecmd.base.flags = VITA_3D_CMD_TEXTURE_EN | VITA_3D_CMD_TEX_CLAMP;
+		ecmd.base.tex_handle = tex0_bo.handle;
+		ecmd.base.tex_stride = 64U * 4U;
+		ecmd.base.tex_width = 64U;
+		ecmd.base.tex_height = 64U;
+		ecmd.base.tex_fmt = VITA_PTLA_FMT_ARGB8888;
+		ecmd.base.frag_rgba[0] = f32_bits(1.0f);
+		ecmd.base.frag_rgba[1] = f32_bits(1.0f);
+		ecmd.base.frag_rgba[2] = f32_bits(1.0f);
+		ecmd.base.frag_rgba[3] = f32_bits(1.0f);
+		mat4_identity_bits(ecmd.base.mvp);
+		ecmd.tex1_handle = tex1_bo.handle;
+		ecmd.tex1_stride = 64U * 4U;
+		ecmd.tex1_width = 64U;
+		ecmd.tex1_height = 64U;
+		ecmd.tex1_fmt = VITA_PTLA_FMT_ARGB8888;
+		ecmd.ext_flags = VITA_3D_EXT_TEX1_EN | VITA_3D_EXT_TEX1_CLAMP |
+				 VITA_3D_EXT_MTEX_UV1;
+
+		memset(&sub, 0, sizeof(sub));
+		sub.cmds_ptr = (uint64_t)(uintptr_t)&ecmd;
+		sub.num_cmds = 1U;
+		sub.dst_handle = bufs[0].handle;
+		sub.dst_stride = bufs[0].stride;
+		sub.dst_fmt = VITA_PTLA_FMT_ARGB8888;
+		sub.width = w;
+		sub.height = h;
+		sub.flags = VITA_SUBMIT_3D_CMD_EXT;
+		sub.clear_depth = f32_bits(1.0f);
+		sub.in_fence_fd = -1;
+		sub.out_fence_fd = -1;
+		if (xioctl(fd, DRM_IOCTL_VITA_SUBMIT_3D, &sub) < 0) {
+			perror("DRM_IOCTL_VITA_SUBMIT_3D (Stage 3h mtex)");
+			ok = 0;
+			tl = tr = bl = br = 0U;
+		} else {
+			tl = bufs[0].map[(h / 4U) * pitch_px + (w / 4U)];
+			tr = bufs[0].map[(h / 4U) * pitch_px + (3U * w / 4U)];
+			bl = bufs[0].map[(3U * h / 4U) * pitch_px + (w / 4U)];
+			br = bufs[0].map[(3U * h / 4U) * pitch_px + (3U * w / 4U)];
+
+			{
+				uint32_t exp[4] = { 0xFF80FFFFU, 0xFF808040U, 0xFFFFFF80U, 0xFFFF8020U };
+				uint32_t got[4] = { tl, tr, bl, br };
+				int q, ch;
+
+				for (q = 0; q < 4; q++) {
+					for (ch = 0; ch < 4; ch++) {
+						int g = (int)((got[q] >> (ch * 8)) & 0xFFU);
+						int e = (int)((exp[q] >> (ch * 8)) & 0xFFU);
+						if (abs(g - e) > 4)
+							ok = 0;
+					}
+				}
+			}
+		}
+		if (!ok) {
+			printf("  [FAIL] Stage 3h 2-Unit Multitex mismatch: TL=0x%08x TR=0x%08x BL=0x%08x BR=0x%08x\n",
+			       tl, tr, bl, br);
+			stage_fail = 1;
+		} else {
+			uint32_t tl2 = 0, tr2 = 0, bl2 = 0, br2 = 0;
+
+			ecmd.ext_flags |= VITA_3D_EXT_TEX1_MOD2X;
+			if (xioctl(fd, DRM_IOCTL_VITA_SUBMIT_3D, &sub) < 0) {
+				perror("DRM_IOCTL_VITA_SUBMIT_3D (Stage 3h mod2x)");
+				stage_fail = 1;
+			} else {
+				tl2 = bufs[0].map[(h / 4U) * pitch_px + (w / 4U)];
+				tr2 = bufs[0].map[(h / 4U) * pitch_px + (3U * w / 4U)];
+				bl2 = bufs[0].map[(3U * h / 4U) * pitch_px + (w / 4U)];
+				br2 = bufs[0].map[(3U * h / 4U) * pitch_px + (3U * w / 4U)];
+
+				uint32_t exp2[4] = { 0xFFFFFFFFU, 0xFFFFFF80U, 0xFFFFFFFFU, 0xFFFFFF40U };
+				uint32_t got2[4] = { tl2, tr2, bl2, br2 };
+				int q, ch, ok2 = 1;
+
+				for (q = 0; q < 4; q++) {
+					for (ch = 0; ch < 4; ch++) {
+						int g = (int)((got2[q] >> (ch * 8)) & 0xFFU);
+						int e = (int)((exp2[q] >> (ch * 8)) & 0xFFU);
+						if (abs(g - e) > 6)
+							ok2 = 0;
+					}
+				}
+				if (!ok2) {
+					printf("  [FAIL] Stage 3h 2x Overbright Multitex mismatch: TL=0x%08x TR=0x%08x BL=0x%08x BR=0x%08x\n",
+					       tl2, tr2, bl2, br2);
+					stage_fail = 1;
+				} else {
+					printf("  [PASS] Hardware 2-Unit Multitex (1x & 2x Overbright, TEX0+TEX1+TC2): 1x=(0x%08x,0x%08x) 2x=(0x%08x,0x%08x)\n",
+					       tr, br, tr2, br2);
+				}
+			}
+		}
+		destroy_heap_bo(fd, &mtex_vbo);
+		destroy_heap_bo(fd, &mtex_ibo);
+		destroy_heap_bo(fd, &tex0_bo);
+		destroy_heap_bo(fd, &tex1_bo);
+		fflush(stdout);
+	}
+
+	/*
+	 * Stage 3i (Phase 5 M4A): TAGWRITEDIS Depth-Prepass + PASSTYPE_PUNCHTHROUGH + S8 ZLS Plumbing
+	 */
+	{
+		struct vita_heap_bo st_vbo, st_ibo, st_zls;
+		struct drm_vita_3d_vertex verts[12];
+		uint16_t inds[18] = {
+			0, 1, 2, 0, 2, 3,
+			4, 5, 6, 4, 6, 7,
+			8, 9, 10, 8, 10, 11
+		};
+		struct drm_vita_3d_cmd_ext ecmds[3];
+		struct drm_vita_submit_3d sub;
+		uint32_t zw = (w + 31U) & ~31U;
+		uint32_t zh = (h + 31U) & ~31U;
+		uint32_t p1_corner, p1_mid, p2_corner, p2_mid;
+		const float q0[4][2] = { { -0.5f, 0.5f }, { 0.5f, 0.5f }, { 0.5f, -0.5f }, { -0.5f, -0.5f } };
+		const float q1[4][2] = { { -1.0f, 1.0f }, { 1.0f, 1.0f }, { 1.0f, -1.0f }, { -1.0f, -1.0f } };
+
+		memset(&st_vbo, 0, sizeof(st_vbo));
+		memset(&st_ibo, 0, sizeof(st_ibo));
+		memset(&st_zls, 0, sizeof(st_zls));
+		if (create_heap_bo(fd, 4096U, 4096U, &st_vbo) < 0 ||
+		    create_heap_bo(fd, 4096U, 4096U, &st_ibo) < 0 ||
+		    create_heap_bo(fd, (uint64_t)zw * (uint64_t)zh * 5ULL, 4096U, &st_zls) < 0) {
+			printf("  [FAIL] Stage 3i BO alloc failed (errno=%d)\n", errno);
+			goto out;
+		}
+		memset(verts, 0, sizeof(verts));
+		for (i = 0; i < 4; i++) {
+			verts[i].x = q0[i][0];
+			verts[i].y = q0[i][1];
+			verts[i].z = 0.25f;
+			verts[i].r = 1.0f;
+			verts[i].g = 1.0f;
+			verts[i].b = 1.0f;
+			verts[i].a = 1.0f;
+
+			verts[4 + i].x = q1[i][0];
+			verts[4 + i].y = q1[i][1];
+			verts[4 + i].z = 0.50f;
+			verts[4 + i].r = 1.0f;
+			verts[4 + i].g = 1.0f;
+			verts[4 + i].b = 1.0f;
+			verts[4 + i].a = 1.0f;
+
+			verts[8 + i].x = q1[i][0];
+			verts[8 + i].y = q1[i][1];
+			verts[8 + i].z = 0.35f;
+			verts[8 + i].r = 1.0f;
+			verts[8 + i].g = 1.0f;
+			verts[8 + i].b = 1.0f;
+			verts[8 + i].a = 1.0f;
+		}
+		memcpy(st_vbo.map, verts, sizeof(verts));
+		memcpy(st_ibo.map, inds, sizeof(inds));
+
+		/* Pass 1: Center quad depth-prepass at z=0.25 (TAGWRITEDIS), then
+		 * fullscreen green at z=0.50 (PASSTYPE_PUNCHTHROUGH), store Z + S8. */
+		memset(ecmds, 0, sizeof(ecmds));
+		for (i = 0; i < 3; i++) {
+			ecmds[i].base.vbo_handle = st_vbo.handle;
+			ecmds[i].base.vtx_stride = sizeof(struct drm_vita_3d_vertex);
+			ecmds[i].base.num_vertices = 12U;
+			ecmds[i].base.ibo_handle = st_ibo.handle;
+			ecmds[i].base.ibo_offset = (uint32_t)(i * 6 * sizeof(uint16_t));
+			ecmds[i].base.num_indices = 6U;
+			mat4_identity_bits(ecmds[i].base.mvp);
+			ecmds[i].base.frag_rgba[0] = f32_bits(0.0f);
+			ecmds[i].base.frag_rgba[1] = f32_bits(1.0f);
+			ecmds[i].base.frag_rgba[2] = f32_bits(0.0f);
+			ecmds[i].base.frag_rgba[3] = f32_bits(1.0f);
+		}
+		ecmds[0].base.flags = VITA_3D_CMD_DEPTH_TEST | VITA_3D_CMD_DEPTH_WRITE |
+				      VITA_3D_CMD_USE_DCMP | (1U << VITA_3D_CMD_DCMP_SHIFT);
+		ecmds[0].ext_flags = VITA_3D_EXT_COLOR_MASK_DIS;
+
+		ecmds[1].base.flags = VITA_3D_CMD_DEPTH_TEST | VITA_3D_CMD_DEPTH_WRITE |
+				      VITA_3D_CMD_USE_DCMP | (1U << VITA_3D_CMD_DCMP_SHIFT);
+		ecmds[1].ext_flags = VITA_3D_EXT_PUNCHTHROUGH;
+
+		ecmds[2].base.flags = VITA_3D_CMD_DEPTH_TEST | VITA_3D_CMD_USE_DCMP |
+				      (1U << VITA_3D_CMD_DCMP_SHIFT);
+		ecmds[2].base.frag_rgba[0] = f32_bits(1.0f);
+		ecmds[2].base.frag_rgba[1] = f32_bits(1.0f);
+		ecmds[2].base.frag_rgba[2] = f32_bits(0.0f);
+		ecmds[2].base.frag_rgba[3] = f32_bits(1.0f);
+
+		memset(&sub, 0, sizeof(sub));
+		sub.cmds_ptr = (uint64_t)(uintptr_t)ecmds;
+		sub.num_cmds = 2U;
+		sub.dst_handle = bufs[0].handle;
+		sub.dst_stride = bufs[0].stride;
+		sub.dst_fmt = VITA_PTLA_FMT_ARGB8888;
+		sub.width = w;
+		sub.height = h;
+		sub.zls_handle = st_zls.handle;
+		sub.flags = VITA_SUBMIT_3D_CMD_EXT | VITA_SUBMIT_3D_STENCIL_CLEAR |
+			    VITA_SUBMIT_3D_DEPTH_STORE | VITA_SUBMIT_3D_STENCIL_STORE;
+		sub.clear_depth = f32_bits(1.0f);
+		sub.clear_rgba[0] = f32_bits(16.0f / 255.0f);
+		sub.clear_rgba[1] = f32_bits(32.0f / 255.0f);
+		sub.clear_rgba[2] = f32_bits(64.0f / 255.0f);
+		sub.clear_rgba[3] = f32_bits(1.0f);
+		sub.in_fence_fd = -1;
+		sub.out_fence_fd = -1;
+		if (xioctl(fd, DRM_IOCTL_VITA_SUBMIT_3D, &sub) < 0) {
+			perror("DRM_IOCTL_VITA_SUBMIT_3D (Stage 3i Pass 1)");
+			destroy_heap_bo(fd, &st_vbo);
+			destroy_heap_bo(fd, &st_ibo);
+			destroy_heap_bo(fd, &st_zls);
+			goto out;
+		}
+		p1_corner = bufs[0].map[16U * pitch_px + 16U];
+		p1_mid = bufs[0].map[(h / 2U) * pitch_px + (w / 2U)];
+
+		/* Pass 2: Load Z + S8 via ZLS, draw fullscreen yellow at z=0.35 (GL_LESS) */
+		memset(&sub, 0, sizeof(sub));
+		sub.cmds_ptr = (uint64_t)(uintptr_t)&ecmds[2];
+		sub.num_cmds = 1U;
+		sub.dst_handle = bufs[0].handle;
+		sub.dst_stride = bufs[0].stride;
+		sub.dst_fmt = VITA_PTLA_FMT_ARGB8888;
+		sub.width = w;
+		sub.height = h;
+		sub.zls_handle = st_zls.handle;
+		sub.flags = VITA_SUBMIT_3D_CMD_EXT | VITA_SUBMIT_3D_DEPTH_LOAD |
+			    VITA_SUBMIT_3D_STENCIL_LOAD;
+		sub.clear_depth = f32_bits(1.0f);
+		sub.clear_rgba[0] = f32_bits(64.0f / 255.0f);
+		sub.clear_rgba[1] = f32_bits(16.0f / 255.0f);
+		sub.clear_rgba[2] = f32_bits(16.0f / 255.0f);
+		sub.clear_rgba[3] = f32_bits(1.0f);
+		sub.in_fence_fd = -1;
+		sub.out_fence_fd = -1;
+		if (xioctl(fd, DRM_IOCTL_VITA_SUBMIT_3D, &sub) < 0) {
+			perror("DRM_IOCTL_VITA_SUBMIT_3D (Stage 3i Pass 2)");
+			destroy_heap_bo(fd, &st_vbo);
+			destroy_heap_bo(fd, &st_ibo);
+			destroy_heap_bo(fd, &st_zls);
+			goto out;
+		}
+		p2_corner = bufs[0].map[16U * pitch_px + 16U];
+		p2_mid = bufs[0].map[(h / 2U) * pitch_px + (w / 2U)];
+
+		destroy_heap_bo(fd, &st_vbo);
+		destroy_heap_bo(fd, &st_ibo);
+		destroy_heap_bo(fd, &st_zls);
+
+		if (p1_corner != 0xFF00FF00U || p1_mid != 0xFF102040U ||
+		    p2_corner != 0xFFFFFF00U || p2_mid != 0xFF401010U) {
+			printf("  [FAIL] Stage 3i TAGWRITEDIS/ZLS mismatch: p1=(0x%08x, 0x%08x) p2=(0x%08x, 0x%08x)\n",
+			       p1_corner, p1_mid, p2_corner, p2_mid);
+			stage_fail = 1;
+		} else {
+			printf("  [PASS] TAGWRITEDIS Depth-Prepass + Punchthrough + S8 ZLS: p1=(0x%08x, 0x%08x) p2=(0x%08x, 0x%08x)\n",
+			       p1_corner, p1_mid, p2_corner, p2_mid);
+		}
+		fflush(stdout);
+	}
+
+	/*
 	 * Stage 4c (Phase 3): SGX543 GPU DVFS Clock Scaling (111 MHz -> 222 MHz) Benchmark
 	 */
 	{
@@ -2831,6 +3372,8 @@ int main(int argc, char **argv)
 	uint64_t xbar_mhz = query_vita_param(fd, VITA_PARAM_XBAR_CLOCK_MHZ);
 	uint64_t heap_total = query_vita_param(fd, VITA_PARAM_3D_HEAP_TOTAL);
 	uint64_t heap_free = query_vita_param(fd, VITA_PARAM_3D_HEAP_FREE);
+	uint64_t dram_total = query_vita_param(fd, VITA_PARAM_DRAM_HEAP_TOTAL);
+	uint64_t dram_free = query_vita_param(fd, VITA_PARAM_DRAM_HEAP_FREE);
 	uint64_t submits = query_vita_param(fd, VITA_PARAM_3D_SUBMITS);
 	uint32_t ovl_id = find_yuv_overlay_plane(fd);
 
@@ -2844,11 +3387,13 @@ int main(int argc, char **argv)
 	       (unsigned long long)(vram_sz / (1024ULL * 1024ULL)),
 	       ovl_id);
 	if (heap_total > 0ULL) {
-		printf("[vita-drm-test] SGX543 3D Heap & Clocks: Core=%llu MHz XBAR=%llu MHz 3D_Heap=%llu/%llu MB free 3D_Submits=%llu\n",
+		printf("[vita-drm-test] SGX543 3D Heap & Clocks: Core=%llu MHz XBAR=%llu MHz 3D_Heap=%llu/%llu MB free DRAM_Heap=%llu/%llu MB free 3D_Submits=%llu\n",
 		       (unsigned long long)gpu_mhz,
 		       (unsigned long long)xbar_mhz,
 		       (unsigned long long)(heap_free / (1024ULL * 1024ULL)),
 		       (unsigned long long)(heap_total / (1024ULL * 1024ULL)),
+		       (unsigned long long)(dram_free / (1024ULL * 1024ULL)),
+		       (unsigned long long)(dram_total / (1024ULL * 1024ULL)),
 		       (unsigned long long)submits);
 	}
 

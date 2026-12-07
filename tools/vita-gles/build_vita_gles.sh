@@ -56,6 +56,7 @@ echo "=== Compiling vita-gles (GBM + GLES2 + EGL + GL1) for Alpine 3.24 ARMv7 ==
     "${COMMON_LDFLAGS[@]}" \
     -o "${OUT_DIR}/libGLESv2.so.2" \
     "${SCRIPT_DIR}/vita_gles2.c" \
+    "${SCRIPT_DIR}/vita_glsl_usse.c" \
     -lc "${LIBGCC_A}"
 
 # 3. libEGL.so.1 (links against libGLESv2.so.2 & libgbm.so.1)
@@ -77,6 +78,18 @@ echo "=== Compiling vita-gles (GBM + GLES2 + EGL + GL1) for Alpine 3.24 ARMv7 ==
     -Wl,-rpath,/usr/local/lib \
     "${COMMON_LDFLAGS[@]}" \
     -o "${OUT_DIR}/libGL.so.1" \
+    "${SCRIPT_DIR}/vita_gl1.c" \
+    "${OUT_DIR}/libEGL.so.1" \
+    "${OUT_DIR}/libGLESv2.so.2" \
+    -lc "${LIBGCC_A}"
+
+# 4b. libGLESv1_CM.so.1 (OpenGL ES 1.1 Common Profile)
+"${CC_BIN}" "${COMMON_CFLAGS[@]}" -shared \
+    -Wl,-Bsymbolic \
+    -Wl,-soname,libGLESv1_CM.so.1 \
+    -Wl,-rpath,/usr/local/lib \
+    "${COMMON_LDFLAGS[@]}" \
+    -o "${OUT_DIR}/libGLESv1_CM.so.1" \
     "${SCRIPT_DIR}/vita_gl1.c" \
     "${OUT_DIR}/libEGL.so.1" \
     "${OUT_DIR}/libGLESv2.so.2" \
@@ -104,9 +117,9 @@ echo "=== Compiling vita-gles (GBM + GLES2 + EGL + GL1) for Alpine 3.24 ARMv7 ==
 
 rm -f "${OUT_DIR}/vita-3d-game"
 
-for f in libgbm.so.1 libGLESv2.so.2 libEGL.so.1 libGL.so.1 vita-gl-test; do
+for f in libgbm.so.1 libGLESv2.so.2 libEGL.so.1 libGL.so.1 libGLESv1_CM.so.1 vita-gl-test; do
     "${STRIP_BIN}" --strip-unneeded "${OUT_DIR}/${f}" 2>/dev/null || true
     chmod 0755 "${OUT_DIR}/${f}"
 done
 
-ls -lh "${OUT_DIR}/libgbm.so.1" "${OUT_DIR}/libGLESv2.so.2" "${OUT_DIR}/libEGL.so.1" "${OUT_DIR}/libGL.so.1" "${OUT_DIR}/vita-gl-test"
+ls -lh "${OUT_DIR}/libgbm.so.1" "${OUT_DIR}/libGLESv2.so.2" "${OUT_DIR}/libEGL.so.1" "${OUT_DIR}/libGL.so.1" "${OUT_DIR}/libGLESv1_CM.so.1" "${OUT_DIR}/vita-gl-test"

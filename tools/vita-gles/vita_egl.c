@@ -683,7 +683,8 @@ VITA_GL_EXPORT const char *eglQueryString(EGLDisplay dpy, EGLint name)
 		return "EGL_KHR_platform_gbm EGL_KHR_platform_x11 "
 		       "EGL_EXT_platform_base EGL_MESA_platform_gbm "
 		       "EGL_MESA_platform_surfaceless EGL_KHR_create_context "
-		       "EGL_KHR_surfaceless_context EGL_KHR_image_base";
+		       "EGL_KHR_surfaceless_context EGL_KHR_image_base "
+		       "EGL_KHR_image EGL_EXT_image_dma_buf_import";
 	default:
 		return NULL;
 	}
@@ -1827,6 +1828,134 @@ VITA_GL_EXPORT EGLBoolean eglSwapBuffers(EGLDisplay dpy, EGLSurface surface)
 	return EGL_TRUE;
 }
 
+#define EGL_LINUX_DMA_BUF_EXT		0x3270
+#define EGL_LINUX_DRM_FOURCC_EXT	0x3271
+#define EGL_DMA_BUF_PLANE0_FD_EXT	0x3272
+#define EGL_DMA_BUF_PLANE0_OFFSET_EXT	0x3273
+#define EGL_DMA_BUF_PLANE0_PITCH_EXT	0x3274
+#define EGL_NO_IMAGE_KHR		((void *)0)
+
+VITA_GL_EXPORT void *eglCreateImageKHR(EGLDisplay dpy, EGLContext ctx,
+				       EGLenum target, void *buffer,
+				       const EGLint *attrib_list)
+{
+	struct vita_egl_display *d = (struct vita_egl_display *)dpy;
+	uint32_t width = 0U, height = 0U, fourcc = GBM_FORMAT_ARGB8888;
+	uint32_t pitch = 0U, offset = 0U;
+	int fd = -1;
+	const EGLint *p = attrib_list;
+	struct drm_prime_handle pimp;
+	struct drm_vita_gem_info ginfo;
+	struct vita_egl_image *img;
+
+	(void)ctx;
+	(void)buffer;
+	if (!d || d->drm_fd < 0 || target != EGL_LINUX_DMA_BUF_EXT) {
+		g_egl_err = EGL_BAD_PARAMETER;
+		return EGL_NO_IMAGE_KHR;
+	}
+	while (p && *p != EGL_NONE) {
+		EGLint k = p[0];
+		EGLint v = p[1];
+
+		switch (k) {
+		case EGL_WIDTH:                    width = (uint32_t)v; break;
+		case EGL_HEIGHT:                   height = (uint32_t)v; break;
+		case EGL_LINUX_DRM_FOURCC_EXT:     fourcc = (uint32_t)v; break;
+		case EGL_DMA_BUF_PLANE0_FD_EXT:    fd = (int)v; break;
+		case EGL_DMA_BUF_PLANE0_OFFSET_EXT: offset = (uint32_t)v; break;
+		case EGL_DMA_BUF_PLANE0_PITCH_EXT: pitch = (uint32_t)v; break;
+		default: break;
+		}
+		p += 2;
+	}
+	if (fd < 0 || width == 0U || height == 0U) {
+		g_egl_err = EGL_BAD_PARAMETER;
+		return EGL_NO_IMAGE_KHR;
+	}
+	memset(&pimp, 0, sizeof(pimp));
+	pimp.fd = fd;
+	if (egl_xioctl(d->drm_fd, DRM_IOCTL_PRIME_FD_TO_HANDLE, &pimp) < 0 ||
+	    !pimp.handle) {
+		g_egl_err = EGL_BAD_ALLOC;
+		return EGL_NO_IMAGE_KHR;
+	}
+	memset(&ginfo, 0, sizeof(ginfo));
+	ginfo.handle = pimp.handle;
+	if (egl_xioctl(d->drm_fd, DRM_IOCTL_VITA_GEM_INFO, &ginfo) < 0 ||
+	    !ginfo.sgx_va) {
+		struct drm_gem_close cl = { pimp.handle, 0U };
+
+		egl_xioctl(d->drm_fd, DRM_IOCTL_GEM_CLOSE, &cl);
+		g_egl_err = EGL_BAD_ALLOC;
+		return EGL_NO_IMAGE_KHR;
+	}
+	img = calloc(1, sizeof(*img));
+	if (!img) {
+		struct drm_gem_close cl = { pimp.handle, 0U };
+
+		egl_xioctl(d->drm_fd, DRM_IOCTL_GEM_CLOSE, &cl);
+		g_egl_err = EGL_BAD_ALLOC;
+		return EGL_NO_IMAGE_KHR;
+	}
+	img->magic = VITA_EGL_IMAGE_MAGIC;
+	img->drm_fd = d->drm_fd;
+	img->gem_handle = pimp.handle;
+	img->sgx_va = ginfo.sgx_va + offset;
+	img->width = width;
+	img->height = height;
+	img->stride = pitch ? pitch : (width * 4U);
+	img->offset = offset;
+	img->owns_handle = 1;
+	if (fourcc == GBM_FORMAT_RGB565)
+		img->hw_fmt = VITA_PTLA_FMT_RGB565;
+	else if (fourcc == GBM_FORMAT_ABGR8888 || fourcc == GBM_FORMAT_XBGR8888)
+		img->hw_fmt = VITA_TEX_FMT_ABGR8888;
+	else
+		img->hw_fmt = VITA_PTLA_FMT_ARGB8888;
+	return (void *)img;
+}
+
+VITA_GL_EXPORT EGLBoolean eglDestroyImageKHR(EGLDisplay dpy, void *image)
+{
+	struct vita_egl_image *img = (struct vita_egl_image *)image;
+
+	(void)dpy;
+	if (!img || img->magic != VITA_EGL_IMAGE_MAGIC)
+		return EGL_FALSE;
+	if (img->owns_handle && img->drm_fd >= 0 && img->gem_handle) {
+		struct drm_gem_close cl = { img->gem_handle, 0U };
+
+		egl_xioctl(img->drm_fd, DRM_IOCTL_GEM_CLOSE, &cl);
+	}
+	img->magic = 0U;
+	free(img);
+	return EGL_TRUE;
+}
+
+VITA_GL_EXPORT void *eglCreateImage(EGLDisplay dpy, EGLContext ctx,
+				    EGLenum target, void *buffer,
+				    const EGLAttrib *attrib_list)
+{
+	EGLint small_attrs[32];
+	int i = 0;
+
+	if (attrib_list) {
+		while (attrib_list[i] != EGL_NONE && i < 30) {
+			small_attrs[i] = (EGLint)attrib_list[i];
+			small_attrs[i + 1] = (EGLint)attrib_list[i + 1];
+			i += 2;
+		}
+	}
+	small_attrs[i] = EGL_NONE;
+	return eglCreateImageKHR(dpy, ctx, target, buffer, small_attrs);
+}
+
+VITA_GL_EXPORT EGLBoolean eglDestroyImage(EGLDisplay dpy, void *image)
+{
+	return eglDestroyImageKHR(dpy, image);
+}
+
 struct vita_egl_proc {
 	const char *name;
 	void *fn;
@@ -1838,11 +1967,15 @@ static const struct vita_egl_proc g_egl_procs[] = {
 	EPROC(eglBindAPI),
 	EPROC(eglChooseConfig),
 	EPROC(eglCreateContext),
+	EPROC(eglCreateImage),
+	EPROC(eglCreateImageKHR),
 	EPROC(eglCreatePbufferSurface),
 	EPROC(eglCreatePlatformWindowSurface),
 	EPROC(eglCreatePlatformWindowSurfaceEXT),
 	EPROC(eglCreateWindowSurface),
 	EPROC(eglDestroyContext),
+	EPROC(eglDestroyImage),
+	EPROC(eglDestroyImageKHR),
 	EPROC(eglDestroySurface),
 	EPROC(eglGetConfigAttrib),
 	EPROC(eglGetConfigs),

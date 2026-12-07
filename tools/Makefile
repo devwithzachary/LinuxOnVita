@@ -41,8 +41,8 @@ vita-gui/vita-gpu-gui: vita-gui/vita-gpu-gui.c vita-gui/x11_mini.c ../app/debugS
 vita-drm-test/vita-drm-test: vita-drm-test/vita-drm-test.c
 	$(CC) $(CFLAGS) -o $@ $< -lm
 
-vita-gles/vita-gl-test: vita-gles/vita-gl-test.c vita-gles/vita_egl.c vita-gles/vita_gles2.c vita-gles/vita_gbm.c vita-gles/vita_gl_internal.h
-	$(CC) -march=armv7-a -mfpu=neon -mno-unaligned-access -O2 -Wall -Wextra -std=gnu99 -Wno-unused-parameter -D_FILE_OFFSET_BITS=64 -DVITA_GL_NO_X11_DLOPEN -o $@ vita-gles/vita-gl-test.c vita-gles/vita_egl.c vita-gles/vita_gles2.c vita-gles/vita_gbm.c -lm
+vita-gles/vita-gl-test: vita-gles/vita-gl-test.c vita-gles/vita_egl.c vita-gles/vita_gles2.c vita-gles/vita_glsl_usse.c vita-gles/vita_glsl_usse.h vita-gles/vita_gbm.c vita-gles/vita_gl_internal.h
+	$(CC) -march=armv7-a -mfpu=neon -mno-unaligned-access -O2 -Wall -Wextra -std=gnu99 -Wno-unused-parameter -D_FILE_OFFSET_BITS=64 -DVITA_GL_NO_X11_DLOPEN -o $@ vita-gles/vita-gl-test.c vita-gles/vita_egl.c vita-gles/vita_gles2.c vita-gles/vita_glsl_usse.c vita-gles/vita_gbm.c -lm
 
 fbdoom/fbdoom:
 	$(MAKE) -C fbdoom CROSS_COMPILE=$(CROSS_COMPILE) NOSDL=1
