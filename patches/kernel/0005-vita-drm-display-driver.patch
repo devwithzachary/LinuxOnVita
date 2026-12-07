@@ -163,7 +163,7 @@ new file mode 100644
 index 000000000000..111111111111
 --- /dev/null
 +++ b/drivers/gpu/drm/vita/vita_drm.c
-@@ -0,0 +1,6839 @@
+@@ -0,0 +1,6964 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PlayStation Vita IFTU / DSI Atomic DRM/KMS & SGX543MP4+ PTLA 2D Driver
@@ -216,6 +216,7 @@ index 000000000000..111111111111
 +#include <drm/drm_aperture.h>
 +#include <drm/drm_atomic.h>
 +#include <drm/drm_atomic_helper.h>
++#include <drm/drm_atomic_uapi.h>
 +#include <drm/drm_blend.h>
 +#include <drm/drm_connector.h>
 +#include <drm/drm_crtc.h>
@@ -290,8 +291,15 @@ index 000000000000..111111111111
 +#define SCE_IFTU_FMT_RGB565 0x000002U
 +#define SCE_IFTU_FMT_BGRX8888 0x000010U
 +#define SCE_IFTU_FMT_RGBX8888 0x000020U
++#define SCE_IFTU_FMT_RGBX8888_MULT 0x001000U
++#define SCE_IFTU_FMT_BGRX8888_MULT 0x002000U
 +#define SCE_IFTU_FMT_NV12 0x010000U
 +#define SCE_IFTU_FMT_YUV420 0x020000U
++
++static unsigned int iftu_alpha_mode;
++module_param(iftu_alpha_mode, uint, 0644);
++MODULE_PARM_DESC(iftu_alpha_mode,
++		 "IFTU Plane B ARGB alpha mode (bit0=swap MULT, bit1=alpha_ctrl=1, bit2=non-MULT, bits5:3=creg_blend)");
 +
 +/* IFTU Bus Control registers (0xE5022000 Bus 0, 0xE5032000 Bus 1) */
 +#define IFTU_CREG_CTRL 0x00U
@@ -922,6 +930,18 @@ index 000000000000..111111111111
 +
 +	fourcc = fb->format->format;
 +	iftu_fmt = vita_drm_to_iftu_fmt(fourcc);
++	if (idx == 1U &&
++	    (fourcc == DRM_FORMAT_ARGB8888 || fourcc == DRM_FORMAT_ABGR8888) &&
++	    !(iftu_alpha_mode & 4U)) {
++		if (fourcc == DRM_FORMAT_ARGB8888)
++			iftu_fmt = (iftu_alpha_mode & 1U) ?
++					   SCE_IFTU_FMT_BGRX8888_MULT :
++					   SCE_IFTU_FMT_RGBX8888_MULT;
++		else
++			iftu_fmt = (iftu_alpha_mode & 1U) ?
++					   SCE_IFTU_FMT_RGBX8888_MULT :
++					   SCE_IFTU_FMT_BGRX8888_MULT;
++	}
 +
 +	crop_x = pstate->src.x1 >> 16;
 +	crop_y = pstate->src.y1 >> 16;
@@ -1054,20 +1074,29 @@ index 000000000000..111111111111
 +		bool is_yuv = (fourcc == DRM_FORMAT_NV12 ||
 +			       fourcc == DRM_FORMAT_YUV420 ||
 +			       fourcc == DRM_FORMAT_YVU420);
++		bool is_argb = (fourcc == DRM_FORMAT_ARGB8888 ||
++				fourcc == DRM_FORMAT_ABGR8888);
++		u32 blend_val = ((iftu_alpha_mode >> 3) & 0x7U) ?
++					((iftu_alpha_mode >> 3) & 0x7U) :
++					IFTU_BLEND_PLANE_B_OVER_A;
 +
 +		/*
 +		 * Keep Plane A (P0) alpha registers untouched (+0x8C=0, +0xA0=0
-+		 * for XRGB8888 scanout); configure Plane B constant alpha and
-+		 * CREG merge mode 0x04 (Plane B over Plane A).
++		 * for XRGB8888 scanout); configure Plane B constant/per-pixel
++		 * alpha and CREG merge mode 0x04 (Plane B over Plane A).
 +		 */
 +		writel(is_yuv ? 1U : 0U, regs + IFTU_PLANE_CSC_CTRL);
 +		writel(0U, regs + IFTU_PLANE_CSC_MODE);
-+		writel(alpha8, regs + IFTU_PLANE_ALPHA_VALUE);
-+		writel(0U, regs + IFTU_PLANE_ALPHA_CTRL);
++		if (is_argb && (iftu_alpha_mode & 2U)) {
++			writel(0U, regs + IFTU_PLANE_ALPHA_VALUE);
++			writel(1U, regs + IFTU_PLANE_ALPHA_CTRL);
++		} else {
++			writel(alpha8, regs + IFTU_PLANE_ALPHA_VALUE);
++			writel(0U, regs + IFTU_PLANE_ALPHA_CTRL);
++		}
 +		writel(3U, regs + IFTU_PLANE_CSC_COMMIT);
 +
-+		writel(IFTU_BLEND_PLANE_B_OVER_A,
-+		       vdev->creg_regs + IFTU_CREG_ALPHA_BLEND);
++		writel(blend_val, vdev->creg_regs + IFTU_CREG_ALPHA_BLEND);
 +		ctrl2 = readl(vdev->creg_regs + IFTU_CREG_CTRL2) |
 +			IFTU_CREG_CTRL2_ALPHA_EN;
 +		writel(ctrl2, vdev->creg_regs + IFTU_CREG_CTRL2);
@@ -1158,10 +1187,106 @@ index 000000000000..111111111111
 +	vita_iftu_disable_plane(vdev, 1U);
 +}
 +
++static int vita_overlay_atomic_async_check(struct drm_plane *plane,
++					   struct drm_atomic_state *state)
++{
++	struct drm_plane_state *new_pstate =
++		drm_atomic_get_new_plane_state(state, plane);
++
++	if (!plane->state->crtc || !new_pstate->crtc ||
++	    plane->state->crtc != new_pstate->crtc ||
++	    !plane->state->fb || !new_pstate->fb || !new_pstate->visible)
++		return -EINVAL;
++
++	return 0;
++}
++
++static void vita_overlay_atomic_async_update(struct drm_plane *plane,
++					     struct drm_atomic_state *state)
++{
++	struct vita_drm_device *vdev = drm_to_vita(plane->dev);
++	struct drm_plane_state *new_pstate =
++		drm_atomic_get_new_plane_state(state, plane);
++
++	plane->state->crtc_x = new_pstate->crtc_x;
++	plane->state->crtc_y = new_pstate->crtc_y;
++	plane->state->crtc_w = new_pstate->crtc_w;
++	plane->state->crtc_h = new_pstate->crtc_h;
++	plane->state->src_x = new_pstate->src_x;
++	plane->state->src_y = new_pstate->src_y;
++	plane->state->src_w = new_pstate->src_w;
++	plane->state->src_h = new_pstate->src_h;
++	plane->state->src = new_pstate->src;
++	plane->state->dst = new_pstate->dst;
++	plane->state->visible = new_pstate->visible;
++	plane->state->alpha = new_pstate->alpha;
++	swap(plane->state->fb, new_pstate->fb);
++
++	vita_iftu_commit_plane(vdev, 1U, plane->state);
++}
++
++static int vita_overlay_update_plane(struct drm_plane *plane,
++				     struct drm_crtc *crtc,
++				     struct drm_framebuffer *fb,
++				     int crtc_x, int crtc_y,
++				     unsigned int crtc_w, unsigned int crtc_h,
++				     uint32_t src_x, uint32_t src_y,
++				     uint32_t src_w, uint32_t src_h,
++				     struct drm_modeset_acquire_ctx *ctx)
++{
++	struct drm_atomic_state *state;
++	struct drm_plane_state *plane_state;
++	int ret;
++
++	state = drm_atomic_state_alloc(plane->dev);
++	if (!state)
++		return -ENOMEM;
++
++	state->acquire_ctx = ctx;
++	plane_state = drm_atomic_get_plane_state(state, plane);
++	if (IS_ERR(plane_state)) {
++		ret = PTR_ERR(plane_state);
++		goto fail;
++	}
++
++	ret = drm_atomic_set_crtc_for_plane(plane_state, crtc);
++	if (ret != 0)
++		goto fail;
++	drm_atomic_set_fb_for_plane(plane_state, fb);
++	plane_state->crtc_x = crtc_x;
++	plane_state->crtc_y = crtc_y;
++	plane_state->crtc_w = crtc_w;
++	plane_state->crtc_h = crtc_h;
++	plane_state->src_x = src_x;
++	plane_state->src_y = src_y;
++	plane_state->src_w = src_w;
++	plane_state->src_h = src_h;
++
++	if (fb && fb->format && fb->format->format == DRM_FORMAT_ARGB8888 &&
++	    fb->width <= 64U && fb->height <= 64U)
++		state->legacy_cursor_update = true;
++
++	ret = drm_atomic_commit(state);
++fail:
++	drm_atomic_state_put(state);
++	return ret;
++}
++
 +static const struct drm_plane_helper_funcs vita_overlay_helper_funcs = {
 +	.atomic_check = vita_overlay_atomic_check,
 +	.atomic_update = vita_overlay_atomic_update,
 +	.atomic_disable = vita_overlay_atomic_disable,
++	.atomic_async_check = vita_overlay_atomic_async_check,
++	.atomic_async_update = vita_overlay_atomic_async_update,
++};
++
++static const struct drm_plane_funcs vita_overlay_funcs = {
++	.update_plane = vita_overlay_update_plane,
++	.disable_plane = drm_atomic_helper_disable_plane,
++	.destroy = drm_plane_cleanup,
++	.reset = drm_atomic_helper_plane_reset,
++	.atomic_duplicate_state = drm_atomic_helper_plane_duplicate_state,
++	.atomic_destroy_state = drm_atomic_helper_plane_destroy_state,
 +};
 +
 +static const struct drm_plane_funcs vita_plane_funcs = {
@@ -6899,7 +7024,7 @@ index 000000000000..111111111111
 +	/* Hardware Video/Scaling Overlay Plane B (IFTU Plane 1) */
 +	ret = drm_universal_plane_init(drm, &vdev->overlay,
 +				       drm_crtc_mask(&vdev->crtc),
-+				       &vita_plane_funcs, vita_overlay_formats,
++				       &vita_overlay_funcs, vita_overlay_formats,
 +				       ARRAY_SIZE(vita_overlay_formats), NULL,
 +				       DRM_PLANE_TYPE_OVERLAY, "iftu-overlay");
 +	if (ret)

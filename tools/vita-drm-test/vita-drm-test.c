@@ -3272,9 +3272,165 @@ out:
 	return rc;
 }
 
+static int run_hw_cursor_test(int fd, uint32_t crtc_id, uint32_t conn_id,
+			      const struct drm_mode_modeinfo *mode,
+			      struct drm_mode_crtc *saved_crtc)
+{
+	uint32_t ovl_plane = find_yuv_overlay_plane(fd);
+	struct dumb_buf bg_buf;
+	struct drm_mode_create_dumb creq;
+	struct drm_mode_fb_cmd2 fb2;
+	struct drm_mode_map_dumb mreq;
+	struct drm_mode_crtc set_crtc;
+	struct drm_mode_set_plane sp;
+	uint32_t *cur_map = NULL;
+	uint32_t pitch_px, y, x;
+	int i, rc = -1;
+
+	if (!ovl_plane) {
+		fprintf(stderr, "[vita-drm-test] No overlay plane exposed\n");
+		return -1;
+	}
+
+	memset(&bg_buf, 0, sizeof(bg_buf));
+	if (create_dumb_bo(fd, mode->hdisplay, mode->vdisplay, 1, &bg_buf) < 0)
+		return -1;
+
+	pitch_px = bg_buf.stride / 4U;
+	for (y = 0; y < mode->vdisplay; y++) {
+		for (x = 0; x < mode->hdisplay; x++) {
+			bg_buf.map[y * pitch_px + x] =
+				(((x & 31U) == 0U) || ((y & 31U) == 0U)) ?
+					0xFF2850A0U :
+					0xFF102040U;
+		}
+	}
+
+	memset(&creq, 0, sizeof(creq));
+	creq.width = 64U;
+	creq.height = 64U;
+	creq.bpp = 32U;
+	if (xioctl(fd, DRM_IOCTL_MODE_CREATE_DUMB, &creq) < 0) {
+		perror("DRM_IOCTL_MODE_CREATE_DUMB (cursor)");
+		destroy_dumb_fb(fd, &bg_buf);
+		return -1;
+	}
+
+	memset(&fb2, 0, sizeof(fb2));
+	fb2.width = 64U;
+	fb2.height = 64U;
+	fb2.pixel_format = 0x34325241U; /* DRM_FORMAT_ARGB8888 */
+	fb2.handles[0] = creq.handle;
+	fb2.pitches[0] = creq.pitch;
+	if (xioctl(fd, DRM_IOCTL_MODE_ADDFB2, &fb2) < 0) {
+		perror("DRM_IOCTL_MODE_ADDFB2 (cursor)");
+		goto out;
+	}
+
+	memset(&mreq, 0, sizeof(mreq));
+	mreq.handle = creq.handle;
+	if (xioctl(fd, DRM_IOCTL_MODE_MAP_DUMB, &mreq) < 0) {
+		perror("DRM_IOCTL_MODE_MAP_DUMB (cursor)");
+		goto out;
+	}
+	cur_map = mmap(NULL, creq.size, PROT_READ | PROT_WRITE, MAP_SHARED,
+		       fd, (off_t)mreq.offset);
+	if (cur_map == MAP_FAILED) {
+		cur_map = NULL;
+		perror("mmap (cursor)");
+		goto out;
+	}
+
+	/* Transparent background (A=0) + white-outlined red pointer arrow */
+	memset(cur_map, 0, creq.size);
+	for (y = 0; y < 28U; y++) {
+		for (x = 0; x <= y && x < 20U; x++) {
+			int edge = (x == 0U || x == y || y == 27U);
+
+			cur_map[y * (creq.pitch / 4U) + x] =
+				edge ? 0xFFFFFFFFU : 0xFFFF2020U;
+		}
+	}
+
+	memset(&set_crtc, 0, sizeof(set_crtc));
+	set_crtc.crtc_id = crtc_id;
+	set_crtc.fb_id = bg_buf.fb_id;
+	set_crtc.set_connectors_ptr = (uintptr_t)&conn_id;
+	set_crtc.count_connectors = 1U;
+	set_crtc.mode = *mode;
+	set_crtc.mode_valid = 1U;
+	if (xioctl(fd, DRM_IOCTL_MODE_SETCRTC, &set_crtc) < 0) {
+		perror("DRM_IOCTL_MODE_SETCRTC (cursor)");
+		goto out;
+	}
+
+	memset(&sp, 0, sizeof(sp));
+	sp.plane_id = ovl_plane;
+	sp.crtc_id = crtc_id;
+	sp.fb_id = fb2.fb_id;
+	sp.crtc_x = 64;
+	sp.crtc_y = 64;
+	sp.crtc_w = 64U;
+	sp.crtc_h = 64U;
+	sp.src_w = 64U << 16;
+	sp.src_h = 64U << 16;
+	if (xioctl(fd, DRM_IOCTL_MODE_SETPLANE, &sp) < 0) {
+		perror("DRM_IOCTL_MODE_SETPLANE (cursor init)");
+		goto out;
+	}
+
+	/* Benchmark 120 lock-free async cursor moves without sleeping */
+	uint64_t t0 = now_ns();
+
+	for (i = 0; i < 120; i++) {
+		sp.crtc_x = 64 + (i * 5) % (int)(mode->hdisplay - 128U);
+		sp.crtc_y = 64 + (i * 3) % (int)(mode->vdisplay - 128U);
+		if (xioctl(fd, DRM_IOCTL_MODE_SETPLANE, &sp) < 0) {
+			perror("DRM_IOCTL_MODE_SETPLANE (cursor move)");
+			goto out;
+		}
+	}
+	uint64_t dt_ns = now_ns() - t0;
+	double total_ms = (double)dt_ns / 1e6;
+	double per_us = ((double)dt_ns / 120.0) / 1e3;
+
+	/* Smooth visual diagonal sweep for hardware inspection */
+	for (i = 0; i < 80; i++) {
+		sp.crtc_x = 80 + i * 8;
+		sp.crtc_y = 80 + i * 4;
+		xioctl(fd, DRM_IOCTL_MODE_SETPLANE, &sp);
+		usleep(12000);
+	}
+
+	printf("  [PASS] IFTU Plane B ARGB8888 Hardware Cursor (plane=%u): 120 async moves in %.2f ms (%.1f us/move)\n",
+	       ovl_plane, total_ms, per_us);
+	rc = 0;
+
+out:
+	memset(&sp, 0, sizeof(sp));
+	sp.plane_id = ovl_plane;
+	xioctl(fd, DRM_IOCTL_MODE_SETPLANE, &sp);
+	if (saved_crtc && saved_crtc->fb_id) {
+		saved_crtc->set_connectors_ptr = (uintptr_t)&conn_id;
+		saved_crtc->count_connectors = 1U;
+		xioctl(fd, DRM_IOCTL_MODE_SETCRTC, saved_crtc);
+	}
+	if (cur_map)
+		munmap(cur_map, creq.size);
+	if (fb2.fb_id)
+		xioctl(fd, DRM_IOCTL_MODE_RMFB, &fb2.fb_id);
+	if (creq.handle) {
+		struct drm_mode_destroy_dumb dreq = { creq.handle };
+
+		xioctl(fd, DRM_IOCTL_MODE_DESTROY_DUMB, &dreq);
+	}
+	destroy_dumb_fb(fd, &bg_buf);
+	return rc;
+}
+
 int main(int argc, char **argv)
 {
-	int info_only = 0, do_ptla = 0, do_3d = 0, do_overlay = 0, do_flip = 0;
+	int info_only = 0, do_ptla = 0, do_3d = 0, do_overlay = 0, do_flip = 0, do_cursor = 0;
 	int total_frames = 90, explicit_frames = 0, shader_explicit = 0;
 	int user_clock_mhz = -1;
 	uint32_t threed_flags = 0U, threed_shader = VITA_3D_SHADER_TUNNEL;
@@ -3300,6 +3456,8 @@ int main(int argc, char **argv)
 			shader_explicit = 1;
 		} else if (strcmp(argv[i], "--overlay") == 0)
 			do_overlay = 1;
+		else if (strcmp(argv[i], "--cursor") == 0)
+			do_cursor = 1;
 		else if (strcmp(argv[i], "--flip") == 0)
 			do_flip = 1;
 		else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
@@ -3308,13 +3466,13 @@ int main(int argc, char **argv)
 		}
 	}
 
-	if (!info_only && !do_ptla && !do_3d && !do_overlay && !do_flip &&
+	if (!info_only && !do_ptla && !do_3d && !do_overlay && !do_flip && !do_cursor &&
 	    user_clock_mhz < 0) {
 		do_ptla = 1;
 		do_3d = 1;
 		do_overlay = 1;
 		do_flip = 1;
-	} else if (do_3d && !explicit_frames && !do_ptla && !do_overlay && !do_flip) {
+	} else if (do_3d && !explicit_frames && !do_ptla && !do_overlay && !do_flip && !do_cursor) {
 		total_frames = 180;
 	}
 
@@ -3464,12 +3622,15 @@ int main(int argc, char **argv)
 		}
 	}
 
-	if (!do_overlay && !do_flip) {
+	if (!do_overlay && !do_flip && !do_cursor) {
 		close(fd);
 		return 0;
 	}
 
 	xioctl(fd, DRM_IOCTL_SET_MASTER, 0);
+
+	if (do_cursor)
+		run_hw_cursor_test(fd, crtc_ids[0], conn_ids[0], &modes[0], &saved_crtc);
 
 	if (do_overlay)
 		run_yuv_overlay_test(fd, crtc_ids[0], modes[0].hdisplay, modes[0].vdisplay, 90);
