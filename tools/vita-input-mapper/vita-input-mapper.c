@@ -242,7 +242,7 @@ static void drain_pending_events(int fd) {
   while (read(fd, &dummy, sizeof(dummy)) > 0) {
     count++;
   }
-  fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
+  fcntl(fd, F_SETFL, fl);
   if (count > 0) {
     printf("[InputMapper] Drained and discarded %d stale event(s).\n", count);
   }

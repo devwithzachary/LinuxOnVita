@@ -67,9 +67,13 @@ install_quake_if_needed() {
         return 0
     fi
 
-    # If launched from a desktop icon without a terminal, open Sakura to show progress
-    if [ "$INSTALL_RUN" -eq 0 ] && [ -n "${DISPLAY:-}" ] && [ ! -t 0 ] && command -v sakura >/dev/null 2>&1; then
-        exec sakura -t "Installing Quake 1 (QuakeSpasm + LibreQuake)" -e /usr/bin/vita-quake --install-and-run
+    # If launched from a desktop icon without a terminal, open a terminal to show progress
+    if [ "$INSTALL_RUN" -eq 0 ] && [ -n "${DISPLAY:-}" ] && [ ! -t 0 ]; then
+        if command -v xfce4-terminal >/dev/null 2>&1; then
+            exec xfce4-terminal --title="Installing Quake 1 (QuakeSpasm + LibreQuake)" -e "/usr/bin/vita-quake --install-and-run"
+        elif command -v sakura >/dev/null 2>&1; then
+            exec sakura -t "Installing Quake 1 (QuakeSpasm + LibreQuake)" -e /usr/bin/vita-quake --install-and-run
+        fi
     fi
 
     if ! ip -4 route show 2>/dev/null | grep -q default; then
@@ -191,9 +195,10 @@ if [ "$INSTALL_RUN" -eq 2 ]; then
 fi
 
 ensure_testing_repo
-mkdir -p /run/user/0 2>/dev/null || true
-chmod 0700 /run/user/0 2>/dev/null || true
-export XDG_RUNTIME_DIR="/run/user/0"
+XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+mkdir -p "${XDG_RUNTIME_DIR}" 2>/dev/null || true
+chmod 0700 "${XDG_RUNTIME_DIR}" 2>/dev/null || true
+export XDG_RUNTIME_DIR
 export SDL_VIDEO_DRIVER="x11"
 export SDL_VIDEO_GL_DRIVER="/usr/local/lib/libGL.so.1"
 export SDL_JOYSTICK_DISABLE_UDEV=1

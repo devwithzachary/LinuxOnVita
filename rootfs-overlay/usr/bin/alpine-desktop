@@ -1325,7 +1325,7 @@ EOF
         fi
         [ -x /usr/bin/bwrap ] && chmod 0755 /usr/bin/bwrap 2>/dev/null || true
     "
-    printf '2.0-xfce4-r6\n' > "${TARGET}/etc/vita-desktop-version"
+    printf '2.0-xfce4-r7\n' > "${TARGET}/etc/vita-desktop-version"
 }
 
 # Check if desktop environment is installed
@@ -1445,7 +1445,7 @@ fi
 
 # Only refresh configs and optional checks on first setup or version upgrade
 DESK_VER="$(cat "${TARGET}/etc/vita-desktop-version" 2>/dev/null || true)"
-if [ $CONFIGURE_ONLY -eq 1 ] || [ $NEEDS_SETUP -eq 1 ] || [ $FORCE_SETUP -eq 1 ] || [ "${DESK_VER}" != "2.0-xfce4-r6" ]; then
+if [ $CONFIGURE_ONLY -eq 1 ] || [ $NEEDS_SETUP -eq 1 ] || [ $FORCE_SETUP -eq 1 ] || [ "${DESK_VER}" != "2.0-xfce4-r7" ]; then
     configure_xorg
     deploy_desktop_helpers
     configure_xfce
