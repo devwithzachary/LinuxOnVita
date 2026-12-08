@@ -539,7 +539,7 @@ VITA_GL_EXPORT const GLubyte *glGetString(GLenum name)
 	if (name == GL_VERSION)
 		return (const GLubyte *)"1.5 vita-sgx543 (SGX543MP4+)";
 	if (name == GL_EXTENSIONS)
-		return (const GLubyte *)"GL_ARB_multitexture GL_ARB_texture_env_combine GL_ARB_vertex_buffer_object GL_ARB_texture_non_power_of_two GL_EXT_texture_edge_clamp";
+		return (const GLubyte *)"GL_ARB_multitexture GL_ARB_texture_env_combine GL_ARB_vertex_buffer_object GL_ARB_texture_non_power_of_two GL_EXT_texture_edge_clamp GL_EXT_framebuffer_object";
 	return vita_gles2_get_string(name);
 }
 
@@ -997,6 +997,216 @@ VITA_GL_EXPORT void glGenerateMipmap(GLenum target)
 VITA_GL_EXPORT void glGenerateMipmapEXT(GLenum target)
 {
 	vita_gles2_generate_mipmap(target);
+}
+
+VITA_GL_EXPORT void glGenFramebuffers(GLsizei n, GLuint *framebuffers)
+{
+	vita_gles2_gen_framebuffers(n, framebuffers);
+}
+
+VITA_GL_EXPORT void glGenFramebuffersEXT(GLsizei n, GLuint *framebuffers)
+{
+	vita_gles2_gen_framebuffers(n, framebuffers);
+}
+
+VITA_GL_EXPORT void glGenFramebuffersARB(GLsizei n, GLuint *framebuffers)
+{
+	vita_gles2_gen_framebuffers(n, framebuffers);
+}
+
+VITA_GL_EXPORT void glDeleteFramebuffers(GLsizei n, const GLuint *framebuffers)
+{
+	gl1_flush_batch();
+	vita_gles2_delete_framebuffers(n, framebuffers);
+}
+
+VITA_GL_EXPORT void glDeleteFramebuffersEXT(GLsizei n, const GLuint *framebuffers)
+{
+	gl1_flush_batch();
+	vita_gles2_delete_framebuffers(n, framebuffers);
+}
+
+VITA_GL_EXPORT void glDeleteFramebuffersARB(GLsizei n, const GLuint *framebuffers)
+{
+	gl1_flush_batch();
+	vita_gles2_delete_framebuffers(n, framebuffers);
+}
+
+VITA_GL_EXPORT GLboolean glIsFramebuffer(GLuint fb)
+{
+	return vita_gles2_is_framebuffer(fb);
+}
+
+VITA_GL_EXPORT GLboolean glIsFramebufferEXT(GLuint fb)
+{
+	return vita_gles2_is_framebuffer(fb);
+}
+
+VITA_GL_EXPORT GLboolean glIsFramebufferARB(GLuint fb)
+{
+	return vita_gles2_is_framebuffer(fb);
+}
+
+VITA_GL_EXPORT void glBindFramebuffer(GLenum target, GLuint framebuffer)
+{
+	gl1_flush_batch();
+	vita_gles2_bind_framebuffer(target, framebuffer);
+}
+
+VITA_GL_EXPORT void glBindFramebufferEXT(GLenum target, GLuint framebuffer)
+{
+	gl1_flush_batch();
+	vita_gles2_bind_framebuffer(target, framebuffer);
+}
+
+VITA_GL_EXPORT void glBindFramebufferARB(GLenum target, GLuint framebuffer)
+{
+	gl1_flush_batch();
+	vita_gles2_bind_framebuffer(target, framebuffer);
+}
+
+VITA_GL_EXPORT void glFramebufferTexture2D(GLenum target, GLenum attachment,
+					   GLenum textarget, GLuint texture,
+					   GLint level)
+{
+	gl1_flush_batch();
+	vita_gles2_framebuffer_texture_2d(target, attachment, textarget, texture, level);
+}
+
+VITA_GL_EXPORT void glFramebufferTexture2DEXT(GLenum target, GLenum attachment,
+					      GLenum textarget, GLuint texture,
+					      GLint level)
+{
+	gl1_flush_batch();
+	vita_gles2_framebuffer_texture_2d(target, attachment, textarget, texture, level);
+}
+
+VITA_GL_EXPORT void glFramebufferTexture2DARB(GLenum target, GLenum attachment,
+					      GLenum textarget, GLuint texture,
+					      GLint level)
+{
+	gl1_flush_batch();
+	vita_gles2_framebuffer_texture_2d(target, attachment, textarget, texture, level);
+}
+
+VITA_GL_EXPORT GLenum glCheckFramebufferStatus(GLenum target)
+{
+	gl1_flush_batch();
+	return vita_gles2_check_framebuffer_status(target);
+}
+
+VITA_GL_EXPORT GLenum glCheckFramebufferStatusEXT(GLenum target)
+{
+	gl1_flush_batch();
+	return vita_gles2_check_framebuffer_status(target);
+}
+
+VITA_GL_EXPORT GLenum glCheckFramebufferStatusARB(GLenum target)
+{
+	gl1_flush_batch();
+	return vita_gles2_check_framebuffer_status(target);
+}
+
+VITA_GL_EXPORT void glGenRenderbuffers(GLsizei n, GLuint *renderbuffers)
+{
+	vita_gles2_gen_renderbuffers(n, renderbuffers);
+}
+
+VITA_GL_EXPORT void glGenRenderbuffersEXT(GLsizei n, GLuint *renderbuffers)
+{
+	vita_gles2_gen_renderbuffers(n, renderbuffers);
+}
+
+VITA_GL_EXPORT void glGenRenderbuffersARB(GLsizei n, GLuint *renderbuffers)
+{
+	vita_gles2_gen_renderbuffers(n, renderbuffers);
+}
+
+VITA_GL_EXPORT void glDeleteRenderbuffers(GLsizei n, const GLuint *renderbuffers)
+{
+	vita_gles2_delete_renderbuffers(n, renderbuffers);
+}
+
+VITA_GL_EXPORT void glDeleteRenderbuffersEXT(GLsizei n, const GLuint *renderbuffers)
+{
+	vita_gles2_delete_renderbuffers(n, renderbuffers);
+}
+
+VITA_GL_EXPORT void glDeleteRenderbuffersARB(GLsizei n, const GLuint *renderbuffers)
+{
+	vita_gles2_delete_renderbuffers(n, renderbuffers);
+}
+
+VITA_GL_EXPORT GLboolean glIsRenderbuffer(GLuint rb)
+{
+	return vita_gles2_is_renderbuffer(rb);
+}
+
+VITA_GL_EXPORT GLboolean glIsRenderbufferEXT(GLuint rb)
+{
+	return vita_gles2_is_renderbuffer(rb);
+}
+
+VITA_GL_EXPORT GLboolean glIsRenderbufferARB(GLuint rb)
+{
+	return vita_gles2_is_renderbuffer(rb);
+}
+
+VITA_GL_EXPORT void glBindRenderbuffer(GLenum target, GLuint renderbuffer)
+{
+	vita_gles2_bind_renderbuffer(target, renderbuffer);
+}
+
+VITA_GL_EXPORT void glBindRenderbufferEXT(GLenum target, GLuint renderbuffer)
+{
+	vita_gles2_bind_renderbuffer(target, renderbuffer);
+}
+
+VITA_GL_EXPORT void glBindRenderbufferARB(GLenum target, GLuint renderbuffer)
+{
+	vita_gles2_bind_renderbuffer(target, renderbuffer);
+}
+
+VITA_GL_EXPORT void glRenderbufferStorage(GLenum target, GLenum internalformat,
+					  GLsizei width, GLsizei height)
+{
+	vita_gles2_renderbuffer_storage(target, internalformat, width, height);
+}
+
+VITA_GL_EXPORT void glRenderbufferStorageEXT(GLenum target, GLenum internalformat,
+					     GLsizei width, GLsizei height)
+{
+	vita_gles2_renderbuffer_storage(target, internalformat, width, height);
+}
+
+VITA_GL_EXPORT void glRenderbufferStorageARB(GLenum target, GLenum internalformat,
+					     GLsizei width, GLsizei height)
+{
+	vita_gles2_renderbuffer_storage(target, internalformat, width, height);
+}
+
+VITA_GL_EXPORT void glFramebufferRenderbuffer(GLenum target, GLenum attachment,
+					      GLenum renderbuffertarget,
+					      GLuint renderbuffer)
+{
+	gl1_flush_batch();
+	vita_gles2_framebuffer_renderbuffer(target, attachment, renderbuffertarget, renderbuffer);
+}
+
+VITA_GL_EXPORT void glFramebufferRenderbufferEXT(GLenum target, GLenum attachment,
+						 GLenum renderbuffertarget,
+						 GLuint renderbuffer)
+{
+	gl1_flush_batch();
+	vita_gles2_framebuffer_renderbuffer(target, attachment, renderbuffertarget, renderbuffer);
+}
+
+VITA_GL_EXPORT void glFramebufferRenderbufferARB(GLenum target, GLenum attachment,
+						 GLenum renderbuffertarget,
+						 GLuint renderbuffer)
+{
+	gl1_flush_batch();
+	vita_gles2_framebuffer_renderbuffer(target, attachment, renderbuffertarget, renderbuffer);
 }
 
 VITA_GL_EXPORT void glAlphaFunc(GLenum func, GLclampf ref)

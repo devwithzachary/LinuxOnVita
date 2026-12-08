@@ -5273,3 +5273,45 @@ void vita_gles2_copy_tex_sub_image_2d(uint32_t target, int level, int xoffset,
 void vita_gles2_polygon_offset(float factor, float units) {
   glPolygonOffset(factor, units);
 }
+void vita_gles2_gen_framebuffers(int n, unsigned int *framebuffers) {
+  glGenFramebuffers(n, framebuffers);
+}
+void vita_gles2_delete_framebuffers(int n, const unsigned int *framebuffers) {
+  glDeleteFramebuffers(n, framebuffers);
+}
+unsigned char vita_gles2_is_framebuffer(unsigned int fb) {
+  return glIsFramebuffer(fb);
+}
+void vita_gles2_bind_framebuffer(uint32_t target, unsigned int framebuffer) {
+  glBindFramebuffer(target, framebuffer);
+}
+void vita_gles2_framebuffer_texture_2d(uint32_t target, uint32_t attachment,
+                                       uint32_t textarget, unsigned int texture,
+                                       int level) {
+  glFramebufferTexture2D(target, attachment, textarget, texture, level);
+}
+uint32_t vita_gles2_check_framebuffer_status(uint32_t target) {
+  return glCheckFramebufferStatus(target);
+}
+void vita_gles2_gen_renderbuffers(int n, unsigned int *renderbuffers) {
+  glGenRenderbuffers(n, renderbuffers);
+}
+void vita_gles2_delete_renderbuffers(int n, const unsigned int *renderbuffers) {
+  glDeleteRenderbuffers(n, renderbuffers);
+}
+unsigned char vita_gles2_is_renderbuffer(unsigned int rb) {
+  return glIsRenderbuffer(rb);
+}
+void vita_gles2_bind_renderbuffer(uint32_t target, unsigned int renderbuffer) {
+  glBindRenderbuffer(target, renderbuffer);
+}
+void vita_gles2_renderbuffer_storage(uint32_t target, uint32_t internalformat,
+                                     int width, int height) {
+  glRenderbufferStorage(target, internalformat, width, height);
+}
+void vita_gles2_framebuffer_renderbuffer(uint32_t target, uint32_t attachment,
+                                         uint32_t renderbuffertarget,
+                                         unsigned int renderbuffer) {
+  glFramebufferRenderbuffer(target, attachment, renderbuffertarget,
+                            renderbuffer);
+}

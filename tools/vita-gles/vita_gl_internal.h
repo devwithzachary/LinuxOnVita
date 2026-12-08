@@ -570,6 +570,23 @@ VITA_GL_EXPORT void vita_gles2_copy_tex_sub_image_2d(uint32_t target, int level,
 						     int height);
 VITA_GL_EXPORT void vita_gles2_polygon_offset(float factor, float units);
 VITA_GL_EXPORT void glEGLImageTargetTexture2DOES(uint32_t target, void *image);
+VITA_GL_EXPORT void vita_gles2_gen_framebuffers(int n, unsigned int *framebuffers);
+VITA_GL_EXPORT void vita_gles2_delete_framebuffers(int n, const unsigned int *framebuffers);
+VITA_GL_EXPORT unsigned char vita_gles2_is_framebuffer(unsigned int fb);
+VITA_GL_EXPORT void vita_gles2_bind_framebuffer(uint32_t target, unsigned int framebuffer);
+VITA_GL_EXPORT void vita_gles2_framebuffer_texture_2d(uint32_t target, uint32_t attachment,
+						      uint32_t textarget, unsigned int texture,
+						      int level);
+VITA_GL_EXPORT uint32_t vita_gles2_check_framebuffer_status(uint32_t target);
+VITA_GL_EXPORT void vita_gles2_gen_renderbuffers(int n, unsigned int *renderbuffers);
+VITA_GL_EXPORT void vita_gles2_delete_renderbuffers(int n, const unsigned int *renderbuffers);
+VITA_GL_EXPORT unsigned char vita_gles2_is_renderbuffer(unsigned int rb);
+VITA_GL_EXPORT void vita_gles2_bind_renderbuffer(uint32_t target, unsigned int renderbuffer);
+VITA_GL_EXPORT void vita_gles2_renderbuffer_storage(uint32_t target, uint32_t internalformat,
+						    int width, int height);
+VITA_GL_EXPORT void vita_gles2_framebuffer_renderbuffer(uint32_t target, uint32_t attachment,
+							 uint32_t renderbuffertarget,
+							 unsigned int renderbuffer);
 
 #if defined(__cplusplus)
 }
