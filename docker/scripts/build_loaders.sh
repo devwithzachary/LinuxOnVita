@@ -13,6 +13,7 @@ mkdir -p "${SRC_DIR}" "${LINUX_OUT}" "${VPK_OUT}"
 
 export VITASDK=/usr/local/vitasdk
 export PATH="${VITASDK}/bin:${PATH}"
+git config --global --add safe.directory '*' 2>/dev/null || true
 
 cd "${SRC_DIR}"
 

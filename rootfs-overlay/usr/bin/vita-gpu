@@ -1,9 +1,9 @@
 #!/bin/sh
-# vita-gpu: PlayStation Vita SGX543MP4+ PTLA 2D & IFTU Overlay Utility
+# vita-gpu: PlayStation Vita SGX543MP4+ 2D/3D GPU & IFTU Overlay Utility
 #
 # Reports hardware GPU status, runs CPU Framebuffer vs SGX543+IFTU GPU
-# benchmarks, launches the native X11 GPU benchmark GUI, and plays the
-# bundled H.264 hardware overlay demo video.
+# benchmarks, verifies the SGX543 3D USSE/PBE pipeline, launches the native
+# X11 GPU benchmark GUI, and plays the bundled H.264 overlay demo video.
 
 export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
@@ -11,15 +11,20 @@ show_help() {
     cat << 'EOF'
 Usage: vita-gpu [COMMAND]
 
-PlayStation Vita SGX543MP4+ 2D GPU & IFTU Video Overlay Utility.
+PlayStation Vita SGX543MP4+ 2D/3D GPU & IFTU Video Overlay Utility.
 
 Commands:
-  status      Show DRM/KMS, SGX543 PTLA 2D, IFTU YUV overlay, and X11 status
-  bench       Run head-to-head CPU Framebuffer vs SGX543+IFTU GPU benchmark
-  overlay     Run live IFTU Plane B YUV420 hardware scaling overlay test
-  demo        Play bundled H.264 demo video via mpv (Xv / DRM Plane B)
-  gui         Open native X11 GPU benchmark & telemetry window
-  help        Show this help message
+  status            Show DRM/KMS, SGX543 2D/3D, 3D CDRAM heap, clocks, and X11 status
+  clock [MHZ]       Query or set SGX543 GPU clock (41, 83, 111, 166, or 222 MHz)
+  bench             Run head-to-head CPU Framebuffer vs SGX543+IFTU GPU benchmark
+  3d                Run SGX543MP4+ 3D TA/ISP/TCU/USSE/PBE, GEM heap, fence & DVFS test
+  gl                Run EGL 1.5 + OpenGL ES 2.0 + Moonlight YUV420 + 3D es2gears test
+  gears             Open interactive 3D OpenGL ES 2.0 Gears window (X11 or KMS)
+  game              Launch 3D OpenGL Quake 1 (Alpine quakespasm + LibreQuake)
+  overlay           Run live IFTU Plane B YUV420 hardware scaling overlay test
+  demo              Play bundled H.264 demo video via mpv (Xv / DRM)
+  gui               Open native X11 GPU benchmark & telemetry window
+  help              Show this help message
 EOF
 }
 
@@ -33,6 +38,10 @@ show_status() {
         echo " DRM Device : /dev/dri/card0 present"
     else
         echo " DRM Device : /dev/dri/card0 not found"
+    fi
+
+    if [ -f /usr/local/lib/libGLESv2.so.2 ] || [ -f /usr/share/alpine/libGLESv2.so.2 ]; then
+        echo "[vita-gpu] Userspace 3D: EGL 1.5 + OpenGL ES 2.0 + GBM + GL 1.x/2.x (SGX543MP4+)"
     fi
 
     if [ -f /var/log/Xorg.0.log ]; then
@@ -49,6 +58,24 @@ show_status() {
     echo "========================================================="
 }
 
+find_alpine_img() {
+    for img in /mnt/ux0/linux/alpine.img /mnt/uma0/linux/alpine.img /mnt/imc0/linux/alpine.img; do
+        if [ -f "$img" ]; then
+            echo "$img"
+            return 0
+        fi
+    done
+    return 1
+}
+
+notify_missing_mpv() {
+    MSG="mpv is not installed in the Alpine container yet. Connect to Wi-Fi and launch alpine-desktop (or run: apk add mpv xvinfo) to enable video playback."
+    echo "[vita-gpu] $MSG"
+    if [ -n "${DISPLAY:-}" ] && command -v yad >/dev/null 2>&1; then
+        yad --title="GPU Video Demo" --width=440 --button="OK:0" --text="$MSG" >/dev/null 2>&1 || true
+    fi
+}
+
 play_demo() {
     DEMO_VID=""
     for p in /root/Videos/vita-gpu-demo.mp4 /usr/share/alpine/vita-gpu-demo.mp4 /mnt/alpine/root/Videos/vita-gpu-demo.mp4; do
@@ -63,18 +90,87 @@ play_demo() {
         exit 1
     fi
 
+    if [ -z "${DISPLAY:-}" ] && pidof Xorg >/dev/null 2>&1; then
+        export DISPLAY=":0"
+    fi
+
+    # Direct execution when running inside Alpine or if mpv is installed locally
+    if ! command -v mpv >/dev/null 2>&1 && command -v apk >/dev/null 2>&1; then
+        if ip -4 route show 2>/dev/null | grep -q default; then
+            echo "[vita-gpu] Installing mpv and xvinfo via apk..."
+            apk add --no-cache mpv xvinfo || true
+        fi
+    fi
+
     if command -v mpv >/dev/null 2>&1; then
         if [ -n "${DISPLAY:-}" ]; then
-            exec mpv --vo=xv --geometry=640x360+160+80 --loop-file=inf "$DEMO_VID"
+            exec mpv --vo=xv,x11 --hwdec=no --vd-lavc-threads=4 --geometry=640x360+160+80 --loop-file=inf "$DEMO_VID"
         else
-            exec mpv --vo=drm --loop-file=inf "$DEMO_VID"
+            exec mpv --vo=drm --hwdec=no --vd-lavc-threads=4 --loop-file=inf "$DEMO_VID"
         fi
-    elif [ -x /mnt/alpine/usr/bin/mpv ]; then
-        exec chroot /mnt/alpine /usr/bin/mpv --vo=drm --loop-file=inf /root/Videos/vita-gpu-demo.mp4
-    else
-        echo "[vita-gpu] mpv is not installed yet. Launch 'alpine-desktop' while connected to Wi-Fi to install mpv automatically."
-        exit 1
     fi
+
+    # Host Buildroot shell: mount alpine.img if needed and run chroot mpv with /dev/dri bound
+    MOUNTED_SELF=0
+    BOUND_DEV=0
+    TARGET="/mnt/alpine"
+
+    cleanup_mounts() {
+        if [ "$BOUND_DEV" -eq 1 ]; then
+            umount -l "${TARGET}/tmp" 2>/dev/null || true
+            umount -l "${TARGET}/sys" 2>/dev/null || true
+            umount -l "${TARGET}/proc" 2>/dev/null || true
+            umount -l "${TARGET}/dev/pts" 2>/dev/null || true
+            umount -l "${TARGET}/dev" 2>/dev/null || true
+        fi
+        if [ "$MOUNTED_SELF" -eq 1 ]; then
+            umount -l "${TARGET}" 2>/dev/null || true
+        fi
+    }
+
+    if ! mountpoint -q "${TARGET}" 2>/dev/null; then
+        IMG_PATH="$(find_alpine_img || true)"
+        if [ -n "$IMG_PATH" ]; then
+            mkdir -p "${TARGET}"
+            if mount -o loop "$IMG_PATH" "${TARGET}" 2>/dev/null; then
+                MOUNTED_SELF=1
+            fi
+        fi
+    fi
+    trap cleanup_mounts EXIT INT TERM
+
+    if [ -d "${TARGET}/usr" ] && ! [ -x "${TARGET}/usr/bin/mpv" ]; then
+        if ip -4 route show 2>/dev/null | grep -q default; then
+            cp /etc/resolv.conf "${TARGET}/etc/resolv.conf" 2>/dev/null || true
+            echo "[vita-gpu] Installing mpv and xvinfo inside Alpine container..."
+            chroot "${TARGET}" /sbin/apk add --no-cache mpv xvinfo || true
+        fi
+    fi
+
+    if [ -x "${TARGET}/usr/bin/mpv" ]; then
+        if [ ! -e "${TARGET}/dev/dri/card0" ]; then
+            mount --bind /dev "${TARGET}/dev" 2>/dev/null || true
+            mount --bind /dev/pts "${TARGET}/dev/pts" 2>/dev/null || true
+            mount -t proc proc "${TARGET}/proc" 2>/dev/null || true
+            mount -t sysfs sysfs "${TARGET}/sys" 2>/dev/null || true
+            mount --bind /tmp "${TARGET}/tmp" 2>/dev/null || true
+            BOUND_DEV=1
+        fi
+        if [ ! -f "${TARGET}/root/Videos/vita-gpu-demo.mp4" ] && [ -f /usr/share/alpine/vita-gpu-demo.mp4 ]; then
+            mkdir -p "${TARGET}/root/Videos"
+            cp /usr/share/alpine/vita-gpu-demo.mp4 "${TARGET}/root/Videos/vita-gpu-demo.mp4" 2>/dev/null || true
+        fi
+
+        if pidof Xorg >/dev/null 2>&1; then
+            chroot "${TARGET}" /usr/bin/env DISPLAY=:0 /usr/bin/mpv --vo=xv,x11 --hwdec=no --vd-lavc-threads=4 --geometry=640x360+160+80 --loop-file=inf /root/Videos/vita-gpu-demo.mp4
+        else
+            chroot "${TARGET}" /usr/bin/mpv --vo=drm --hwdec=no --vd-lavc-threads=4 --loop-file=inf /root/Videos/vita-gpu-demo.mp4
+        fi
+        exit $?
+    fi
+
+    notify_missing_mpv
+    exit 1
 }
 
 CMD="${1:-status}"
@@ -84,7 +180,57 @@ case "$CMD" in
         ;;
     bench|benchmark|--bench|--ptla)
         show_status
-        exec /usr/bin/vita-drm-test --bench
+        shift
+        exec /usr/bin/vita-drm-test --bench "$@"
+        ;;
+    clock|clk|--clock)
+        shift
+        exec /usr/bin/vita-drm-test --clock "${1:-0}"
+        ;;
+    3d|--3d)
+        shift
+        exec /usr/bin/vita-drm-test --3d "$@"
+        ;;
+    gl|gles|--gl)
+        shift
+        if [ -f /lib/ld-musl-armhf.so.1 ] && [ -x /usr/local/bin/vita-gl-test ]; then
+            [ -z "${DISPLAY:-}" ] && pidof Xorg >/dev/null 2>&1 && export DISPLAY=":0"
+            exec /usr/local/bin/vita-gl-test "$@"
+        fi
+        if pidof Xorg >/dev/null 2>&1 && [ -x /mnt/alpine/usr/local/bin/vita-gl-test ]; then
+            exec chroot /mnt/alpine /usr/bin/env DISPLAY=:0 /usr/local/bin/vita-gl-test "$@"
+        fi
+        if [ -x /usr/bin/vita-gl-test ]; then
+            exec /usr/bin/vita-gl-test "$@"
+        fi
+        echo "[vita-gpu] vita-gl-test binary not found"
+        exit 1
+        ;;
+    gears|--gears)
+        shift
+        if [ -f /lib/ld-musl-armhf.so.1 ] && [ -x /usr/local/bin/vita-gl-test ]; then
+            [ -z "${DISPLAY:-}" ] && pidof Xorg >/dev/null 2>&1 && export DISPLAY=":0"
+            exec /usr/local/bin/vita-gl-test --gears "$@"
+        fi
+        if pidof Xorg >/dev/null 2>&1 && [ -x /mnt/alpine/usr/local/bin/vita-gl-test ]; then
+            exec chroot /mnt/alpine /usr/bin/env DISPLAY=:0 /usr/local/bin/vita-gl-test --gears "$@"
+        fi
+        if [ -x /usr/bin/vita-gl-test ]; then
+            exec /usr/bin/vita-gl-test --gears "$@"
+        fi
+        echo "[vita-gpu] vita-gl-test binary not found"
+        exit 1
+        ;;
+    game|quake|--game)
+        shift
+        if [ -x /usr/bin/vita-quake ]; then
+            exec /usr/bin/vita-quake "$@"
+        fi
+        if pidof Xorg >/dev/null 2>&1 && [ -x /mnt/alpine/usr/bin/vita-quake ]; then
+            exec chroot /mnt/alpine /usr/bin/env DISPLAY=:0 HOME=/root /usr/bin/vita-quake "$@"
+        fi
+        echo "[vita-gpu] Launch 'alpine-desktop' to play 3D OpenGL Quake 1."
+        exit 1
         ;;
     overlay|--overlay)
         if pidof Xorg >/dev/null 2>&1; then

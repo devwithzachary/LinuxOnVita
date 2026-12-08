@@ -1,0 +1,245 @@
+#!/bin/sh
+# vita-quake: Hardware-Accelerated 3D Quake 1 Launcher for LinuxOnVita
+#
+# Installs QuakeSpasm from the Alpine Linux repository alongside the free
+# LibreQuake 3D campaign, configures PlayStation Vita twin-stick + trigger
+# controls, and runs on PowerVR SGX543MP4+ via /usr/local/lib/libGL.so.1.
+
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# If invoked from the base Buildroot shell while X11 is active, enter Alpine
+if [ ! -f /etc/alpine-release ]; then
+    if pidof Xorg >/dev/null 2>&1 && [ -x /mnt/alpine/usr/bin/vita-quake ]; then
+        exec chroot /mnt/alpine /usr/bin/env DISPLAY=:0 HOME=/root /usr/bin/vita-quake "$@"
+    fi
+    echo "[vita-quake] Launch 'alpine-desktop' first to play 3D OpenGL Quake 1 on X11."
+    exit 1
+fi
+
+export HOME="${HOME:-/root}"
+export DISPLAY="${DISPLAY:-:0}"
+
+INSTALL_RUN=0
+FULLSCREEN_MODE=0
+HAS_MAP_OR_DEMO=0
+EXTRA_ARGS=""
+for arg in "$@"; do
+    case "$arg" in
+        --install-and-run)
+            INSTALL_RUN=1
+            ;;
+        --install-only)
+            INSTALL_RUN=2
+            ;;
+        --fullscreen|-f)
+            FULLSCREEN_MODE=1
+            ;;
+        --menu)
+            HAS_MAP_OR_DEMO=1
+            ;;
+        +map|+playdemo|+timedemo|-game)
+            HAS_MAP_OR_DEMO=1
+            EXTRA_ARGS="${EXTRA_ARGS} ${arg}"
+            ;;
+        *)
+            EXTRA_ARGS="${EXTRA_ARGS} ${arg}"
+            ;;
+    esac
+done
+
+ensure_testing_repo() {
+    mkdir -p /etc/apk
+    if [ ! -f /etc/apk/repositories ]; then
+        printf 'http://dl-cdn.alpinelinux.org/alpine/v3.24/main\nhttp://dl-cdn.alpinelinux.org/alpine/v3.24/community\n' > /etc/apk/repositories
+    fi
+    if ! grep -qs '@testing ' /etc/apk/repositories 2>/dev/null; then
+        printf '@testing http://dl-cdn.alpinelinux.org/alpine/edge/testing\n' >> /etc/apk/repositories
+    fi
+    printf '/lib:/usr/local/lib:/usr/lib\n' > /etc/ld-musl-armhf.path
+}
+
+QUAKE_DIR="/usr/share/games/quake"
+PAK0="${QUAKE_DIR}/id1/pak0.pak"
+LQ_URL="https://github.com/lavenderdotpet/LibreQuake/releases/latest/download/lite.zip"
+
+install_quake_if_needed() {
+    if command -v quakespasm >/dev/null 2>&1 && [ -s "${PAK0}" ]; then
+        return 0
+    fi
+
+    # If launched from a desktop icon without a terminal, open Sakura to show progress
+    if [ "$INSTALL_RUN" -eq 0 ] && [ -n "${DISPLAY:-}" ] && [ ! -t 0 ] && command -v sakura >/dev/null 2>&1; then
+        exec sakura -t "Installing Quake 1 (QuakeSpasm + LibreQuake)" -e /usr/bin/vita-quake --install-and-run
+    fi
+
+    if ! ip -4 route show 2>/dev/null | grep -q default; then
+        MSG="Quake 1 (quakespasm + LibreQuake) is not installed yet. Connect to Wi-Fi first, then launch Quake again to download and install it."
+        echo "[vita-quake] ${MSG}"
+        if [ -n "${DISPLAY:-}" ] && command -v yad >/dev/null 2>&1; then
+            yad --title="Quake 1 Setup" --width=440 --button="OK:0" --text="${MSG}" >/dev/null 2>&1 || true
+        fi
+        exit 1
+    fi
+
+    echo "========================================================="
+    echo " Installing Quake 1 (Alpine quakespasm + LibreQuake 3D)  "
+    echo "========================================================="
+    ensure_testing_repo
+
+    if ! command -v quakespasm >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
+        echo "[1/2] Installing quakespasm from Alpine repository..."
+        apk update
+        apk add --no-cache quakespasm@testing curl unzip || {
+            echo "[vita-quake] Error: apk install failed."
+            [ "$INSTALL_RUN" -eq 1 ] && sleep 4
+            exit 1
+        }
+        # Keep SGX543 hardware GL libraries ahead of /usr/lib software Mesa
+        printf '/lib:/usr/local/lib:/usr/lib\n' > /etc/ld-musl-armhf.path
+    fi
+
+    if [ ! -s "${PAK0}" ]; then
+        echo "[2/2] Downloading LibreQuake 3D campaign (~53 MB)..."
+        mkdir -p /var/cache "${QUAKE_DIR}/id1" /usr/share/pixmaps
+        rm -rf /var/cache/librequake-lite.zip /var/cache/lq_extract
+        curl -fL -# "${LQ_URL}" -o /var/cache/librequake-lite.zip || {
+            rm -f /var/cache/librequake-lite.zip
+            echo "[vita-quake] Error: Failed to download LibreQuake assets."
+            [ "$INSTALL_RUN" -eq 1 ] && sleep 4
+            exit 1
+        }
+        echo "Extracting pak0.pak and pak1.pak..."
+        mkdir -p /var/cache/lq_extract
+        unzip -o /var/cache/librequake-lite.zip \
+            'lite/id1/pak0.pak' \
+            'lite/id1/pak1.pak' \
+            'lite/id1/docs/branding/icon.png' \
+            -d /var/cache/lq_extract >/dev/null 2>&1 || true
+        [ -f /var/cache/lq_extract/lite/id1/pak0.pak ] && mv -f /var/cache/lq_extract/lite/id1/pak0.pak "${QUAKE_DIR}/id1/pak0.pak"
+        [ -f /var/cache/lq_extract/lite/id1/pak1.pak ] && mv -f /var/cache/lq_extract/lite/id1/pak1.pak "${QUAKE_DIR}/id1/pak1.pak"
+        if [ -f /var/cache/lq_extract/lite/id1/docs/branding/icon.png ]; then
+            cp -f /var/cache/lq_extract/lite/id1/docs/branding/icon.png /usr/share/pixmaps/quake.png 2>/dev/null || true
+            sed -i 's|^Icon=.*|Icon=/usr/share/pixmaps/quake.png|' /root/Desktop/quake.desktop /usr/share/applications/quake.desktop 2>/dev/null || true
+        fi
+        rm -rf /var/cache/librequake-lite.zip /var/cache/lq_extract
+    fi
+
+    if [ ! -s "${PAK0}" ]; then
+        echo "[vita-quake] Error: ${PAK0} missing after extraction."
+        [ "$INSTALL_RUN" -eq 1 ] && sleep 4
+        exit 1
+    fi
+    echo "[OK] Quake 1 installed."
+}
+
+configure_vita_controls() {
+    mkdir -p "${HOME}/.quakespasm/id1" "${QUAKE_DIR}/id1"
+    cat << 'CFG_EOF' > "${HOME}/.quakespasm/id1/vita.cfg"
+// PlayStation Vita SGX543MP4+ Hardware 3D + Twin-Stick Controls
+joy_enable "1"
+joy_deadzone_move "0.15"
+joy_deadzone_look "0.14"
+joy_sensitivity_yaw "220"
+joy_sensitivity_pitch "130"
+bind "RSHOULDER" "+attack"
+bind "RTRIGGER" "+attack"
+bind "LSHOULDER" "+jump"
+bind "LTRIGGER" "+jump"
+bind "ABUTTON" "+jump"
+bind "BBUTTON" "+attack"
+bind "YBUTTON" "impulse 10"
+bind "XBUTTON" "impulse 12"
+bind "UPARROW" "+forward"
+bind "DOWNARROW" "+back"
+bind "LEFTARROW" "+moveleft"
+bind "RIGHTARROW" "+moveright"
+gl_max_size "512"
+gl_overbright "1"
+gl_fullbrights "1"
+gl_clear "1"
+r_dynamic "0"
+scr_showfps "1"
+crosshair "1"
+CFG_EOF
+    if [ ! -f "${HOME}/.quakespasm/id1/autoexec.cfg" ]; then
+        printf 'exec vita.cfg\n' > "${HOME}/.quakespasm/id1/autoexec.cfg"
+    elif ! grep -qs 'vita.cfg' "${HOME}/.quakespasm/id1/autoexec.cfg" 2>/dev/null; then
+        printf '\nexec vita.cfg\n' >> "${HOME}/.quakespasm/id1/autoexec.cfg"
+    fi
+}
+
+find_vita_buttons_evdev() {
+    awk '
+        /^N: Name=.*Buttons/ { found=1 }
+        found && /^H: Handlers=/ {
+            for (i = 1; i <= NF; i++) {
+                if ($i ~ /^event[0-9]+$/) {
+                    print "/dev/input/" $i
+                    exit
+                }
+            }
+            found=0
+        }
+    ' /proc/bus/input/devices 2>/dev/null
+}
+
+install_quake_if_needed
+configure_vita_controls
+
+if [ "$INSTALL_RUN" -eq 2 ]; then
+    exit 0
+fi
+
+ensure_testing_repo
+mkdir -p /run/user/0 2>/dev/null || true
+chmod 0700 /run/user/0 2>/dev/null || true
+export XDG_RUNTIME_DIR="/run/user/0"
+export SDL_VIDEO_DRIVER="x11"
+export SDL_VIDEO_GL_DRIVER="/usr/local/lib/libGL.so.1"
+export SDL_JOYSTICK_DISABLE_UDEV=1
+export SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1
+
+VITA_EVDEV="$(find_vita_buttons_evdev)"
+if [ -n "${VITA_EVDEV}" ] && [ -e "${VITA_EVDEV}" ]; then
+    export SDL_JOYSTICK_DEVICE="${VITA_EVDEV}"
+fi
+
+SND_ARGS=""
+if [ ! -e /dev/snd/pcmC0D0p ]; then
+    SND_ARGS="-nosound"
+fi
+
+VID_ARGS="-window -width 800 -height 448 -bpp 32"
+if [ "$FULLSCREEN_MODE" -eq 1 ]; then
+    VID_ARGS="-fullscreen -width 960 -height 544 -bpp 32"
+fi
+
+START_ARGS="+map start"
+if [ "$HAS_MAP_OR_DEMO" -eq 1 ]; then
+    START_ARGS=""
+fi
+
+# Pause desktop analog-mouse mapper while Quake uses the sticks directly
+PAUSED_MAPPER=0
+if pidof vita-input-mapper >/dev/null 2>&1; then
+    killall -STOP vita-input-mapper 2>/dev/null && PAUSED_MAPPER=1 || true
+fi
+
+restore_mapper() {
+    if [ "$PAUSED_MAPPER" -eq 1 ]; then
+        killall -CONT vita-input-mapper 2>/dev/null || true
+    fi
+}
+trap restore_mapper EXIT INT TERM HUP
+
+# shellcheck disable=SC2086
+/usr/bin/quakespasm \
+    -basedir "${QUAKE_DIR}" \
+    -heapsize 65536 \
+    ${VID_ARGS} \
+    -noglsl -nowarpmipmaps \
+    +gl_max_size 512 \
+    +exec vita.cfg \
+    ${SND_ARGS} \
+    ${START_ARGS} \
+    ${EXTRA_ARGS}

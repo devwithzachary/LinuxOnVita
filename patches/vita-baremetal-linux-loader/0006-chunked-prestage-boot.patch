@@ -1,0 +1,121 @@
+diff --git a/src/main.c b/src/main.c
+index c7fcbf4..2086569 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -30,6 +30,12 @@
+ 
+ #define PRESTAGED_BOOT_INFO_ADDR 0x1F007E80
+ #define PRESTAGED_BOOT_MAGIC     0x564C4E58
++#define DTB_SCRATCH_STAGE_ADDR   0x1F000400U
++
++struct prestaged_chunk {
++	uint32_t paddr;
++	uint32_t size;
++};
+ 
+ struct prestaged_boot_info {
+ 	uint32_t magic;
+@@ -38,6 +44,8 @@ struct prestaged_boot_info {
+ 	uint32_t zimage_size;
+ 	uint32_t dtb_paddr;
+ 	uint32_t dtb_size;
++	uint32_t model_type;
++	uint32_t num_chunks;
+ };
+ 
+ static void safe_memmove(void *dst, const void *src, uint32_t n)
+@@ -229,20 +237,85 @@ int main(struct sysroot_buffer *sysroot)
+ 
+ 	struct prestaged_boot_info *pre = (struct prestaged_boot_info *)PRESTAGED_BOOT_INFO_ADDR;
+ 	if (pre->magic == PRESTAGED_BOOT_MAGIC && pre->zimage_paddr != 0 && pre->zimage_size > 0) {
+-		LOG("Pre-staged Linux kernel detected!\n");
+-		LOG("Kernel at 0x%08X (%u KiB)\n", pre->zimage_paddr, pre->zimage_size / 1024);
++		uint32_t dtb_stage = 0;
+ 
+-		if (pre->zimage_paddr != LINUX_LOAD_ADDR) {
+-			LOG("Relocating kernel to 0x%08X...\n", LINUX_LOAD_ADDR);
+-			safe_memmove((void *)LINUX_LOAD_ADDR, (const void *)pre->zimage_paddr, pre->zimage_size);
+-		}
++		LOG("Pre-staged Linux kernel detected (v%u)!\n", pre->version);
+ 
++		/*
++		 * Stage DTB out of DRAM first (into unused Scratchpad SRAM or
++		 * CDRAM) so neither kernel relocation to 0x44000000 nor DTB
++		 * placement at 0x4A000000 can clobber pre-staged zImage data.
++		 */
+ 		if (pre->dtb_paddr != 0 && pre->dtb_size > 0) {
+ 			LOG("DTB at 0x%08X (%u B)\n", pre->dtb_paddr, pre->dtb_size);
+-			if (pre->dtb_paddr != DTB_LOAD_ADDR) {
+-				LOG("Relocating DTB to 0x%08X...\n", DTB_LOAD_ADDR);
+-				safe_memmove((void *)DTB_LOAD_ADDR, (const void *)pre->dtb_paddr, pre->dtb_size);
++			dtb_stage = (pre->dtb_size <= 0x3800U) ?
++				    DTB_SCRATCH_STAGE_ADDR : 0x203C0000U;
++			safe_memmove((void *)(uintptr_t)dtb_stage,
++				     (const void *)(uintptr_t)pre->dtb_paddr,
++				     pre->dtb_size);
++		}
++
++		if (pre->version == 2 && pre->num_chunks > 0) {
++			const struct prestaged_chunk *chunks =
++				(const struct prestaged_chunk *)pre->zimage_paddr;
++			uint32_t dst_end = LINUX_LOAD_ADDR + pre->zimage_size;
++			uint32_t stage_addr = LINUX_LOAD_ADDR;
++			int needs_stage = 0;
++			uint32_t off = 0;
++
++			LOG("Reassembling %u kernel chunks (%u KiB)...\n",
++			    pre->num_chunks, pre->zimage_size / 1024);
++			for (uint32_t i = 0; i < pre->num_chunks; i++) {
++				uint32_t cs = chunks[i].paddr;
++				uint32_t ce = cs + chunks[i].size;
++
++				if (cs < dst_end && ce > LINUX_LOAD_ADDR) {
++					needs_stage = 1;
++					break;
++				}
+ 			}
++			if (needs_stage) {
++				stage_addr = 0x20400000U;
++				for (uint32_t cand = 0x46000000U; cand <= 0x56000000U; cand += 0x02000000U) {
++					uint32_t cend = cand + pre->zimage_size;
++					int hit = 0;
++
++					for (uint32_t i = 0; i < pre->num_chunks; i++) {
++						if (chunks[i].paddr < cend &&
++						    chunks[i].paddr + chunks[i].size > cand) {
++							hit = 1;
++							break;
++						}
++					}
++					if (!hit) {
++						stage_addr = cand;
++						break;
++					}
++				}
++			}
++			for (uint32_t i = 0; i < pre->num_chunks; i++) {
++				safe_memmove((uint8_t *)(uintptr_t)stage_addr + off,
++					     (const void *)(uintptr_t)chunks[i].paddr,
++					     chunks[i].size);
++				off += chunks[i].size;
++			}
++			if (stage_addr != LINUX_LOAD_ADDR)
++				safe_memmove((void *)LINUX_LOAD_ADDR,
++					     (const void *)(uintptr_t)stage_addr,
++					     pre->zimage_size);
++		} else {
++			LOG("Kernel at 0x%08X (%u KiB)\n", pre->zimage_paddr, pre->zimage_size / 1024);
++			if (pre->zimage_paddr != LINUX_LOAD_ADDR) {
++				LOG("Relocating kernel to 0x%08X...\n", LINUX_LOAD_ADDR);
++				safe_memmove((void *)LINUX_LOAD_ADDR, (const void *)pre->zimage_paddr, pre->zimage_size);
++			}
++		}
++
++		if (dtb_stage != 0) {
++			LOG("Relocating DTB to 0x%08X...\n", DTB_LOAD_ADDR);
++			safe_memmove((void *)DTB_LOAD_ADDR,
++				     (const void *)(uintptr_t)dtb_stage,
++				     pre->dtb_size);
+ 		}
+ 
+ 		LOG("Jumping to Linux!\n");
