@@ -201,6 +201,10 @@ flowchart LR
   * **Hardware 8-bit Stencil & USSE `ATST` Alpha Discard:** Complete SGX543 rev-216 `ISPA`/`ISPB` stencil control bit discovery and USSE `ATST` alpha-test discard alongside the existing `TAGWRITEDIS` + `PASSTYPE_PUNCHTHROUGH` + S8 ZLS plumbing.
   * **Remaining Desktop OpenGL 1.x Compatibility:** Implement `glGetTexImage` texture readback, display lists (`glNewList`/`glCallList`), automatic mipmap generation, and remaining uncommon pixel format conversions if needed by target OpenGL applications.
   * **FBO Completeness & Multi-Attachment Edge Cases:** Expand `libGL.so.1` FBO/RBO completeness and multi-attachment edge handling beyond standard single-color/depth-renderbuffer FBOs.
+* **Initramfs (`zImage`) Slimming & Optional Alpine Extras (End of v2.0.0):**
+  * Remove unused bundled apps and media completely from `zImage` and `tools/` (`fbdoom`, `vita-gpu-demo.mp4`, legacy `v1.x` TUI scripts such as `vita-setup`, and duplicate `vita-gl-test` copies) to reduce `LinuxOnVita.vpk` size and free initramfs RAM at runtime.
+  * Move optional utilities out of `zImage` into optional Alpine Linux extra bundles selectable during install (starting with the Web Management Portal `vita-webui-server` / `S60vita-webui`, `vita-drm-test` / `vita-gl-test`, and `vita-tun`), and review relocating/dynamically linking the static X11 `vita-*-gui` tools inside Alpine.
+  * Audit Buildroot initramfs packages so `zImage` keeps only what is needed to boot, show the splash, run the installer, handle Vita input/power/storage/Wi-Fi/SSH rescue, and provide the SGX543 GPU drivers.
 * **Repository Cleanup & Full Documentation Rewrite (End of v2.0.0):**
   * Remove obsolete `v1.x` Buildroot user-facing scripts, legacy custom wrappers replaced by standard Linux tools, stale scratch/handoff notes, and outdated screenshots across the repository.
   * Rewrite `README.md`, `USER_GUIDE.md`, and contributor/developer docs from scratch to reflect the `v2.0.0` Alpine-first architecture, guided VPK + Linux installers, Material Design 3 design system, and complete hardware feature set.

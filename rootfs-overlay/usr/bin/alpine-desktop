@@ -520,7 +520,12 @@ VND_EOF
              "${TARGET}/usr/bin/reboot" \
              "${TARGET}/sbin/reboot" \
              "${TARGET}/usr/bin/vita-storage" \
-             "${TARGET}/usr/bin/vita-autostart" 2>/dev/null || true
+             "${TARGET}/usr/bin/vita-autostart" \
+             "${TARGET}/usr/bin/vita-wifi-gui" \
+             "${TARGET}/usr/bin/vita-cpu-gui" \
+             "${TARGET}/usr/bin/vita-reboot-gui" \
+             "${TARGET}/usr/bin/vita-welcome-gui" \
+             "${TARGET}/usr/bin/vita-gpu-gui" 2>/dev/null || true
 
     # Install Xfbdev Xorg launcher wrapper inside container (auto-selects vita GPU driver)
     cat << 'EOF' > "${TARGET}/usr/bin/Xfbdev"
@@ -633,7 +638,7 @@ Version=1.0
 Type=Application
 Name=Reboot to VitaOS
 Comment=Reboot console and return to PlayStation Vita LiveArea
-Exec=/usr/bin/vita-reboot
+Exec=sudo /usr/bin/vita-reboot
 Icon=system-reboot
 Terminal=false
 Categories=System;
@@ -657,7 +662,7 @@ Version=1.0
 Type=Application
 Name=CPU Power & Frequency
 Comment=Switch PlayStation Vita hardware CPU clock and frequency governors
-Exec=/usr/bin/vita-cpu gui
+Exec=sudo /usr/bin/vita-cpu gui
 Icon=utilities-system-monitor
 Terminal=false
 Categories=Settings;System;
@@ -669,7 +674,7 @@ Version=1.0
 Type=Application
 Name=Wi-Fi Manager
 Comment=Scan, connect, and manage PlayStation Vita Wi-Fi networks
-Exec=/usr/bin/vita-wifi gui
+Exec=sudo /usr/bin/vita-wifi gui
 Icon=preferences-system-network
 Terminal=false
 Categories=Settings;System;Network;
@@ -1081,7 +1086,7 @@ Version=1.0
 Type=Application
 Name=Wi-Fi
 Comment=Connect to Wi-Fi networks
-Exec=/usr/bin/vita-wifi gui
+Exec=sudo /usr/bin/vita-wifi gui
 Icon=network-wireless
 Terminal=false
 Categories=Network;Settings;
@@ -1093,7 +1098,7 @@ Version=1.0
 Type=Application
 Name=Bluetooth
 Comment=Pair and connect Bluetooth devices
-Exec=/usr/bin/vita-bluetooth gui
+Exec=sudo /usr/bin/vita-bluetooth gui
 Icon=bluetooth
 Terminal=false
 Categories=Network;Settings;
@@ -1158,10 +1163,15 @@ configure_xfce() {
         cp -f /usr/share/alpine/icons/linuxonvita-apps.svg "${TARGET}/usr/share/icons/hicolor/scalable/apps/linuxonvita-apps.svg"
     fi
 
-    cat << 'EOF' > "${TARGET}/etc/sudoers.d/vita-tools"
+    rm -f "${TARGET}/etc/sudoers.d/vita-tools"
+    cat << 'EOF' > "${TARGET}/etc/sudoers.d/zz-vita-tools"
+Defaults env_keep += "DISPLAY XAUTHORITY"
 %wheel ALL=(ALL:ALL) NOPASSWD: /usr/bin/vita-reboot, /usr/bin/vita-wifi, /usr/bin/vita-bluetooth, /usr/bin/vita-cpu, /usr/bin/vita-storage, /usr/bin/vita-gpu, /usr/bin/vita-swap
 EOF
-    chmod 0440 "${TARGET}/etc/sudoers.d/vita-tools" 2>/dev/null || true
+    chmod 0440 "${TARGET}/etc/sudoers.d/zz-vita-tools" 2>/dev/null || true
+    if [ -f "${TARGET}/etc/sudoers" ] && ! grep -Eq '^[@#]includedir[[:space:]]+/etc/sudoers\.d' "${TARGET}/etc/sudoers" 2>/dev/null; then
+        printf '\n#includedir /etc/sudoers.d\n' >> "${TARGET}/etc/sudoers"
+    fi
 
     cat << 'EOF' > "${TARGET}/root/.config/gtk-3.0/settings.ini"
 [Settings]
@@ -1315,7 +1325,7 @@ EOF
         fi
         [ -x /usr/bin/bwrap ] && chmod 0755 /usr/bin/bwrap 2>/dev/null || true
     "
-    printf '2.0-xfce4-r4\n' > "${TARGET}/etc/vita-desktop-version"
+    printf '2.0-xfce4-r6\n' > "${TARGET}/etc/vita-desktop-version"
 }
 
 # Check if desktop environment is installed
@@ -1435,7 +1445,7 @@ fi
 
 # Only refresh configs and optional checks on first setup or version upgrade
 DESK_VER="$(cat "${TARGET}/etc/vita-desktop-version" 2>/dev/null || true)"
-if [ $CONFIGURE_ONLY -eq 1 ] || [ $NEEDS_SETUP -eq 1 ] || [ $FORCE_SETUP -eq 1 ] || [ "${DESK_VER}" != "2.0-xfce4-r4" ]; then
+if [ $CONFIGURE_ONLY -eq 1 ] || [ $NEEDS_SETUP -eq 1 ] || [ $FORCE_SETUP -eq 1 ] || [ "${DESK_VER}" != "2.0-xfce4-r6" ]; then
     configure_xorg
     deploy_desktop_helpers
     configure_xfce
