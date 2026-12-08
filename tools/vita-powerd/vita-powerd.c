@@ -37,6 +37,7 @@
 
 #define POWERD_PID_FILE "/var/run/vita-powerd.pid"
 #define POWERD_STATE_FILE "/var/run/vita-powerd.state"
+#define POWERD_INHIBIT_FILE "/var/run/vita-powerd.inhibit"
 #define POWERD_CONF_FILE "/etc/vita-powerd.conf"
 #define BRIGHTNESS_STATE_FILE "/var/run/vita_brightness"
 #define FB_BLANK_PATH "/sys/class/graphics/fb0/blank"
@@ -443,17 +444,24 @@ static int run_daemon(void) {
             write_state();
         }
 
-        /* Inactivity Timeout Evaluation */
-        int idle_secs = (int)(now - g_last_activity);
-        if (g_state == STATE_AWAKE) {
-            if (g_dim_timeout > 0 && idle_secs >= g_dim_timeout) {
-                transition_to(STATE_DIMMED);
-            } else if (g_sleep_timeout > 0 && idle_secs >= g_sleep_timeout) {
-                transition_to(STATE_SLEEP);
+        /* Inactivity Timeout Evaluation (inhibited during long tasks) */
+        if (access(POWERD_INHIBIT_FILE, F_OK) == 0) {
+            g_last_activity = now;
+            if (g_state != STATE_AWAKE) {
+                transition_to(STATE_AWAKE);
             }
-        } else if (g_state == STATE_DIMMED) {
-            if (g_sleep_timeout > 0 && idle_secs >= g_sleep_timeout) {
-                transition_to(STATE_SLEEP);
+        } else {
+            int idle_secs = (int)(now - g_last_activity);
+            if (g_state == STATE_AWAKE) {
+                if (g_dim_timeout > 0 && idle_secs >= g_dim_timeout) {
+                    transition_to(STATE_DIMMED);
+                } else if (g_sleep_timeout > 0 && idle_secs >= g_sleep_timeout) {
+                    transition_to(STATE_SLEEP);
+                }
+            } else if (g_state == STATE_DIMMED) {
+                if (g_sleep_timeout > 0 && idle_secs >= g_sleep_timeout) {
+                    transition_to(STATE_SLEEP);
+                }
             }
         }
 

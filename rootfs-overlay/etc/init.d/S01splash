@@ -1,0 +1,17 @@
+#!/bin/sh
+# S01splash: Suppress console kernel spam and start the MD3 animated boot splash
+
+case "$1" in
+    start)
+        dmesg -n 1 2>/dev/null || true
+        echo "1 4 1 7" > /proc/sys/kernel/printk 2>/dev/null || true
+        mkdir -p /run
+        [ -f /run/vita-splash.msg ] || printf 'Starting LinuxOnVita...\n' > /run/vita-splash.msg
+        if [ -x /usr/bin/vita-splash ] && [ ! -f /run/vita-splash.verbose ] && ! pidof vita-splash >/dev/null 2>&1; then
+            /usr/bin/vita-splash >/dev/null 2>&1 &
+        fi
+        ;;
+    stop)
+        killall vita-splash 2>/dev/null || true
+        ;;
+esac

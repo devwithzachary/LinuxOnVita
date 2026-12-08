@@ -1,78 +1,131 @@
 #!/bin/sh
-# Vita Linux console auto-login wrapper
-# Clears boot messages, evaluates desktop autostart preference,
-# and starts an interactive login shell or launches Alpine Desktop.
+# Vita Linux console auto-login wrapper (Alpine-First Direct Boot)
+# Launches the MD3 first-launch GUI installer if unconfigured, or boots
+# directly into Alpine Desktop / Alpine CLI without exposing Buildroot.
+
+load_boot_conf() {
+    SETUP_VERSION=""
+    BOOT_MODE=""
+    ALPINE_DIR=""
+    ALPINE_IMG=""
+    HOSTNAME=""
+    DEFAULT_USER=""
+
+    for cfg in /mnt/ux0/linux/boot.conf /mnt/ur0/linux/boot.conf; do
+        if [ -f "$cfg" ]; then
+            . "$cfg" 2>/dev/null || true
+            if [ "${SETUP_VERSION}" = "2" ] && [ -n "${ALPINE_IMG}" ] && [ -f "${ALPINE_IMG}" ]; then
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
+ensure_cli_keyboard() {
+    if command -v fbkeyboard >/dev/null 2>&1; then
+        if pidof fbkeyboard >/dev/null 2>&1; then
+            killall -CONT fbkeyboard 2>/dev/null || true
+        else
+            /usr/bin/fbkeyboard > /tmp/fbkeyboard.log 2>&1 &
+        fi
+    fi
+}
+
+start_splash_msg() {
+    mkdir -p /run
+    printf '%s\n' "$1" > /run/vita-splash.msg 2>/dev/null || true
+    printf '\033[?25l' > /dev/tty1 2>/dev/null || true
+    if [ -x /usr/bin/vita-splash ] && [ ! -f /run/vita-splash.verbose ] && ! pidof vita-splash >/dev/null 2>&1; then
+        /usr/bin/vita-splash >/dev/null 2>&1 &
+    fi
+}
+
+stop_splash() {
+    killall vita-splash 2>/dev/null || true
+    usleep 80000 2>/dev/null || true
+}
 
 if [ "$(tty 2>/dev/null)" = "/dev/tty1" ]; then
-    printf '\033[2J\033[1;24r\033[1;1H' 2>/dev/null || true
+    printf '\033[2J\033[1;24r\033[1;1H\033[?25l' 2>/dev/null || true
     export LINES=24
     export COLUMNS=120
     stty rows 24 cols 120 2>/dev/null || true
 
-    # Check for first-boot onboarding wizard (runs once until completed or dismissed)
-    if [ ! -f /tmp/.setup_checked ]; then
-        touch /tmp/.setup_checked
-        SETUP_DONE=0
-        if [ -f /mnt/ux0/linux/.setup_done ] || [ -f /mnt/ur0/linux/.setup_done ] || [ -f /etc/vita-setup.done ]; then
-            SETUP_DONE=1
-        fi
-
-        if [ $SETUP_DONE -eq 0 ] && command -v vita-setup >/dev/null 2>&1; then
-            /usr/bin/vita-setup --first-boot
-            clear 2>/dev/null || printf '\033[2J\033[1;24r\033[1;1H'
-        fi
+    if ! grep -qs ' /mnt/ux0 ' /proc/mounts && command -v vita-storage >/dev/null 2>&1; then
+        W_UX0=0
+        while ! grep -qs ' /mnt/ux0 ' /proc/mounts && [ "$W_UX0" -lt 10 ]; do
+            vita-storage mount all >/dev/null 2>&1 || true
+            grep -qs ' /mnt/ux0 ' /proc/mounts && break
+            usleep 200000 2>/dev/null || sleep 1
+            W_UX0=$((W_UX0 + 1))
+        done
     fi
 
-    # Check if desktop autostart is configured (runs once per boot)
-    if [ ! -f /tmp/.desktop_autostart_done ]; then
-        AUTOSTART=0
-        if command -v vita-autostart >/dev/null 2>&1 && vita-autostart check 2>/dev/null; then
-            AUTOSTART=1
-        elif [ -f /mnt/ux0/linux/desktop_autostart ] || [ -f /mnt/ur0/linux/desktop_autostart ] || [ -f /etc/desktop_autostart ]; then
-            AUTOSTART=1
+    if ! load_boot_conf; then
+        stop_splash
+        if [ -x /usr/bin/vita-installer ]; then
+            /usr/bin/vita-installer
+        fi
+        load_boot_conf || true
+    fi
+
+    if [ "${SETUP_VERSION}" = "2" ] && [ -f "${ALPINE_IMG}" ]; then
+        NEXT_ACTION=10
+        if [ "${BOOT_MODE}" = "cli" ]; then
+            NEXT_ACTION=11
         fi
 
-        if [ $AUTOSTART -eq 1 ]; then
-            touch /tmp/.desktop_autostart_done
-
-            # Check if container image exists
-            IMG_EXISTS=0
-            if [ -f /mnt/ux0/alpine.img ] || [ -f /mnt/ur0/alpine.img ]; then
-                IMG_EXISTS=1
-            fi
-
-            if [ $IMG_EXISTS -eq 1 ] && command -v alpine-desktop >/dev/null 2>&1; then
-                echo "========================================================"
-                echo " LinuxOnVita: Booting directly into Alpine Desktop...   "
-                echo "========================================================"
-                echo " Starting desktop in 3 seconds...                       "
-                echo " (Press any key to cancel and stay in console shell)    "
-                echo "========================================================"
-                echo ""
-
-                CANCEL=0
-                if read -t 3 -n 1 -r _dummy 2>/dev/null; then
-                    CANCEL=1
-                fi
-
-                if [ $CANCEL -eq 0 ]; then
-                    echo "Starting Alpine Desktop..."
-                    /usr/bin/alpine-desktop
-                    # After desktop session exits (Log Out), clear and proceed to console shell
+        while true; do
+            case "${NEXT_ACTION}" in
+                10)
+                    start_splash_msg "Starting XFCE4 Desktop..."
+                    killall -STOP fbkeyboard 2>/dev/null || true
+                    if [ -n "${DEFAULT_USER}" ]; then
+                        /usr/bin/alpine-desktop --dir "${ALPINE_DIR:-/mnt/ux0}" --user "${DEFAULT_USER}" || true
+                    else
+                        /usr/bin/alpine-desktop --dir "${ALPINE_DIR:-/mnt/ux0}" || true
+                    fi
+                    ;;
+                11)
+                    stop_splash
+                    ensure_cli_keyboard
                     clear 2>/dev/null || printf '\033[2J\033[1;24r\033[1;1H'
-                else
-                    echo ""
-                    echo "Autostart canceled. Entering console shell..."
-                    sleep 1
-                    clear 2>/dev/null || printf '\033[2J\033[1;24r\033[1;1H'
-                fi
+                    if [ -n "${DEFAULT_USER}" ]; then
+                        /usr/bin/alpine-chroot --dir "${ALPINE_DIR:-/mnt/ux0}" --user "${DEFAULT_USER}" || true
+                    else
+                        /usr/bin/alpine-chroot --dir "${ALPINE_DIR:-/mnt/ux0}" || true
+                    fi
+                    ;;
+                12)
+                    stop_splash
+                    /usr/bin/vita-installer || true
+                    load_boot_conf || true
+                    if [ "${BOOT_MODE}" = "cli" ]; then
+                        NEXT_ACTION=11
+                    else
+                        NEXT_ACTION=10
+                    fi
+                    continue
+                    ;;
+                13)
+                    exec /sbin/reboot
+                    ;;
+                14)
+                    exec /sbin/poweroff
+                    ;;
+            esac
+
+            stop_splash
+            if [ -x /usr/bin/vita-installer ]; then
+                /usr/bin/vita-installer --session-menu
+                NEXT_ACTION=$?
             else
-                echo "Notice: Desktop autostart is enabled, but alpine.img was not found."
-                echo "        Run 'alpine-desktop' to set up the desktop environment."
-                echo ""
-                sleep 2
+                break
             fi
-        fi
+        done
+    else
+        stop_splash
     fi
 fi
 

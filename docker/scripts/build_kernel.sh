@@ -112,9 +112,18 @@ if [ -d "${PORT_DIR}" ]; then
     "${PORT_DIR}/linux_vita/scripts/config" --file "${PORT_DIR}/linux_vita/.config" --enable CONFIG_DRM
     "${PORT_DIR}/linux_vita/scripts/config" --file "${PORT_DIR}/linux_vita/.config" --enable CONFIG_DRM_FBDEV_EMULATION
     "${PORT_DIR}/linux_vita/scripts/config" --file "${PORT_DIR}/linux_vita/.config" --enable CONFIG_DRM_VITA
+    "${PORT_DIR}/linux_vita/scripts/config" --file "${PORT_DIR}/linux_vita/.config" --enable CONFIG_FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER
     "${PORT_DIR}/linux_vita/scripts/config" --file "${PORT_DIR}/linux_vita/.config" --enable CONFIG_RD_XZ
+    "${PORT_DIR}/linux_vita/scripts/config" --file "${PORT_DIR}/linux_vita/.config" --enable CONFIG_RD_ZSTD
+    "${PORT_DIR}/linux_vita/scripts/config" --file "${PORT_DIR}/linux_vita/.config" --set-val CONFIG_ARM_GT_INITIAL_PRESCALER_VAL 24
     make -C "${PORT_DIR}/linux_vita" ARCH=arm CROSS_COMPILE="${CROSS_COMPILE}" olddefconfig
     
+    echo "Ensuring quiet splash bootargs in Vita DTS files..."
+    for dts in "${PORT_DIR}/linux_vita/arch/arm/boot/dts/vita1000.dts" "${PORT_DIR}/linux_vita/arch/arm/boot/dts/pstv.dts"; do
+        [ -f "$dts" ] && sed -i 's|bootargs = ".*";|bootargs = "quiet loglevel=1 vt.global_cursor_default=0 logo.nologo console=ttyS0,115200 console=tty0";|' "$dts"
+    done
+    [ -f "${PORT_DIR}/linux_vita/arch/arm/boot/dts/vita2000.dts" ] && sed -i 's|bootargs = ".*";|bootargs = "quiet loglevel=1 vt.global_cursor_default=0 logo.nologo console=tty0";|' "${PORT_DIR}/linux_vita/arch/arm/boot/dts/vita2000.dts"
+
     echo "Compiling zImage and DTBs..."
     make build CROSS_COMPILE="${CROSS_COMPILE}"
     
@@ -191,6 +200,9 @@ else
     ./scripts/config --file .config --enable CONFIG_DRM
     ./scripts/config --file .config --enable CONFIG_DRM_FBDEV_EMULATION
     ./scripts/config --file .config --enable CONFIG_DRM_VITA
+    ./scripts/config --file .config --enable CONFIG_FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER
+    ./scripts/config --file .config --enable CONFIG_RD_ZSTD
+    ./scripts/config --file .config --set-val CONFIG_ARM_GT_INITIAL_PRESCALER_VAL 24
     make ARCH=arm CROSS_COMPILE="${CROSS_COMPILE}" olddefconfig
     make ARCH=arm CROSS_COMPILE="${CROSS_COMPILE}" -j"$(nproc)" zImage
     make ARCH=arm CROSS_COMPILE="${CROSS_COMPILE}" sony/vita1000.dtb sony/vita2000.dtb sony/pstv.dtb

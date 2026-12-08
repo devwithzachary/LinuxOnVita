@@ -92,6 +92,8 @@ typedef struct {
   int payload_present;
   int loader_present;
   int wifi_present;
+  int version_mismatch;
+  char installed_version[32];
 } MountFileStatus;
 
 /* Persistent Boot Debug Logging */
@@ -311,6 +313,23 @@ static void load_mount_preference(void) {
   g_selected_mount_idx = 0;
 }
 
+static int64_t get_file_size(const char *path) {
+  SceIoStat st;
+  memset(&st, 0, sizeof(st));
+  if (sceIoGetstat(path, &st) < 0) return -1;
+  return (int64_t)st.st_size;
+}
+
+static void write_vpk_version_marker(const char *mount) {
+  char path[128];
+  snprintf(path, sizeof(path), "%slinux/.vpk_version", mount);
+  SceUID fd = sceIoOpen(path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+  if (fd >= 0) {
+    sceIoWrite(fd, CURRENT_APP_VERSION, strlen(CURRENT_APP_VERSION));
+    sceIoClose(fd);
+  }
+}
+
 static void check_mount_files(const char *mount, MountFileStatus *status) {
   char path[128];
 
@@ -340,6 +359,38 @@ static void check_mount_files(const char *mount, MountFileStatus *status) {
 
   snprintf(path, sizeof(path), "%slinux/wpa_supplicant.conf", mount);
   status->wifi_present = file_exists(path);
+
+  snprintf(status->installed_version, sizeof(status->installed_version), "v1.x / legacy");
+  snprintf(path, sizeof(path), "%slinux/.vpk_version", mount);
+  SceUID vfd = sceIoOpen(path, SCE_O_RDONLY, 0);
+  if (vfd >= 0) {
+    char vbuf[32];
+    memset(vbuf, 0, sizeof(vbuf));
+    int rd = sceIoRead(vfd, vbuf, sizeof(vbuf) - 1);
+    sceIoClose(vfd);
+    if (rd > 0) {
+      while (rd > 0 && (vbuf[rd - 1] == '\r' || vbuf[rd - 1] == '\n' || vbuf[rd - 1] == ' ')) {
+        vbuf[--rd] = '\0';
+      }
+      if (vbuf[0]) {
+        snprintf(status->installed_version, sizeof(status->installed_version), "%s", vbuf);
+      }
+    }
+  }
+
+  status->version_mismatch = 0;
+  if (status->kernel_present && status->dtb_present &&
+      status->payload_present && status->loader_present &&
+      file_exists("app0:data/zImage")) {
+    char zpath[128];
+    snprintf(zpath, sizeof(zpath), "%slinux/zImage", mount);
+    int64_t bundled_sz = get_file_size("app0:data/zImage");
+    int64_t inst_sz = get_file_size(zpath);
+    if (strcmp(status->installed_version, CURRENT_APP_VERSION) != 0 ||
+        (bundled_sz > 0 && inst_sz != bundled_sz)) {
+      status->version_mismatch = 1;
+    }
+  }
 }
 
 static int are_keyfiles_present_on_mount(const MountFileStatus *status) {
@@ -559,8 +610,10 @@ static void draw_wizard_install_step(const char *mount, int cur_idx, int total, 
 }
 
 /* Returns 1 if user selects Boot Linux Now on completion, 0 to return to launcher */
-static int run_install_wizard(int is_first_run) {
-  int step = 0;
+static int run_install_wizard(int is_first_run, int start_step) {
+  int step = start_step;
+  if (step < 0) step = 0;
+  if (step > 2) step = 2;
   int last_copied = 0;
   int last_kept = 0;
   int last_errors = 0;
@@ -632,6 +685,10 @@ static int run_install_wizard(int is_first_run) {
         copy_file("app0:data/baremetal-loader.skprx", "ux0:linux/baremetal-loader.skprx", 1);
         copy_file("app0:data/baremetal-loader_360.skprx", "ux0:linux/baremetal-loader_360.skprx", 1);
         copy_file("app0:data/payload.bin", "ux0:linux/payload.bin", 1);
+      }
+
+      if (last_errors == 0) {
+        write_vpk_version_marker(mount);
       }
 
       sceIoSync("ux0:", 0);
@@ -992,6 +1049,8 @@ static int copy_boot_files_to_mount(const char *mount) {
       copied_count++;
     }
   }
+
+  write_vpk_version_marker(mount);
 
   /* Synchronize storage devices to flush all newly copied files and metadata */
   sceIoSync("ux0:", 0);
@@ -1427,6 +1486,56 @@ static void compute_drive_list_metrics(int visible_count, int *out_card_h, int *
   *out_toggle_h = g_show_all_drives ? 30 : 34;
 }
 
+static int prompt_boot_update_dialog(const char *mount, const char *installed_ver) {
+  GuiRect r_modal = {140, 120, 680, 304};
+  GuiRect r_skip = {172, 344, 240, 62};
+  GuiRect r_upd  = {548, 344, 240, 62};
+
+  wait_ctrl_release();
+
+  while (1) {
+    gui_clear_screen();
+    gui_draw_md3_card(&r_modal, MD3_RADIUS_XXL, MD3_DARK_SURFACE_CONTAINER_HIGH, MD3_DARK_OUTLINE_VARIANT, 1);
+    gui_draw_icon_status(188, 166, MD3_ICON_WARNING, MD3_DARK_WARNING, MD3_DARK_ON_WARNING);
+    gui_draw_md3_text(216, 150, "Boot Files Update Available", MD3_DARK_ON_SURFACE, MD3_FONT_TITLE_LG);
+    gui_draw_rect(172, 198, 616, 1, MD3_DARK_OUTLINE_VARIANT);
+
+    char l1[128], l2[128];
+    snprintf(l1, sizeof(l1), "Installed on %slinux/:  %s", mount, installed_ver ? installed_ver : "legacy");
+    snprintf(l2, sizeof(l2), "Bundled in app:       %s", CURRENT_APP_VERSION);
+    gui_draw_md3_text(172, 216, l1, MD3_DARK_WARNING, MD3_FONT_MONO_SM);
+    gui_draw_md3_text(172, 238, l2, MD3_DARK_TERTIARY, MD3_FONT_MONO_SM);
+
+    gui_draw_md3_text(172, 272, "Updating refreshes zImage, device trees, and baremetal loaders.", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_BODY_MD);
+    gui_draw_md3_text(172, 296, "Your Wi-Fi config and Alpine Linux container remain untouched.", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_BODY_MD);
+
+    gui_draw_md3_button(&r_skip, "Boot Anyway", "Keep current files", "O", MD3_BTN_TONAL, 0);
+    gui_draw_md3_button(&r_upd, "Update Now", "Install new boot files", "X", MD3_BTN_FILLED_PRIMARY, 0);
+    gui_swap_buffers();
+
+    GuiTouchState ts;
+    memset(&ts, 0, sizeof(ts));
+    SceCtrlData pad;
+    while (1) {
+      gui_touch_poll(&ts);
+      sceCtrlPeekBufferPositive(0, &pad, 1);
+      if (ts.just_pressed) {
+        if (gui_hit_test(&r_upd, ts.x, ts.y)) return 1;
+        if (gui_hit_test(&r_skip, ts.x, ts.y)) return 0;
+      }
+      if (pad.buttons & SCE_CTRL_CROSS) {
+        wait_ctrl_release();
+        return 1;
+      }
+      if (pad.buttons & (SCE_CTRL_CIRCLE | SCE_CTRL_START)) {
+        wait_ctrl_release();
+        return 0;
+      }
+      gui_wait_vblank();
+    }
+  }
+}
+
 static void render_main_ui(const MountFileStatus *status, int installed, int has_bundled, int pressed_btn,
                            const GuiRect *r_update, const GuiRect *r_exit, const GuiRect *r_btn1, const GuiRect *r_btn2,
                            const GuiRect *r_btn3, const GuiRect *r_btn4) {
@@ -1548,6 +1657,13 @@ static void render_main_ui(const MountFileStatus *status, int installed, int has
     gui_draw_icon_status(506, 135, MD3_ICON_ERROR, MD3_DARK_ERROR, MD3_DARK_ON_ERROR);
     gui_draw_md3_text(528, 115, "Target unmounted", MD3_DARK_ON_ERROR_CONTAINER, MD3_FONT_TITLE_MD);
     gui_draw_md3_text(528, 138, "Select Mount Drive below or press X", MD3_DARK_ON_ERROR_CONTAINER, MD3_FONT_LABEL_SM);
+  } else if (installed && status->version_mismatch) {
+    gui_draw_md3_card(&r_banner, MD3_RADIUS_MD, MD3_DARK_WARNING_CONTAINER, MD3_RGBA(0, 0, 0, 0), 0);
+    gui_draw_icon_status(506, 135, MD3_ICON_WARNING, MD3_DARK_WARNING, MD3_DARK_ON_WARNING);
+    gui_draw_md3_text(528, 115, "Boot update available", MD3_DARK_ON_WARNING_CONTAINER, MD3_FONT_TITLE_MD);
+    char umsg[96];
+    snprintf(umsg, sizeof(umsg), "%s installed -> %s bundled", status->installed_version, CURRENT_APP_VERSION);
+    gui_draw_md3_text_clipped(528, 138, 386, umsg, MD3_DARK_ON_WARNING_CONTAINER, MD3_FONT_LABEL_SM);
   } else if (installed) {
     gui_draw_md3_card(&r_banner, MD3_RADIUS_MD, MD3_DARK_TERTIARY_CONTAINER, MD3_RGBA(0, 0, 0, 0), 0);
     gui_draw_icon_status(506, 135, MD3_ICON_CHECK, MD3_DARK_TERTIARY, MD3_DARK_ON_TERTIARY);
@@ -1626,6 +1742,8 @@ static void render_main_ui(const MountFileStatus *status, int installed, int has
   /* Bottom Action Bar */
   if (!is_target_mounted) {
     gui_draw_md3_button(r_btn1, "Mount Drive", "Mount storage partition", "X", MD3_BTN_FILLED_WARNING, pressed_btn == 1);
+  } else if (installed && status->version_mismatch) {
+    gui_draw_md3_button(r_btn1, "Update & Boot", "Sync new boot files", "X", MD3_BTN_FILLED_WARNING, pressed_btn == 1);
   } else if (installed) {
     gui_draw_md3_button(r_btn1, "Boot Linux", "Launch Linux 6.12", "X", MD3_BTN_FILLED_PRIMARY, pressed_btn == 1);
   } else {
@@ -1688,7 +1806,7 @@ int main(int argc, char *argv[]) {
   int has_bundled = are_bundled_files_present();
 
   if (!installed && has_bundled) {
-    if (run_install_wizard(1)) {
+    if (run_install_wizard(1, 0)) {
       boot_linux(g_mounts[g_selected_mount_idx].name, 0);
     }
     refresh_mounts();
@@ -1700,6 +1818,21 @@ int main(int argc, char *argv[]) {
     installed = are_keyfiles_present_on_mount(&status);
     has_bundled = are_bundled_files_present();
     needs_redraw = 1;
+  } else if (installed && has_bundled && status.version_mismatch) {
+    if (prompt_boot_update_dialog(g_mounts[g_selected_mount_idx].name, status.installed_version)) {
+      if (run_install_wizard(0, 2)) {
+        boot_linux(g_mounts[g_selected_mount_idx].name, 0);
+      }
+      refresh_mounts();
+      is_target_mounted = g_mounts[g_selected_mount_idx].is_mounted;
+      memset(&status, 0, sizeof(status));
+      if (is_target_mounted) {
+        check_mount_files(g_mounts[g_selected_mount_idx].name, &status);
+      }
+      installed = are_keyfiles_present_on_mount(&status);
+      has_bundled = are_bundled_files_present();
+      needs_redraw = 1;
+    }
   }
 
   while (1) {
@@ -1817,10 +1950,18 @@ int main(int argc, char *argv[]) {
         sceKernelDelayThread(80 * 1000);
         if (!is_target_mounted) {
           mount_partition_interactive(target_mount);
+        } else if (installed && has_bundled && status.version_mismatch) {
+          if (prompt_boot_update_dialog(target_mount, status.installed_version)) {
+            if (run_install_wizard(0, 2)) {
+              boot_linux(g_mounts[g_selected_mount_idx].name, 0);
+            }
+          } else {
+            boot_linux(target_mount, 0);
+          }
         } else if (installed) {
           boot_linux(target_mount, 0);
         } else if (has_bundled) {
-          if (run_install_wizard(0)) {
+          if (run_install_wizard(0, 0)) {
             boot_linux(g_mounts[g_selected_mount_idx].name, 0);
           }
         }
@@ -1862,7 +2003,7 @@ int main(int argc, char *argv[]) {
         render_main_ui(&status, installed, has_bundled, pressed_btn, &r_update, &r_exit, &r_btn1, &r_btn2, &r_btn3, &r_btn4);
         sceKernelDelayThread(80 * 1000);
         if (has_bundled) {
-          if (run_install_wizard(0)) {
+          if (run_install_wizard(0, 0)) {
             boot_linux(g_mounts[g_selected_mount_idx].name, 0);
           }
         } else {
@@ -1967,10 +2108,18 @@ int main(int argc, char *argv[]) {
         sceKernelDelayThread(80 * 1000);
         if (!is_target_mounted) {
           mount_partition_interactive(target_mount);
+        } else if (installed && has_bundled && status.version_mismatch) {
+          if (prompt_boot_update_dialog(target_mount, status.installed_version)) {
+            if (run_install_wizard(0, 2)) {
+              boot_linux(g_mounts[g_selected_mount_idx].name, 0);
+            }
+          } else {
+            boot_linux(target_mount, 0);
+          }
         } else if (installed) {
           boot_linux(target_mount, 0);
         } else if (has_bundled) {
-          if (run_install_wizard(0)) {
+          if (run_install_wizard(0, 0)) {
             boot_linux(g_mounts[g_selected_mount_idx].name, 0);
           }
         }
@@ -2006,7 +2155,7 @@ int main(int argc, char *argv[]) {
         render_main_ui(&status, installed, has_bundled, pressed_btn, &r_update, &r_exit, &r_btn1, &r_btn2, &r_btn3, &r_btn4);
         sceKernelDelayThread(80 * 1000);
         if (has_bundled) {
-          if (run_install_wizard(0)) {
+          if (run_install_wizard(0, 0)) {
             boot_linux(g_mounts[g_selected_mount_idx].name, 0);
           }
         } else {

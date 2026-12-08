@@ -11,6 +11,7 @@ USE_RAM=0
 DO_RECREATE=0
 MOUNT_POINT="/mnt/alpine"
 EXEC_CMD=""
+TARGET_USER=""
 
 show_usage() {
     cat << 'EOF'
@@ -109,6 +110,11 @@ while [ $# -gt 0 ]; do
         -c|--exec)
             [ -z "${2:-}" ] && { echo "Error: $1 requires a command to execute"; exit 1; }
             EXEC_CMD="$2"
+            shift 2
+            ;;
+        --user)
+            [ -z "${2:-}" ] && { echo "Error: --user requires a username"; exit 1; }
+            TARGET_USER="$2"
             shift 2
             ;;
         run)
@@ -293,7 +299,7 @@ if [ $USE_RAM -eq 0 ]; then
             mount -o remount,rw "${TARGET}" 2>/dev/null || true
         else
             echo "Mounting ${IMG_FILE} to ${TARGET}..."
-            mount -o loop,rw "${IMG_FILE}" "${TARGET}" 2>/dev/null || {
+            mount -o loop,rw,noatime,nodiratime "${IMG_FILE}" "${TARGET}" 2>/dev/null || {
                 echo "Error: Failed to mount ${IMG_FILE} via loopback. Falling back to RAM mode."
                 USE_RAM=1
                 TARGET="/tmp/alpine"
@@ -470,7 +476,11 @@ if [ -z "${EXEC_CMD:-}" ]; then
     echo ""
 
     # Execute login shell inside Alpine chroot
-    chroot "${TARGET}" /bin/sh -l
+    if [ -n "${TARGET_USER}" ] && [ "${TARGET_USER}" != "root" ] && grep -q "^${TARGET_USER}:" "${TARGET}/etc/passwd" 2>/dev/null; then
+        chroot "${TARGET}" /bin/su - "${TARGET_USER}"
+    else
+        chroot "${TARGET}" /bin/sh -l
+    fi
 else
     # Execute command inside Alpine chroot
     chroot "${TARGET}" /bin/sh -c "${EXEC_CMD}"

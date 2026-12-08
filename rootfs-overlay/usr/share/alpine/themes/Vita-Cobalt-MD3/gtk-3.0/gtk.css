@@ -1,0 +1,220 @@
+/* Material Design 3 "Vita Cobalt" Dark GTK3 Theme for LinuxOnVita */
+@define-color bg_color #111318;
+@define-color fg_color #E2E2E9;
+@define-color base_color #191C22;
+@define-color text_color #E2E2E9;
+@define-color selected_bg_color #2F7CF6;
+@define-color selected_fg_color #FFFFFF;
+@define-color tooltip_bg_color #282A30;
+@define-color tooltip_fg_color #E2E2E9;
+@define-color theme_bg_color #111318;
+@define-color theme_fg_color #E2E2E9;
+@define-color theme_base_color #191C22;
+@define-color theme_text_color #E2E2E9;
+@define-color theme_selected_bg_color #2F7CF6;
+@define-color theme_selected_fg_color #FFFFFF;
+
+* {
+  outline-color: #2F7CF6;
+  outline-style: solid;
+  outline-offset: -2px;
+}
+
+window, .background {
+  background-color: #111318;
+  color: #E2E2E9;
+}
+
+.view, iconview, textview, textview text, treeview.view {
+  background-color: #191C22;
+  color: #E2E2E9;
+}
+
+.view:selected, treeview.view:selected, iconview:selected {
+  background-color: #004494;
+  color: #D7E2FF;
+}
+
+headerbar, .titlebar {
+  background-color: #1D2026;
+  color: #E2E2E9;
+  border-bottom: 1px solid #43474E;
+  min-height: 36px;
+}
+
+button {
+  background-color: #282A30;
+  color: #E2E2E9;
+  border: 1px solid #43474E;
+  border-radius: 10px;
+  padding: 5px 12px;
+  min-height: 30px;
+  box-shadow: none;
+}
+
+button:hover {
+  background-color: #33353C;
+  border-color: #8D9199;
+}
+
+button:checked, button:active {
+  background-color: #004494;
+  color: #D7E2FF;
+  border-color: #2F7CF6;
+}
+
+button.suggested-action {
+  background-color: #2F7CF6;
+  color: #FFFFFF;
+  border: none;
+  border-radius: 18px;
+}
+
+button.suggested-action:hover {
+  background-color: #4A8FF8;
+}
+
+button.destructive-action {
+  background-color: #93000A;
+  color: #FFDAD6;
+  border: none;
+  border-radius: 18px;
+}
+
+entry, spinbutton, combobox button {
+  background-color: #1D2026;
+  color: #E2E2E9;
+  border: 1px solid #43474E;
+  border-radius: 8px;
+  min-height: 30px;
+  padding: 4px 10px;
+}
+
+entry:focus {
+  border-color: #2F7CF6;
+}
+
+menu, .menu, popover, .popover {
+  background-color: #1D2026;
+  color: #E2E2E9;
+  border: 1px solid #43474E;
+  border-radius: 10px;
+  padding: 4px;
+}
+
+menuitem {
+  border-radius: 8px;
+  padding: 6px 10px;
+  min-height: 26px;
+}
+
+menuitem:hover {
+  background-color: #004494;
+  color: #D7E2FF;
+}
+
+notebook > header {
+  background-color: #191C22;
+  border-bottom: 1px solid #43474E;
+}
+
+notebook > header > tabs > tab {
+  padding: 6px 12px;
+  color: #C3C6CF;
+  border-bottom: 2px solid transparent;
+}
+
+notebook > header > tabs > tab:checked {
+  color: #A8C7FA;
+  border-bottom: 2px solid #2F7CF6;
+}
+
+scrollbar slider {
+  background-color: #43474E;
+  border-radius: 6px;
+  min-width: 12px;
+  min-height: 12px;
+}
+
+scrollbar slider:hover {
+  background-color: #8D9199;
+}
+
+progressbar trough, scale trough {
+  background-color: #282A30;
+  border-radius: 6px;
+  min-height: 8px;
+}
+
+progressbar progress, scale highlight {
+  background-color: #2F7CF6;
+  border-radius: 6px;
+}
+
+switch {
+  background-color: #33353C;
+  border: 1px solid #43474E;
+  border-radius: 14px;
+}
+
+switch:checked {
+  background-color: #2F7CF6;
+  border-color: #2F7CF6;
+}
+
+switch slider {
+  background-color: #E2E2E9;
+  border-radius: 50%;
+}
+
+/* XFCE4 Panel & Whisker Menu */
+#xfce4-panel, .xfce4-panel {
+  background-color: #191C22;
+  color: #E2E2E9;
+  border-top: 1px solid #43474E;
+}
+
+.xfce4-panel button {
+  background-color: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: #E2E2E9;
+  padding: 2px 8px;
+  margin: 2px 2px;
+  min-height: 28px;
+}
+
+.xfce4-panel button:hover {
+  background-color: #282A30;
+}
+
+.xfce4-panel button:checked {
+  background-color: #004494;
+  color: #D7E2FF;
+  border: 1px solid #2F7CF6;
+}
+
+#whiskermenu-window {
+  background-color: #1D2026;
+  color: #E2E2E9;
+  border: 1px solid #43474E;
+  border-radius: 12px;
+}
+
+#whiskermenu-window treeview, #whiskermenu-window iconview {
+  background-color: #191C22;
+  color: #E2E2E9;
+  border-radius: 8px;
+}
+
+#whiskermenu-window treeview:selected, #whiskermenu-window iconview:selected {
+  background-color: #004494;
+  color: #D7E2FF;
+}
+
+tooltip {
+  background-color: #282A30;
+  color: #E2E2E9;
+  border: 1px solid #43474E;
+  border-radius: 8px;
+}

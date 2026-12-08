@@ -1,0 +1,12 @@
+# Material Design 3 "Vita Cobalt" XFWM4 Theme
+title_horizontal_offset=4
+button_offset=4
+button_spacing=4
+full_width_title=true
+title_shadow_active=false
+title_shadow_inactive=false
+active_text_color=#E2E2E9
+inactive_text_color=#8D9199
+active_color_1=#1D2026
+inactive_color_1=#111318
+show_app_icon=false

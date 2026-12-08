@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=X-GNOME-Metatheme
+Name=Vita-Cobalt-MD3
+Comment=Material Design 3 Vita Cobalt Dark Theme for PlayStation Vita
+Encoding=UTF-8
+
+[X-GNOME-Metatheme]
+GtkTheme=Vita-Cobalt-MD3
+MetacityTheme=Vita-Cobalt-MD3
+IconTheme=Papirus-Dark
+CursorTheme=Adwaita
+ButtonLayout=menu:minimize,maximize,close

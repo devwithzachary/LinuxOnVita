@@ -5,8 +5,14 @@
 case "$1" in
 start)
     EMMC=""
-    for dev in /dev/mmcblk[0-9]; do
-        [ -b "${dev}p12" ] && EMMC=$dev && break
+    W_EMMC=0
+    while [ "$W_EMMC" -lt 10 ]; do
+        for dev in /dev/mmcblk[0-9]; do
+            [ -b "${dev}p12" ] && EMMC=$dev && break
+        done
+        [ -n "$EMMC" ] && break
+        usleep 200000 2>/dev/null || sleep 1
+        W_EMMC=$((W_EMMC + 1))
     done
     [ -z "$EMMC" ] && exit 0
 
@@ -25,8 +31,15 @@ start)
     ln -sf ${EMMC}p12 /dev/vita/ur0
 
     # Mount ur0 and ux0 read-only by default to protect VitaOS data
+    # Retry briefly for asynchronous SD2Vita MMC probe completion
     if command -v vita-storage >/dev/null 2>&1; then
         vita-storage mount all >/dev/null 2>&1 || true
+        W_UX0=0
+        while ! grep -qs ' /mnt/ux0 ' /proc/mounts && [ "$W_UX0" -lt 15 ]; do
+            usleep 200000 2>/dev/null || sleep 1
+            vita-storage mount ux0 >/dev/null 2>&1 || true
+            W_UX0=$((W_UX0 + 1))
+        done
     else
         mkdir -p /mnt/ur0 /mnt/ux0
         if ! grep -qs ' /mnt/ur0 ' /proc/mounts; then
@@ -34,27 +47,74 @@ start)
             mount -t vfat -o ro /dev/vita/ur0 /mnt/ur0 2>/dev/null || \
             mount -o ro /dev/vita/ur0 /mnt/ur0 2>/dev/null || true
         fi
-        for disk in /dev/mmcblk[0-9]; do
-            [ -b "$disk" ] || continue
-            [ "$disk" = "$EMMC" ] && continue
-            [ -b "${disk}p12" ] && continue
-            for dev in "${disk}p1" "$disk"; do
-                [ -b "$dev" ] || continue
-                if mount -t exfat -o ro "$dev" /mnt/ux0 2>/dev/null || \
-                   mount -t vfat -o ro "$dev" /mnt/ux0 2>/dev/null || \
-                   mount -t ext4 -o ro "$dev" /mnt/ux0 2>/dev/null || \
-                   mount -o ro "$dev" /mnt/ux0 2>/dev/null; then
-                    ln -sf "$dev" /dev/vita/ux0
-                    break 2
-                fi
+        W_UX0=0
+        while ! grep -qs ' /mnt/ux0 ' /proc/mounts && [ "$W_UX0" -lt 15 ]; do
+            for disk in /dev/mmcblk[0-9]; do
+                [ -b "$disk" ] || continue
+                [ "$disk" = "$EMMC" ] && continue
+                [ -b "${disk}p12" ] && continue
+                for dev in "${disk}p1" "$disk"; do
+                    [ -b "$dev" ] || continue
+                    if mount -t exfat -o ro "$dev" /mnt/ux0 2>/dev/null || \
+                       mount -t vfat -o ro "$dev" /mnt/ux0 2>/dev/null || \
+                       mount -t ext4 -o ro "$dev" /mnt/ux0 2>/dev/null || \
+                       mount -o ro "$dev" /mnt/ux0 2>/dev/null; then
+                        ln -sf "$dev" /dev/vita/ux0
+                        break 2
+                    fi
+                done
             done
+            grep -qs ' /mnt/ux0 ' /proc/mounts && break
+            usleep 200000 2>/dev/null || sleep 1
+            W_UX0=$((W_UX0 + 1))
         done
     fi
 
-    # Auto-activate physical swapfile only if explicitly configured in /etc/vita-swap.conf
+    # Increase SD/eMMC flash read-ahead for faster desktop & package reads
+    for q in /sys/block/mmcblk*/queue/read_ahead_kb; do
+        [ -w "$q" ] && echo 256 > "$q" 2>/dev/null || true
+    done
+
+    # Load persisted ZRAM and physical swapfile settings from boot.conf if available
+    ZRAM_MB=""
     SWAP_FILE=""
-    [ -f /etc/vita-swap.conf ] && SWAP_FILE=$(cat /etc/vita-swap.conf 2>/dev/null)
+    for cfg in /mnt/ux0/linux/boot.conf /mnt/ur0/linux/boot.conf; do
+        if [ -f "$cfg" ]; then
+            . "$cfg" 2>/dev/null || true
+            break
+        fi
+    done
+
+    if [ -n "${ZRAM_MB}" ] && [ -e /sys/block/zram0 ]; then
+        if [ "${ZRAM_MB}" = "0" ]; then
+            printf '0M\n' > /etc/vita-zram.conf
+            swapoff /dev/zram0 2>/dev/null || true
+            echo 1 > /sys/block/zram0/reset 2>/dev/null || true
+        elif [ "${ZRAM_MB}" != "256" ] || ! grep -q '/dev/zram0' /proc/swaps 2>/dev/null; then
+            printf '%sM\n' "${ZRAM_MB}" > /etc/vita-zram.conf
+            swapoff /dev/zram0 2>/dev/null || true
+            echo 1 > /sys/block/zram0/reset 2>/dev/null || true
+            if grep -q "lz4" /sys/block/zram0/comp_algorithm 2>/dev/null; then
+                echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+            fi
+            echo "${ZRAM_MB}M" > /sys/block/zram0/disksize 2>/dev/null || true
+            mkswap /dev/zram0 >/dev/null 2>&1 || true
+            swapon -p 100 /dev/zram0 >/dev/null 2>&1 || true
+        fi
+    fi
+
+    # Auto-activate physical swapfile if configured in boot.conf or /etc/vita-swap.conf
+    if [ -z "$SWAP_FILE" ] && [ -f /etc/vita-swap.conf ]; then
+        SWAP_FILE=$(cat /etc/vita-swap.conf 2>/dev/null)
+    fi
     if [ -n "$SWAP_FILE" ] && [ -f "$SWAP_FILE" ]; then
+        if command -v vita-storage >/dev/null 2>&1; then
+            case "$SWAP_FILE" in
+                /mnt/ux0*) vita-storage rw ux0 -q 2>/dev/null || true ;;
+                /mnt/ur0*) vita-storage rw ur0 -q 2>/dev/null || true ;;
+            esac
+        fi
+        printf '%s\n' "$SWAP_FILE" > /etc/vita-swap.conf
         chmod 600 "$SWAP_FILE" 2>/dev/null || true
         swapon -p 10 "$SWAP_FILE" >/dev/null 2>&1 || true
     fi

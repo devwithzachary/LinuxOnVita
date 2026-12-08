@@ -677,7 +677,7 @@ SAVED_ARCHIVE_PATHS=""
 # Create tarball bundle in staging
 (
     cd "$STAGE_DIR"
-    tar -czf "$ARCHIVE_NAME" ./* 2>/dev/null || true
+    tar -c ./* 2>/dev/null | gzip -c > "$ARCHIVE_NAME" 2>/dev/null || true
 )
 
 # 1. Save to /tmp (always available)

@@ -30,8 +30,11 @@ DEFAULT_SIZE_MB=2048
 CUSTOM_SIZE_MB=""
 CUSTOM_DIR=""
 CUSTOM_FILE=""
+TARGET_USER=""
 DO_RECREATE=0
 FORCE_SETUP=0
+SETUP_ONLY=0
+CONFIGURE_ONLY=0
 CHECK_STATUS=0
 MOUNT_POINT="/mnt/alpine"
 
@@ -101,6 +104,17 @@ while [ $# -gt 0 ]; do
             FORCE_SETUP=1
             shift
             ;;
+        --setup-only)
+            SETUP_ONLY=1
+            FORCE_SETUP=1
+            shift
+            ;;
+        --configure-only)
+            SETUP_ONLY=1
+            CONFIGURE_ONLY=1
+            FORCE_SETUP=0
+            shift
+            ;;
         --status)
             CHECK_STATUS=1
             shift
@@ -133,6 +147,11 @@ while [ $# -gt 0 ]; do
         -f|--file)
             [ -z "${2:-}" ] && { echo "Error: --file requires a file path"; exit 1; }
             CUSTOM_FILE="$2"
+            shift 2
+            ;;
+        --user)
+            [ -z "${2:-}" ] && { echo "Error: --user requires a username"; exit 1; }
+            TARGET_USER="$2"
             shift 2
             ;;
         *)
@@ -178,8 +197,10 @@ if [ $CHECK_STATUS -eq 1 ]; then
     else
         echo " Container Mount:   Not currently mounted"
     fi
-    if [ -f "${TARGET}/usr/bin/icewm" ] || [ -f "${TARGET}/usr/bin/icewm-session" ]; then
-        echo " Desktop Status:    Installed (IceWM Lightweight Ready)"
+    if [ -f "${TARGET}/usr/bin/xfwm4" ] || [ -f "${TARGET}/usr/bin/xfce4-session" ]; then
+        echo " Desktop Status:    Installed (Minimal XFCE4 - MD3 Vita Cobalt)"
+    elif [ -f "${TARGET}/usr/bin/icewm" ] || [ -f "${TARGET}/usr/bin/icewm-session" ]; then
+        echo " Desktop Status:    Legacy IceWM (upgrade pending)"
     else
         echo " Desktop Status:    Not installed yet (runs on first launch)"
     fi
@@ -209,7 +230,6 @@ case "${IMG_FILE}" in
         ;;
 esac
 
-# Ensure loopback image exists
 if [ $DO_RECREATE -eq 1 ] && [ -f "${IMG_FILE}" ]; then
     echo "Removing existing ${IMG_FILE} as requested..."
     umount "${TARGET}" 2>/dev/null || true
@@ -292,13 +312,14 @@ if [ ! -f "${IMG_FILE}" ]; then
     echo ""
 fi
 
-# Mount container loopback
+# Mount loopback container
+printf 'Mounting Alpine container...\n' > /run/vita-splash.msg 2>/dev/null || true
 mkdir -p "${TARGET}"
 if grep -qs " ${TARGET} " /proc/mounts || mountpoint -q "${TARGET}" 2>/dev/null; then
-    mount -o remount,rw "${TARGET}" 2>/dev/null || true
+    mount -o remount,rw,noatime,nodiratime "${TARGET}" 2>/dev/null || true
 else
     echo "Mounting ${IMG_FILE} to ${TARGET}..."
-    mount -o loop,rw "${IMG_FILE}" "${TARGET}" 2>/dev/null || {
+    mount -o loop,rw,noatime,nodiratime "${IMG_FILE}" "${TARGET}" 2>/dev/null || {
         echo "Error: Failed to mount ${IMG_FILE} via loopback!"
         exit 1
     }
@@ -368,6 +389,11 @@ if [ -d /var/run/wpa_supplicant ]; then
 fi
 
 cleanup_chroot() {
+    if [ "${SETUP_ONLY:-0}" -eq 1 ]; then
+        sync 2>/dev/null || true
+        return 0
+    fi
+
     # Restore vita-input-mapper to standard console mode on exit
     if pidof vita-input-mapper >/dev/null 2>&1; then
         killall vita-input-mapper 2>/dev/null || true
@@ -826,555 +852,422 @@ EndSection
 EOF
 }
 
-# Configure IceWM Desktop Environment, Menus, Fonts, and Desktop Icons
-configure_icewm() {
-    mkdir -p "${TARGET}/root/.icewm" \
-             "${TARGET}/root/.config/icewm" \
-             "${TARGET}/etc/icewm" \
-             "${TARGET}/usr/share/icewm" \
-             "${TARGET}/root/Desktop" \
-             "${TARGET}/root/.config/pcmanfm/default" \
-             "${TARGET}/root/.config/libfm" \
-             "${TARGET}/etc/xdg/libfm" \
-             "${TARGET}/root/.config/gtk-3.0"
+# Configure Minimal XFCE4 Desktop Environment, MD3 Vita Cobalt Theme, and Shortcuts
+write_xfce_user_config() {
+    local cfg_root="$1"
+    local owner_spec="${2:-}"
+    mkdir -p "${cfg_root}/xfconf/xfce-perchannel-xml"              "${cfg_root}/panel"              "${cfg_root}/terminal"
 
-    # Symlink root directories to / for any process running with HOME=/
-    ln -sfn /root/.icewm "${TARGET}/.icewm" 2>/dev/null || true
-    ln -sfn /root/Desktop "${TARGET}/Desktop" 2>/dev/null || true
-    ln -sfn /root/.config "${TARGET}/.config" 2>/dev/null || true
-
-    # 1. IceWM Preferences & Theme Overrides (Tuned for PlayStation Vita 960x544 at 96 DPI)
-    cat << 'EOF' > "${TARGET}/root/.icewm/preferences"
-# IceWM Configuration for LinuxOnVita
-# Screen: 960x544 | Memory-Optimized & Proportional Typography
-
-# Typography & Font Sizes (Tuned for PS Vita 960x544 at 96 DPI)
-TitleFontNameXft="sans-serif:size=9:bold"
-MenuFontNameXft="sans-serif:size=9"
-StatusFontNameXft="monospace:size=8"
-ActiveTaskBarFontNameXft="sans-serif:size=9"
-NormalTaskBarFontNameXft="sans-serif:size=9"
-ToolTipFontNameXft="sans-serif:size=8"
-QuickSwitchFontNameXft="sans-serif:size=9"
-ListBoxFontNameXft="sans-serif:size=9"
-LabelFontNameXft="sans-serif:size=9"
-ClockFontNameXft="monospace:size=8"
-ApmFontNameXft="monospace:size=8"
-InputFontNameXft="monospace:size=9"
-
-TitleFontName="-*-fixed-medium-r-*-*-10-*-*-*-*-*-*-*"
-MenuFontName="-*-fixed-medium-r-*-*-10-*-*-*-*-*-*-*"
-StatusFontName="-*-fixed-medium-r-*-*-9-*-*-*-*-*-*-*"
-QuickSwitchFontName="-*-fixed-medium-r-*-*-10-*-*-*-*-*-*-*"
-NormalTaskBarFontName="-*-fixed-medium-r-*-*-9-*-*-*-*-*-*-*"
-ActiveTaskBarFontName="-*-fixed-medium-r-*-*-9-*-*-*-*-*-*-*"
-ToolTipFontName="-*-fixed-medium-r-*-*-9-*-*-*-*-*-*-*"
-ListBoxFontName="-*-fixed-medium-r-*-*-10-*-*-*-*-*-*-*"
-LabelFontName="-*-fixed-medium-r-*-*-10-*-*-*-*-*-*-*"
-ClockFontName="-*-fixed-medium-r-*-*-9-*-*-*-*-*-*-*"
-ApmFontName="-*-fixed-medium-r-*-*-9-*-*-*-*-*-*-*"
-
-# Window Title Bar & Borders
-TitleBarHeight=20
-BorderSizeX=2
-BorderSizeY=2
-CornerSizeX=16
-CornerSizeY=16
-
-# Taskbar Configuration
-Theme="default/default.theme"
-ShowTaskBar=1
-TaskBarAtTop=0
-TaskBarDoubleHeight=0
-TaskBarShowClock=1
-TaskBarShowAPMStatus=0
-TaskBarShowMailBoxStatus=0
-TaskBarShowCPUStatus=1
-TaskBarShowMEMStatus=1
-TaskBarShowNetStatus=1
-TaskBarShowWorkspaces=1
-TaskBarShowWindows=1
-TaskBarShowShowDesktopButton=1
-TaskBarShowTray=1
-TrayIconSize=16
-
-# Vita Controller Shortcuts & Auto-Focus
-FocusOnMap=1
-FocusOnAppRaise=1
-KeySysMenu="Super_L"
-KeySysWindowList="Alt+Tab"
-KeySysDialog="Alt+F2"
-
-# Icon Paths & Extensions
-IconPath="/usr/share/icons/Adwaita/16x16/apps:/usr/share/icons/Adwaita/24x24/apps:/usr/share/icons/Adwaita/32x32/apps:/usr/share/icons/Adwaita/48x48/apps:/usr/share/icons/Adwaita/16x16/actions:/usr/share/icons/Adwaita/24x24/actions:/usr/share/icons/hicolor/24x24/apps:/usr/share/icons/hicolor/32x32/apps:/usr/share/icons/hicolor/48x48/apps:/usr/share/pixmaps:/usr/share/icewm/icons"
-IconExt=".png:.xpm:.svg"
+    cat << 'EOF' > "${cfg_root}/xfconf/xfce-perchannel-xml/xsettings.xml"
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xsettings" version="1.0">
+  <property name="Net" type="empty">
+    <property name="ThemeName" type="string" value="Vita-Cobalt-MD3"/>
+    <property name="IconThemeName" type="string" value="Papirus-Dark"/>
+    <property name="DoubleClickTime" type="int" value="400"/>
+    <property name="DoubleClickDistance" type="int" value="8"/>
+  </property>
+  <property name="Xft" type="empty">
+    <property name="DPI" type="int" value="96"/>
+    <property name="Antialias" type="int" value="1"/>
+    <property name="Hinting" type="int" value="1"/>
+    <property name="HintStyle" type="string" value="hintslight"/>
+    <property name="RGBA" type="string" value="rgb"/>
+  </property>
+  <property name="Gtk" type="empty">
+    <property name="FontName" type="string" value="Noto Sans 10"/>
+    <property name="MonospaceFontName" type="string" value="DejaVu Sans Mono 10"/>
+    <property name="CursorThemeSize" type="int" value="24"/>
+    <property name="DecorationLayout" type="string" value="menu:minimize,maximize,close"/>
+  </property>
+</channel>
 EOF
 
-    # IceWM prefoverride (unconditionally overrides theme font sizes)
-    cp "${TARGET}/root/.icewm/preferences" "${TARGET}/root/.icewm/prefoverride"
-
-    # 2. IceWM Taskbar Toolbar (quick-launch shortcuts removed per user preference)
-    cat << 'EOF' > "${TARGET}/root/.icewm/toolbar"
-# IceWM taskbar quick-launch shortcuts removed (use Desktop icons or Start Menu)
+    cat << 'EOF' > "${cfg_root}/xfconf/xfce-perchannel-xml/xfwm4.xml"
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfwm4" version="1.0">
+  <property name="general" type="empty">
+    <property name="theme" type="string" value="Vita-Cobalt-MD3"/>
+    <property name="use_compositing" type="bool" value="false"/>
+    <property name="title_font" type="string" value="Noto Sans Bold 10"/>
+    <property name="workspace_count" type="int" value="2"/>
+    <property name="button_layout" type="string" value="O|HMC"/>
+    <property name="box_move" type="bool" value="false"/>
+    <property name="box_resize" type="bool" value="false"/>
+    <property name="snap_to_border" type="bool" value="true"/>
+    <property name="snap_to_windows" type="bool" value="true"/>
+  </property>
+</channel>
 EOF
 
-    # 2b. IceWM Window Options (Keep on-screen keyboard floating OnTop without shrinking workarea)
-    cat << 'EOF' > "${TARGET}/root/.icewm/winoptions"
-# IceWM Window Options for LinuxOnVita
-# Keep on-screen keyboard floating on top without carving workarea
-Keyboard.layer: OnTop
-Keyboard.doNotCover: 0
-Keyboard.ignoreTaskBar: 1
-Keyboard.ignoreWinList: 1
-Keyboard.allWorkspaces: 1
-Keyboard.fMove: 1
-Keyboard.fClose: 1
-Keyboard.dTitleBar: 1
-Keyboard.dBorder: 1
-Keyboard.dClose: 1
-
-matchbox-keyboard.layer: OnTop
-matchbox-keyboard.doNotCover: 0
-matchbox-keyboard.ignoreTaskBar: 1
-matchbox-keyboard.ignoreWinList: 1
-matchbox-keyboard.allWorkspaces: 1
-matchbox-keyboard.fMove: 1
-matchbox-keyboard.fClose: 1
-matchbox-keyboard.dTitleBar: 1
-matchbox-keyboard.dBorder: 1
-matchbox-keyboard.dClose: 1
+    cat << 'EOF' > "${cfg_root}/xfconf/xfce-perchannel-xml/xfce4-panel.xml"
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-panel" version="1.0">
+  <property name="configver" type="int" value="2"/>
+  <property name="panels" type="array">
+    <value type="int" value="1"/>
+    <property name="dark-mode" type="bool" value="true"/>
+    <property name="panel-1" type="empty">
+      <property name="position" type="string" value="p=8;x=480;y=526"/>
+      <property name="length" type="uint" value="100"/>
+      <property name="position-locked" type="bool" value="true"/>
+      <property name="size" type="uint" value="36"/>
+      <property name="icon-size" type="uint" value="20"/>
+      <property name="plugin-ids" type="array">
+        <value type="int" value="1"/>
+        <value type="int" value="2"/>
+        <value type="int" value="3"/>
+        <value type="int" value="4"/>
+        <value type="int" value="5"/>
+        <value type="int" value="6"/>
+      </property>
+    </property>
+  </property>
+  <property name="plugins" type="empty">
+    <property name="plugin-1" type="string" value="whiskermenu"/>
+    <property name="plugin-2" type="string" value="tasklist">
+      <property name="flat-buttons" type="bool" value="true"/>
+      <property name="show-handle" type="bool" value="false"/>
+      <property name="grouping" type="uint" value="1"/>
+    </property>
+    <property name="plugin-3" type="string" value="separator">
+      <property name="expand" type="bool" value="true"/>
+      <property name="style" type="uint" value="0"/>
+    </property>
+    <property name="plugin-4" type="string" value="systray">
+      <property name="square-icons" type="bool" value="true"/>
+    </property>
+    <property name="plugin-5" type="string" value="clock">
+      <property name="digital-layout" type="uint" value="3"/>
+      <property name="digital-time-format" type="string" value="%H:%M"/>
+    </property>
+    <property name="plugin-6" type="string" value="actions">
+      <property name="appearance" type="uint" value="0"/>
+      <property name="items" type="array">
+        <value type="string" value="-lock-screen"/>
+        <value type="string" value="-switch-user"/>
+        <value type="string" value="-separator"/>
+        <value type="string" value="-suspend"/>
+        <value type="string" value="-hibernate"/>
+        <value type="string" value="-hybrid-sleep"/>
+        <value type="string" value="-separator"/>
+        <value type="string" value="-shutdown"/>
+        <value type="string" value="-restart"/>
+        <value type="string" value="+logout"/>
+      </property>
+    </property>
+  </property>
+</channel>
 EOF
 
-    # 3. IceWM Application Menu
-    cat << 'EOF' > "${TARGET}/root/.icewm/menu"
-prog "Welcome Guide" "preferences-desktop" /usr/bin/vita-desktop-welcome
-prog "Control Center (vita-config)" "preferences-system" sakura -e /usr/bin/vita-config
-prog "Wi-Fi Manager" "preferences-system-network" /usr/bin/vita-wifi gui
-prog "Bluetooth Manager" "preferences-system-bluetooth" /usr/bin/vita-bluetooth gui
-prog "CPU Power & Frequency" "utilities-system-monitor" /usr/bin/vita-cpu gui
-prog "On-Screen Keyboard" "input-keyboard" /usr/bin/toggle-keyboard
-prog "File Manager" "system-file-manager" pcmanfm
-prog "Quake (3D OpenGL)" "applications-games" /usr/bin/vita-quake
-prog "3D Gears (GLES2)" "applications-graphics" /usr/bin/vita-gpu gears
-prog "GPU Video Demo" "multimedia-video-player" /usr/bin/vita-gpu demo
-prog "Media Player (mpv)" "multimedia-video-player" mpv --player-operation-mode=pseudo-gui
-prog "Web Browser" "web-browser" badwolf
-prog "Text Editor" "text-editor" mousepad
-prog "GPU Benchmark" "utilities-system-monitor" /usr/bin/vita-gpu gui
-prog "Activity Monitor" "utilities-system-monitor" /usr/bin/taskmanager
-prog "Terminal" "utilities-terminal" sakura
-separator
-menu "3D Games & GPU Demos" "applications-games" {
-    prog "Quake 1 (Windowed 3D OpenGL)" "applications-games" /usr/bin/vita-quake
-    prog "Quake 1 (Fullscreen 960x544)" "applications-games" /usr/bin/vita-quake --fullscreen
-    prog "3D Gears Window (OpenGL ES 2.0)" "applications-graphics" /usr/bin/vita-gpu gears
-    prog "Full GLES2 + YUV420P Benchmark" "utilities-terminal" sakura -e /bin/sh -c "/usr/bin/vita-gpu gl; echo; read -p 'Press Enter to close...' _"
-    prog "GPU 2D & Video Benchmark" "utilities-system-monitor" /usr/bin/vita-gpu gui
-    prog "GPU Video Demo (mpv Xv)" "multimedia-video-player" /usr/bin/vita-gpu demo
+    cat << 'EOF' > "${cfg_root}/xfconf/xfce-perchannel-xml/xfce4-desktop.xml"
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-desktop" version="1.0">
+  <property name="backdrop" type="empty">
+    <property name="screen0" type="empty">
+      <property name="monitor0" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="/usr/share/backgrounds/linuxonvita-md3.svg"/>
+        </property>
+        <property name="workspace1" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="/usr/share/backgrounds/linuxonvita-md3.svg"/>
+        </property>
+      </property>
+    </property>
+  </property>
+  <property name="desktop-icons" type="empty">
+    <property name="icon-size" type="uint" value="42"/>
+    <property name="file-icons" type="empty">
+      <property name="show-filesystem" type="bool" value="false"/>
+      <property name="show-trash" type="bool" value="false"/>
+      <property name="show-home" type="bool" value="true"/>
+    </property>
+  </property>
+</channel>
+EOF
+
+    cat << 'EOF' > "${cfg_root}/xfconf/xfce-perchannel-xml/xfce4-keyboard-shortcuts.xml"
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-keyboard-shortcuts" version="1.0">
+  <property name="commands" type="empty">
+    <property name="custom" type="empty">
+      <property name="override" type="bool" value="true"/>
+      <property name="Super_L" type="string" value="xfce4-popup-whiskermenu"/>
+      <property name="&lt;Primary&gt;&lt;Alt&gt;t" type="string" value="xfce4-terminal"/>
+    </property>
+  </property>
+</channel>
+EOF
+
+    cat << 'EOF' > "${cfg_root}/panel/whiskermenu-1.rc"
+favorites=xfce4-terminal.desktop,thunar.desktop,keyboard.desktop,vita-wifi.desktop,vita-bluetooth.desktop,vita-gpu.desktop
+button-title=Apps
+show-button-title=true
+show-button-icon=true
+button-icon=/usr/share/pixmaps/linuxonvita-apps.svg
+menu-width=580
+menu-height=440
+category-icon-size=1
+item-icon-size=2
+category-show-name=true
+position-categories-horizontal=false
+position-search-alternate=true
+position-categories-alternate=true
+EOF
+
+    cat << 'EOF' > "${cfg_root}/terminal/terminalrc"
+[Configuration]
+ColorBackground=#111318
+ColorForeground=#E2E2E9
+ColorCursor=#2F7CF6
+FontName=DejaVu Sans Mono 10
+ScrollingBar=TERMINAL_SCROLLBAR_RIGHT
+MiscMenubarDefault=TRUE
+EOF
+
+    if [ -n "${owner_spec}" ]; then
+        chroot "${TARGET}" chown -R "${owner_spec}" "${cfg_root#${TARGET}}" 2>/dev/null || true
+    fi
 }
-menu "CPU Power & Frequency" "utilities-system-monitor" {
-    prog "CPU Profile Selector (GUI)" "utilities-system-monitor" /usr/bin/vita-cpu gui
-    separator
-    prog "Max Performance (444 MHz)" "speedometer" /usr/bin/vita-cpu max
-    prog "Balanced Standard (333 MHz)" "speedometer" /usr/bin/vita-cpu balanced
-    prog "Dynamic Scaling (On-Demand)" "speedometer" /usr/bin/vita-cpu ondemand
-    prog "Powersave (111 MHz)" "battery" /usr/bin/vita-cpu powersave
-}
-menu "Accessories" "applications-accessories" {
-    prog "Welcome Guide" "preferences-desktop" /usr/bin/vita-desktop-welcome
-    prog "On-Screen Keyboard" "input-keyboard" /usr/bin/toggle-keyboard
-    prog "Text Editor (Mousepad)" "text-editor" mousepad
-    prog "File Manager (PCManFM)" "system-file-manager" pcmanfm
-    prog "Image Viewer (Feh)" "image-viewer" feh
-}
-menu "Internet" "applications-internet" {
-    prog "Wi-Fi Manager (GUI)" "preferences-system-network" /usr/bin/vita-wifi gui
-    prog "Badwolf Web Browser" "web-browser" badwolf
-}
-menu "System" "applications-system" {
-    prog "CPU Power & Frequency" "utilities-system-monitor" /usr/bin/vita-cpu gui
-    prog "Activity Monitor (GUI)" "utilities-system-monitor" /usr/bin/taskmanager
-    prog "Process Monitor (htop)" "utilities-terminal" sakura -e htop
-    prog "Process Monitor (top)" "utilities-terminal" sakura -e top
-    prog "Terminal (Sakura)" "utilities-terminal" sakura
-    prog "Reboot to VitaOS" "system-reboot" /usr/bin/vita-reboot
-}
-menu "Settings" "preferences-system" {
-    prog "Control Center (vita-config)" "preferences-system" sakura -e /usr/bin/vita-config
-    prog "Wi-Fi Network Manager" "preferences-system-network" /usr/bin/vita-wifi gui
-    prog "Bluetooth Manager" "preferences-system-bluetooth" /usr/bin/vita-bluetooth gui
-    prog "CPU Power & Frequency" "utilities-system-monitor" /usr/bin/vita-cpu gui
-    prog "Welcome Guide" "preferences-desktop" /usr/bin/vita-desktop-welcome
-    prog "Toggle Boot to Desktop" "preferences-desktop" /usr/bin/vita-autostart toggle
-    prog "Desktop Preferences" "preferences-desktop" pcmanfm --desktop-pref
-}
-separator
-restart "Restart IceWM" "system-restart"
-prog "Reboot to VitaOS" "system-reboot" /usr/bin/vita-reboot
-prog "Log Out" "system-log-out" killall icewm-session
-EOF
 
-    # Mirror configuration to all possible paths IceWM checks
-    cp "${TARGET}/root/.icewm/preferences" "${TARGET}/root/.config/icewm/preferences"
-    cp "${TARGET}/root/.icewm/prefoverride" "${TARGET}/root/.config/icewm/prefoverride"
-    cp "${TARGET}/root/.icewm/toolbar" "${TARGET}/root/.config/icewm/toolbar"
-    cp "${TARGET}/root/.icewm/menu" "${TARGET}/root/.config/icewm/menu"
-    cp "${TARGET}/root/.icewm/winoptions" "${TARGET}/root/.config/icewm/winoptions"
+write_desktop_shortcuts() {
+    local desk_dir="$1"
+    local owner_spec="${2:-}"
+    mkdir -p "${desk_dir}"
 
-    cp "${TARGET}/root/.icewm/preferences" "${TARGET}/etc/icewm/preferences"
-    cp "${TARGET}/root/.icewm/prefoverride" "${TARGET}/etc/icewm/prefoverride"
-    cp "${TARGET}/root/.icewm/toolbar" "${TARGET}/etc/icewm/toolbar"
-    cp "${TARGET}/root/.icewm/menu" "${TARGET}/etc/icewm/menu"
-    cp "${TARGET}/root/.icewm/winoptions" "${TARGET}/etc/icewm/winoptions"
-
-    cp "${TARGET}/root/.icewm/preferences" "${TARGET}/usr/share/icewm/preferences" 2>/dev/null || true
-    cp "${TARGET}/root/.icewm/prefoverride" "${TARGET}/usr/share/icewm/prefoverride" 2>/dev/null || true
-    cp "${TARGET}/root/.icewm/toolbar" "${TARGET}/usr/share/icewm/toolbar" 2>/dev/null || true
-    cp "${TARGET}/root/.icewm/menu" "${TARGET}/usr/share/icewm/menu" 2>/dev/null || true
-    cp "${TARGET}/root/.icewm/winoptions" "${TARGET}/usr/share/icewm/winoptions" 2>/dev/null || true
-
-    # 4. IceWM Startup script (starts PCManFM desktop manager, CPU taskbar widget, and Wi-Fi tray applet)
-    cat << 'EOF' > "${TARGET}/root/.icewm/startup"
-#!/bin/sh
-pcmanfm --desktop &
-[ -x /usr/bin/vita-cpu-widget ] && /usr/bin/vita-cpu-widget &
-[ -x /usr/bin/vita-wifi-widget ] && /usr/bin/vita-wifi-widget &
-EOF
-    chmod +x "${TARGET}/root/.icewm/startup"
-    cp "${TARGET}/root/.icewm/startup" "${TARGET}/root/.config/icewm/startup" 2>/dev/null || true
-    cp "${TARGET}/root/.icewm/startup" "${TARGET}/etc/icewm/startup" 2>/dev/null || true
-
-    # 5. GTK 2.0 and 3.0 font configuration (Sans 9)
-    cat << 'EOF' > "${TARGET}/root/.gtkrc-2.0"
-gtk-font-name="Sans 9"
-gtk-icon-theme-name="Adwaita"
-EOF
-    cp "${TARGET}/root/.gtkrc-2.0" "${TARGET}/.gtkrc-2.0" 2>/dev/null || true
-
-    cat << 'EOF' > "${TARGET}/root/.config/gtk-3.0/settings.ini"
-[Settings]
-gtk-font-name=Sans 9
-gtk-icon-theme-name=Adwaita
-EOF
-
-    # 5b. Sakura Terminal configuration (Monospace 9 font, hide bulky scrollbar for 960x544)
-    mkdir -p "${TARGET}/root/.config/sakura"
-    cat << 'EOF' > "${TARGET}/root/.config/sakura/sakura.conf"
-[sakura]
-font=Monospace 9
-show_scrollbar=0
-scroll_lines=1000
-use_palette=1
-word_delimiters=-A-Za-z0-9:./?%_~&#
-EOF
-
-    # 5c. mpv Hardware Video Overlay configuration (IFTU Plane B + SGX543 PTLA Xv/DRM)
-    mkdir -p "${TARGET}/root/.config/mpv" "${TARGET}/etc/mpv"
-    cat << 'EOF' > "${TARGET}/root/.config/mpv/mpv.conf"
-# Hardware YUV420/NV12 CSC & bilinear scaling via XVideo (inside X11) or DRM Plane B
-vo=xv,drm,x11
-profile=fast
-hwdec=no
-vd-lavc-threads=4
-keep-open=yes
-osc=yes
-EOF
-    cp "${TARGET}/root/.config/mpv/mpv.conf" "${TARGET}/etc/mpv/mpv.conf" 2>/dev/null || true
-
-    # 6. PCManFM Desktop background & font configuration
-    cat << 'EOF' > "${TARGET}/root/.config/pcmanfm/default/desktop-items-0.conf"
-[*]
-wallpaper_mode=color
-desktop_bg=#1a1b26
-desktop_fg=#ffffff
-desktop_shadow=#000000
-desktop_font=Sans 9
-show_wm_menu=1
-sort=mtime;ascending;
-show_documents=0
-show_trash=0
-show_mounts=1
-EOF
-
-    # 6b. LibFM configuration (quick_exec=1 executes desktop shortcuts immediately without prompt)
-    cat << 'EOF' > "${TARGET}/root/.config/libfm/libfm.conf"
-[config]
-quick_exec=1
-terminal=sakura
-single_click=0
-use_trash=1
-confirm_del=1
-thumbnail_local=1
-thumbnail_max=2048
-
-[ui]
-big_icon_size=48
-small_icon_size=24
-thumbnail_size=128
-pane_icon_size=24
-show_thumbnail=1
-EOF
-    cp "${TARGET}/root/.config/libfm/libfm.conf" "${TARGET}/etc/xdg/libfm/libfm.conf" 2>/dev/null || true
-
-    # 6c. PCManFM configuration
-    cat << 'EOF' > "${TARGET}/root/.config/pcmanfm/default/pcmanfm.conf"
-[config]
-bm_open_method=0
-
-[volume]
-mount_on_startup=1
-mount_removable=1
-autorun=1
-
-[desktop]
-wallpaper_mode=color
-desktop_bg=#1a1b26
-desktop_fg=#ffffff
-desktop_shadow=#000000
-show_wm_menu=1
-
-[ui]
-win_width=640
-win_height=480
-splitter_pos=150
-side_pane_mode=1
-view_mode=0
-show_hidden=0
-sort_type=0
-sort_by=2
-max_tab_chars=32
-EOF
-    mkdir -p "${TARGET}/etc/xdg/pcmanfm/default"
-    cp "${TARGET}/root/.config/pcmanfm/default/pcmanfm.conf" "${TARGET}/etc/xdg/pcmanfm/default/pcmanfm.conf" 2>/dev/null || true
-
-    # 7. Desktop Shortcuts in /root/Desktop
-    cat << 'EOF' > "${TARGET}/root/Desktop/welcome.desktop"
-[Desktop Entry]
-Version=1.0
-Type=Application
-Name=Welcome Guide
-Comment=Desktop Guide & Handheld Controls
-Exec=/usr/bin/vita-desktop-welcome
-Icon=preferences-desktop
-Terminal=false
-Categories=System;Utility;
-EOF
-
-    cat << 'EOF' > "${TARGET}/root/Desktop/keyboard.desktop"
-[Desktop Entry]
-Version=1.0
-Type=Application
-Name=On-Screen Keyboard
-Comment=Toggle Matchbox Virtual Touch Keyboard
-Exec=/usr/bin/toggle-keyboard
-Icon=input-keyboard
-Terminal=false
-Categories=Utility;Accessibility;
-EOF
-
-    cat << 'EOF' > "${TARGET}/root/Desktop/pcmanfm.desktop"
-[Desktop Entry]
-Version=1.0
-Type=Application
-Name=File Manager
-Comment=PCManFM Lightweight File Manager
-Exec=pcmanfm
-Icon=system-file-manager
-Terminal=false
-Categories=System;FileManager;
-EOF
-
-    cat << 'EOF' > "${TARGET}/root/Desktop/browser.desktop"
-[Desktop Entry]
-Version=1.0
-Type=Application
-Name=Badwolf Web Browser
-Comment=Privacy-Oriented WebKitGTK Browser
-Exec=badwolf
-Icon=web-browser
-Terminal=false
-Categories=Network;WebBrowser;
-EOF
-
-    cat << 'EOF' > "${TARGET}/root/Desktop/editor.desktop"
-[Desktop Entry]
-Version=1.0
-Type=Application
-Name=Mousepad Text Editor
-Comment=Lightweight Text Editor
-Exec=mousepad
-Icon=text-editor
-Terminal=false
-Categories=Utility;TextEditor;
-EOF
-
-    cat << 'EOF' > "${TARGET}/root/Desktop/taskmanager.desktop"
-[Desktop Entry]
-Version=1.0
-Type=Application
-Name=Activity Monitor
-Comment=Task Manager & System Resource Monitor
-Exec=/usr/bin/taskmanager
-Icon=utilities-system-monitor
-Terminal=false
-Categories=System;Monitor;
-EOF
-
-    cat << 'EOF' > "${TARGET}/root/Desktop/terminal.desktop"
+    cat << 'EOF' > "${desk_dir}/terminal.desktop"
 [Desktop Entry]
 Version=1.0
 Type=Application
 Name=Terminal
-Comment=Sakura Lightweight Terminal Emulator
-Exec=sakura
+Comment=Open XFCE Terminal
+Exec=xfce4-terminal
 Icon=utilities-terminal
 Terminal=false
 Categories=System;TerminalEmulator;
 EOF
 
-    cat << 'EOF' > "${TARGET}/root/Desktop/vita-cpu.desktop"
+    cat << 'EOF' > "${desk_dir}/files.desktop"
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=CPU Power
-Comment=Configure PlayStation Vita CPU clock and power profiles
-Exec=/usr/bin/vita-cpu gui
-Icon=utilities-system-monitor
+Name=Files
+Comment=Browse files with Thunar
+Exec=thunar
+Icon=system-file-manager
 Terminal=false
-Categories=Settings;System;
+Categories=System;FileManager;
 EOF
 
-    cat << 'EOF' > "${TARGET}/root/Desktop/wifi.desktop"
+    cat << 'EOF' > "${desk_dir}/keyboard.desktop"
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Wi-Fi Manager
-Comment=Scan, connect, and manage PlayStation Vita Wi-Fi networks
+Name=On-Screen Keyboard
+Comment=Toggle touch virtual keyboard
+Exec=/usr/bin/vita-kbd-toggle
+Icon=input-keyboard
+Terminal=false
+Categories=Utility;
+EOF
+
+    cat << 'EOF' > "${desk_dir}/vita-wifi.desktop"
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Wi-Fi
+Comment=Connect to Wi-Fi networks
 Exec=/usr/bin/vita-wifi gui
-Icon=preferences-system-network
+Icon=network-wireless
 Terminal=false
 Categories=Network;Settings;
 EOF
 
-    cat << 'EOF' > "${TARGET}/root/Desktop/mpv.desktop"
+    cat << 'EOF' > "${desk_dir}/vita-bluetooth.desktop"
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=GPU Video Demo
-Comment=Play Big Buck Bunny H.264 clip via IFTU Plane B + SGX543 PTLA
-Exec=/usr/bin/vita-gpu demo
-Icon=multimedia-video-player
+Name=Bluetooth
+Comment=Pair and connect Bluetooth devices
+Exec=/usr/bin/vita-bluetooth gui
+Icon=bluetooth
 Terminal=false
-Categories=AudioVideo;Video;Player;
+Categories=Network;Settings;
 EOF
 
-    QUAKE_ICON="applications-games"
-    if [ -f "${TARGET}/usr/share/pixmaps/quake.png" ]; then
-        QUAKE_ICON="/usr/share/pixmaps/quake.png"
-    fi
-
-    cat << EOF > "${TARGET}/root/Desktop/quake.desktop"
-[Desktop Entry]
-Version=1.0
-Type=Application
-Name=Quake (3D OpenGL)
-Comment=QuakeSpasm + LibreQuake 3D FPS on SGX543MP4+ GPU
-Exec=/usr/bin/vita-quake
-Icon=${QUAKE_ICON}
-Terminal=false
-Categories=Game;ActionGame;
-EOF
-
-    cat << 'EOF' > "${TARGET}/root/Desktop/vita-gl-gears.desktop"
-[Desktop Entry]
-Version=1.0
-Type=Application
-Name=3D Gears (GLES2)
-Comment=Windowed 3D OpenGL ES 2.0 Spinning Gears on SGX543MP4+
-Exec=/usr/bin/vita-gpu gears
-Icon=applications-graphics
-Terminal=false
-Categories=Graphics;3DGraphics;
-EOF
-
-    cat << 'EOF' > "${TARGET}/root/Desktop/vita-gpu.desktop"
+    cat << 'EOF' > "${desk_dir}/vita-gpu.desktop"
 [Desktop Entry]
 Version=1.0
 Type=Application
 Name=GPU Benchmark
-Comment=CPU Framebuffer vs SGX543+IFTU GPU Speed Benchmark
+Comment=SGX543MP4+ and IFTU Hardware Benchmark
 Exec=/usr/bin/vita-gpu gui
 Icon=utilities-system-monitor
 Terminal=false
 Categories=System;Monitor;
 EOF
 
-    cat << 'EOF' > "${TARGET}/root/Desktop/reboot.desktop"
+    cat << 'EOF' > "${desk_dir}/vita-welcome.desktop"
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Welcome Guide
+Comment=Controls and handheld tips
+Exec=/usr/bin/vita-desktop-welcome
+Icon=preferences-desktop
+Terminal=false
+Categories=System;Documentation;
+EOF
+
+    cat << 'EOF' > "${desk_dir}/reboot.desktop"
 [Desktop Entry]
 Version=1.0
 Type=Application
 Name=Reboot to VitaOS
-Comment=Reboot console and return to PlayStation Vita LiveArea
-Exec=/usr/bin/vita-reboot
+Comment=Return to PlayStation Vita LiveArea
+Exec=sudo /usr/bin/vita-reboot
 Icon=system-reboot
 Terminal=false
 Categories=System;
 EOF
 
-    chmod +x "${TARGET}/root/Desktop/"*.desktop 2>/dev/null || true
+    chmod +x "${desk_dir}/"*.desktop 2>/dev/null || true
+    if [ -n "${owner_spec}" ]; then
+        chroot "${TARGET}" chown -R "${owner_spec}" "${desk_dir#${TARGET}}" 2>/dev/null || true
+    fi
+}
 
-    # 8. User .xinitrc for IceWM session
-    cat << 'EOF' > "${TARGET}/root/.xinitrc"
+configure_xfce() {
+    mkdir -p "${TARGET}/usr/share/themes" "${TARGET}/usr/share/backgrounds" \
+             "${TARGET}/usr/share/pixmaps" "${TARGET}/usr/share/icons/hicolor/scalable/apps" \
+             "${TARGET}/etc/xdg" "${TARGET}/root/.config/gtk-3.0" "${TARGET}/etc/sudoers.d"
+
+    if [ -d /usr/share/alpine/themes/Vita-Cobalt-MD3 ]; then
+        rm -rf "${TARGET}/usr/share/themes/Vita-Cobalt-MD3"
+        cp -a /usr/share/alpine/themes/Vita-Cobalt-MD3 "${TARGET}/usr/share/themes/Vita-Cobalt-MD3"
+    fi
+    if [ -f /usr/share/alpine/backgrounds/linuxonvita-md3.svg ]; then
+        cp -f /usr/share/alpine/backgrounds/linuxonvita-md3.svg "${TARGET}/usr/share/backgrounds/linuxonvita-md3.svg"
+    fi
+    if [ -f /usr/share/alpine/icons/linuxonvita-apps.svg ]; then
+        cp -f /usr/share/alpine/icons/linuxonvita-apps.svg "${TARGET}/usr/share/pixmaps/linuxonvita-apps.svg"
+        cp -f /usr/share/alpine/icons/linuxonvita-apps.svg "${TARGET}/usr/share/icons/hicolor/scalable/apps/linuxonvita-apps.svg"
+    fi
+
+    cat << 'EOF' > "${TARGET}/etc/sudoers.d/vita-tools"
+%wheel ALL=(ALL:ALL) NOPASSWD: /usr/bin/vita-reboot, /usr/bin/vita-wifi, /usr/bin/vita-bluetooth, /usr/bin/vita-cpu, /usr/bin/vita-storage, /usr/bin/vita-gpu, /usr/bin/vita-swap
+EOF
+    chmod 0440 "${TARGET}/etc/sudoers.d/vita-tools" 2>/dev/null || true
+
+    cat << 'EOF' > "${TARGET}/root/.config/gtk-3.0/settings.ini"
+[Settings]
+gtk-theme-name=Vita-Cobalt-MD3
+gtk-icon-theme-name=Papirus-Dark
+gtk-font-name=Noto Sans 10
+gtk-application-prefer-dark-theme=1
+EOF
+
+    write_xfce_user_config "${TARGET}/root/.config/xfce4"
+    write_xfce_user_config "${TARGET}/etc/skel/.config/xfce4"
+    write_desktop_shortcuts "${TARGET}/root/Desktop"
+    write_desktop_shortcuts "${TARGET}/etc/skel/Desktop"
+    mkdir -p "${TARGET}/etc/skel/.config/gtk-3.0"
+    cp -f "${TARGET}/root/.config/gtk-3.0/settings.ini" "${TARGET}/etc/skel/.config/gtk-3.0/settings.ini"
+
+    for hdir in "${TARGET}"/home/*; do
+        [ -d "${hdir}" ] || continue
+        local huser
+        huser="$(basename "${hdir}")"
+        mkdir -p "${hdir}/.config/gtk-3.0" "${hdir}/.local/share" "${hdir}/.cache"
+        write_xfce_user_config "${hdir}/.config/xfce4" "${huser}:${huser}"
+        write_desktop_shortcuts "${hdir}/Desktop" "${huser}:${huser}"
+        cp -f "${TARGET}/root/.config/gtk-3.0/settings.ini" "${hdir}/.config/gtk-3.0/settings.ini"
+        chroot "${TARGET}" chown -R "${huser}:${huser}" "/home/${huser}" 2>/dev/null || true
+    done
+
+    mkdir -p "${TARGET}/usr/local/bin"
+    cat << 'EOF' > "${TARGET}/usr/local/bin/vita-xfce-session"
 #!/bin/sh
-# LinuxOnVita IceWM Session Startup Script
-
-export SHELL=/bin/sh
-export HOME=/root
-export USER=root
-export LOGNAME=root
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export DISPLAY="${DISPLAY:-:0}"
 export LANG="${LANG:-C.UTF-8}"
 export LC_ALL="${LC_ALL:-C.UTF-8}"
-export ICEWM_PRIVCFG=/root/.icewm
-export XDG_CONFIG_HOME=/root/.config
-export XDG_DATA_HOME=/root/.local/share
-mkdir -p /run/user/0 2>/dev/null && chmod 0700 /run/user/0 2>/dev/null || true
-export XDG_RUNTIME_DIR=/run/user/0
+export GTK_THEME=Vita-Cobalt-MD3
+export XDG_CONFIG_HOME="${HOME}/.config"
+export XDG_DATA_HOME="${HOME}/.local/share"
+export XDG_CACHE_HOME="${HOME}/.cache"
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
 [ -f /etc/profile.d/02-vita-3d.sh ] && . /etc/profile.d/02-vita-3d.sh
 
-cd /root
+cd "${HOME}" || cd /
 
-# Force standard 96 DPI in X resources for Xft and GTK applications
-echo "Xft.dpi: 96" | xrdb -merge 2>/dev/null || true
-
-# Start PCManFM desktop manager for background wallpaper & desktop icons
-pidof pcmanfm >/dev/null 2>&1 || pcmanfm --desktop &
-
-# Launch Welcome Guide if enabled (default true on first boot)
 SHOW_WELCOME=true
-if [ -f /root/.config/linuxonvita/welcome.conf ]; then
-    . /root/.config/linuxonvita/welcome.conf
-fi
-if [ "$SHOW_WELCOME" != "false" ]; then
+[ -f "${HOME}/.config/linuxonvita/welcome.conf" ] && . "${HOME}/.config/linuxonvita/welcome.conf"
+if [ "${SHOW_WELCOME}" != "false" ] && [ -x /usr/bin/vita-desktop-welcome ]; then
     /usr/bin/vita-desktop-welcome &
 fi
 
+if command -v dbus-launch >/dev/null 2>&1; then
+    exec dbus-launch --exit-with-session startxfce4
+else
+    exec startxfce4
+fi
+EOF
+    chmod 0755 "${TARGET}/usr/local/bin/vita-xfce-session"
+
+    cat << 'EOF' > "${TARGET}/root/.xinitrc"
+#!/bin/sh
+# LinuxOnVita Minimal XFCE4 Session Startup Script
+
+exec 2>/tmp/vita-xinitrc.log
+export SHELL=/bin/sh
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export DISPLAY="${DISPLAY:-:0}"
+export LANG="${LANG:-C.UTF-8}"
+export LC_ALL="${LC_ALL:-C.UTF-8}"
+export GTK_THEME=Vita-Cobalt-MD3
+export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
+
+chmod 1777 /tmp /dev/shm 2>/dev/null || true
+chmod 0666 /dev/dri/* /dev/fb0 /dev/snd/* 2>/dev/null || true
 dbus-uuidgen --ensure 2>/dev/null || true
 
-if which dbus-launch >/dev/null 2>&1; then
-    exec dbus-launch --exit-with-session icewm-session
-else
-    exec icewm-session
+RUN_USER="${VITA_DESKTOP_USER:-}"
+if [ -n "${RUN_USER}" ] && [ "${RUN_USER}" != "root" ] && grep -q "^${RUN_USER}:" /etc/passwd 2>/dev/null; then
+    U_UID=$(id -u "${RUN_USER}" 2>/dev/null || echo 1000)
+    U_GID=$(id -g "${RUN_USER}" 2>/dev/null || echo 1000)
+    U_HOME=$(awk -F: -v u="${RUN_USER}" '$1==u {print $6; exit}' /etc/passwd)
+    [ -z "${U_HOME}" ] && U_HOME="/home/${RUN_USER}"
+    mkdir -p "/run/user/${U_UID}" 2>/dev/null || true
+    chown "${U_UID}:${U_GID}" "/run/user/${U_UID}" 2>/dev/null || true
+    chmod 0700 "/run/user/${U_UID}" 2>/dev/null || true
+
+    mkdir -p "${U_HOME}/.config" "${U_HOME}/.local/share" "${U_HOME}/.cache" "${U_HOME}/Desktop"
+    if [ ! -d "${U_HOME}/.config/xfce4" ] && [ -d /etc/skel/.config/xfce4 ]; then
+        cp -a /etc/skel/.config/xfce4 "${U_HOME}/.config/xfce4" 2>/dev/null || true
+        [ -d /etc/skel/.config/gtk-3.0 ] && cp -a /etc/skel/.config/gtk-3.0 "${U_HOME}/.config/gtk-3.0" 2>/dev/null || true
+        [ -d /etc/skel/Desktop ] && cp -a /etc/skel/Desktop/* "${U_HOME}/Desktop/" 2>/dev/null || true
+        chown -R "${U_UID}:${U_GID}" "${U_HOME}/.config" "${U_HOME}/Desktop" 2>/dev/null || true
+    fi
+    chown "${U_UID}:${U_GID}" "${U_HOME}" "${U_HOME}/.config" "${U_HOME}/.local" "${U_HOME}/.local/share" "${U_HOME}/.cache" 2>/dev/null || true
+
+    exec su -l -s /bin/sh -c /usr/local/bin/vita-xfce-session "${RUN_USER}"
 fi
+
+export HOME=/root
+export USER=root
+export LOGNAME=root
+mkdir -p /run/user/0 2>/dev/null && chmod 0700 /run/user/0 2>/dev/null || true
+exec /usr/local/bin/vita-xfce-session
 EOF
     chmod +x "${TARGET}/root/.xinitrc"
 
-    # Standard user folders
     mkdir -p "${TARGET}/root/Templates" "${TARGET}/root/Desktop" "${TARGET}/root/Downloads" "${TARGET}/root/Documents"
-
-    # Ensure profile and environment set SHELL and disable glycin sandbox system-wide inside chroot
     mkdir -p "${TARGET}/etc/profile.d"
     cat << 'EOF' > "${TARGET}/etc/profile.d/00-reboot.sh"
 alias reboot='/usr/bin/vita-reboot'
@@ -1411,24 +1304,27 @@ EOF
     grep -qs "SHELL=" "${TARGET}/etc/environment" 2>/dev/null || echo "SHELL=/bin/sh" >> "${TARGET}/etc/environment"
     grep -qs "GLYCIN_DISABLE_SANDBOX" "${TARGET}/etc/environment" 2>/dev/null || echo "GLYCIN_DISABLE_SANDBOX=i-know-the-risks" >> "${TARGET}/etc/environment"
 
-    # Regenerate gdk-pixbuf loaders cache, mime database, and icon cache if tools exist
     chroot "${TARGET}" /bin/sh -c "
         export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
         [ -x /usr/bin/gdk-pixbuf-query-loaders ] && gdk-pixbuf-query-loaders --update-cache 2>/dev/null || true
         [ -x /usr/bin/update-mime-database ] && update-mime-database /usr/share/mime 2>/dev/null || true
         if [ -x /usr/bin/gtk-update-icon-cache ]; then
+            gtk-update-icon-cache -f -q /usr/share/icons/Papirus-Dark 2>/dev/null || true
             gtk-update-icon-cache -f -q /usr/share/icons/Adwaita 2>/dev/null || true
             gtk-update-icon-cache -f -q /usr/share/icons/hicolor 2>/dev/null || true
         fi
-        [ -x /usr/bin/bwrap ] && chmod u+s /usr/bin/bwrap 2>/dev/null || true
+        [ -x /usr/bin/bwrap ] && chmod 0755 /usr/bin/bwrap 2>/dev/null || true
     "
+    printf '2.0-xfce4-r4\n' > "${TARGET}/etc/vita-desktop-version"
 }
 
 # Check if desktop environment is installed
 NEEDS_SETUP=0
-if [ $FORCE_SETUP -eq 1 ]; then
+if [ $CONFIGURE_ONLY -eq 1 ]; then
+    NEEDS_SETUP=0
+elif [ $FORCE_SETUP -eq 1 ]; then
     NEEDS_SETUP=1
-elif [ ! -f "${TARGET}/usr/bin/icewm" ] || [ ! -f "${TARGET}/usr/bin/pcmanfm" ] || [ ! -f "${TARGET}/usr/bin/yad" ]; then
+elif [ ! -f "${TARGET}/usr/bin/xfwm4" ] || [ ! -f "${TARGET}/usr/bin/xfce4-panel" ] || [ ! -f "${TARGET}/usr/bin/xfce4-session" ]; then
     NEEDS_SETUP=1
 fi
 
@@ -1450,10 +1346,9 @@ if [ $NEEDS_SETUP -eq 1 ]; then
         echo " [!] No internet connection detected."
         echo " Desktop setup requires an active Wi-Fi connection to download:"
         echo "   * X11 Framebuffer Server (Xorg fbdev)"
-        echo "   * IceWM Lightweight Window Manager (~25 MB RAM)"
-        echo "   * Matchbox On-Screen Virtual Keyboard"
-        echo "   * PCManFM (File Manager), Badwolf (Web Browser), Mousepad (Editor)"
-        echo "   * Xfce Task Manager, Sakura (Terminal), Feh (Image Viewer), YAD"
+        echo "   * Minimal XFCE4 Desktop (xfwm4, xfce4-panel, xfdesktop, Whisker Menu)"
+        echo "   * Matchbox On-Screen Virtual Keyboard & Papirus Dark Icons"
+        echo "   * Thunar (File Manager), XFCE Terminal, Mousepad, Ristretto, YAD"
         echo ""
         echo " Connect to Wi-Fi now using:"
         echo "   vita-wifi connect \"YourWiFiSSID\" \"YourPassword\""
@@ -1469,7 +1364,7 @@ if [ $NEEDS_SETUP -eq 1 ]; then
     echo " (This will take a few minutes depending on Wi-Fi speed)"
     echo ""
 
-    # Install lightweight desktop packages inside chroot
+    # Install Minimal XFCE4 desktop packages inside chroot
     chroot "${TARGET}" /bin/sh -c "
         set -e
         apk update
@@ -1482,19 +1377,25 @@ if [ $NEEDS_SETUP -eq 1 ]; then
             eudev \
             dbus \
             dbus-x11 \
-            icewm \
-            pcmanfm \
+            xfwm4 \
+            xfce4-panel \
+            xfdesktop \
+            xfce4-session \
+            xfce4-settings \
+            xfce4-whiskermenu-plugin \
+            xfce4-terminal \
+            thunar \
             xfce4-taskmanager \
             htop \
             mousepad \
-            badwolf \
-            feh \
+            ristretto \
             matchbox-keyboard \
             yad \
-            sakura \
             xprop \
             xdotool \
+            font-noto \
             font-dejavu \
+            papirus-icon-theme \
             adwaita-icon-theme \
             hicolor-icon-theme \
             shared-mime-info \
@@ -1516,58 +1417,77 @@ if [ $NEEDS_SETUP -eq 1 ]; then
     echo " [SUCCESS] Alpine Linux Graphical Desktop Installed!   "
     echo "========================================================="
     echo ""
-    printf " Would you like to boot directly into the desktop on startup? [y/N]: "
-    read -t 10 -r AUTO_ANSWER 2>/dev/null || AUTO_ANSWER="n"
-    case "$AUTO_ANSWER" in
-        [yY]|[yY][eE][sS])
-            /usr/bin/vita-autostart enable
-            ;;
-        *)
-            echo " Desktop autostart left disabled. You can launch it anytime with 'alpine-desktop'."
-            echo " (To enable autostart later, run 'alpine-desktop --autostart on')"
-            ;;
-    esac
-    echo ""
-fi
-
-# Always ensure X11 configuration, desktop helpers, and IceWM configs are up to date
-configure_xorg
-deploy_desktop_helpers
-configure_icewm
-
-# Ensure wpa_cli is available inside existing containers for vita-wifi / vita-wifi-widget
-if ! chroot "${TARGET}" sh -c "command -v wpa_cli >/dev/null 2>&1"; then
-    echo "[alpine-desktop] Installing wpa_supplicant (wpa_cli) for Wi-Fi GUI..."
-    chroot "${TARGET}" apk add --no-cache wpa_supplicant >/dev/null 2>&1 || true
-fi
-
-# Ensure mpv and xvinfo are available inside existing containers for GPU video playback
-if ! chroot "${TARGET}" sh -c "command -v mpv >/dev/null 2>&1 && command -v xvinfo >/dev/null 2>&1"; then
-    if ip -4 route show 2>/dev/null | grep -q default; then
-        echo "[alpine-desktop] Installing mpv and xvinfo for hardware-accelerated video..."
-        chroot "${TARGET}" apk add --no-cache mpv xvinfo || true
+    if [ "${SETUP_ONLY:-0}" -eq 0 ]; then
+        printf " Would you like to boot directly into the desktop on startup? [y/N]: "
+        read -t 10 -r AUTO_ANSWER 2>/dev/null || AUTO_ANSWER="n"
+        case "$AUTO_ANSWER" in
+            [yY]|[yY][eE][sS])
+                /usr/bin/vita-autostart enable
+                ;;
+            *)
+                echo " Desktop autostart left disabled. You can launch it anytime with 'alpine-desktop'."
+                echo " (To enable autostart later, run 'alpine-desktop --autostart on')"
+                ;;
+        esac
+        echo ""
     fi
 fi
 
-# Ensure Quake 1 (Alpine quakespasm + LibreQuake 3D campaign) is installed when online
-if ! chroot "${TARGET}" sh -c "command -v quakespasm >/dev/null 2>&1 && [ -s /usr/share/games/quake/id1/pak0.pak ]"; then
-    if ip -4 route show 2>/dev/null | grep -q default; then
-        echo "[alpine-desktop] Installing Quake 1 (Alpine quakespasm + LibreQuake 3D demo)..."
-        chroot "${TARGET}" /usr/bin/vita-quake --install-only || true
-        printf '/lib:/usr/local/lib:/usr/lib\n' > "${TARGET}/etc/ld-musl-armhf.path"
-        configure_icewm
+# Only refresh configs and optional checks on first setup or version upgrade
+DESK_VER="$(cat "${TARGET}/etc/vita-desktop-version" 2>/dev/null || true)"
+if [ $CONFIGURE_ONLY -eq 1 ] || [ $NEEDS_SETUP -eq 1 ] || [ $FORCE_SETUP -eq 1 ] || [ "${DESK_VER}" != "2.0-xfce4-r4" ]; then
+    configure_xorg
+    deploy_desktop_helpers
+    configure_xfce
+
+    if [ $CONFIGURE_ONLY -eq 0 ]; then
+        # Ensure wpa_cli is available inside existing containers for vita-wifi / vita-wifi-widget
+        if ! chroot "${TARGET}" sh -c "command -v wpa_cli >/dev/null 2>&1"; then
+            echo "[alpine-desktop] Installing wpa_supplicant (wpa_cli) for Wi-Fi GUI..."
+            chroot "${TARGET}" apk add --no-cache wpa_supplicant >/dev/null 2>&1 || true
+        fi
+
+        # Ensure mpv and xvinfo are available inside existing containers for GPU video playback
+        if ! chroot "${TARGET}" sh -c "command -v mpv >/dev/null 2>&1 && command -v xvinfo >/dev/null 2>&1"; then
+            if ip -4 route show 2>/dev/null | grep -q default; then
+                echo "[alpine-desktop] Installing mpv and xvinfo for hardware-accelerated video..."
+                chroot "${TARGET}" apk add --no-cache mpv xvinfo || true
+            fi
+        fi
+
+        # Ensure Quake 1 (Alpine quakespasm + LibreQuake 3D campaign) is installed when online
+        if ! chroot "${TARGET}" sh -c "command -v quakespasm >/dev/null 2>&1 && [ -s /usr/share/games/quake/id1/pak0.pak ]"; then
+            if ip -4 route show 2>/dev/null | grep -q default; then
+                echo "[alpine-desktop] Installing Quake 1 (Alpine quakespasm + LibreQuake 3D demo)..."
+                chroot "${TARGET}" /usr/bin/vita-quake --install-only || true
+                printf '/lib:/usr/local/lib:/usr/lib\n' > "${TARGET}/etc/ld-musl-armhf.path"
+                configure_xfce
+            fi
+        fi
+    else
+        if chroot "${TARGET}" sh -c "command -v quakespasm >/dev/null 2>&1 && [ ! -s /usr/share/games/quake/id1/pak0.pak ]"; then
+            if ip -4 route show 2>/dev/null | grep -q default; then
+                chroot "${TARGET}" /usr/bin/vita-quake --install-only || true
+                printf '/lib:/usr/local/lib:/usr/lib\n' > "${TARGET}/etc/ld-musl-armhf.path"
+            fi
+        fi
     fi
 fi
 
 # Ensure Swap is active for smooth desktop multitasking
 /etc/init.d/S00mount start >/dev/null 2>&1 || true
 
+if [ $SETUP_ONLY -eq 1 ]; then
+    sync
+    echo "Desktop setup complete."
+    exit 0
+fi
+
 echo "========================================================="
 echo "  Launching Alpine Linux Desktop on PlayStation Vita     "
 echo "========================================================="
-echo " Environment:  IceWM on vita-drm KMS + SGX543 PTLA 2D EXA"
+echo " Environment:  Minimal XFCE4 (MD3 Vita Cobalt) on vita-drm KMS"
 echo " Video Engine: IFTU Plane B YUV420/NV12 XVideo Scaling"
-echo " Memory Usage: ~25 MB RAM (+ 32 MB CDRAM GPU Pixmap Pool)"
 echo " Display Res:  960x544 / 1280x720 (32-bit color, 96 DPI)"
 echo " Hardware:     ARMv7 Cortex-A9 + PowerVR SGX543MP4+"
 echo ""
@@ -1579,57 +1499,80 @@ echo "   * Square (□)          : Middle Click"
 echo "   * Triangle (△)        : Enter Key"
 echo "   * Right Stick (Up/Dn) : Scroll Wheel"
 echo "   * Touchscreen         : Direct Screen Interaction & Tap"
-echo "   * Start Button        : Open IceWM Application Menu"
+echo "   * Start Button        : Open XFCE Whisker Menu"
 echo "   * Select Button       : Escape"
 echo "   * On-Screen Keyboard  : Tap Desktop Keyboard Icon"
 echo ""
 echo " Applications:"
 echo "   * Welcome Guide       : Handheld tutorial & controls overview"
 echo "   * On-Screen Keyboard  : Matchbox virtual keyboard (toggle)"
-echo "   * File Manager        : PCManFM (files & desktop icons)"
-echo "   * Web Browser         : Badwolf (modern WebKitGTK browser)"
-echo "   * Text Editor         : Mousepad / Leafpad"
+echo "   * File Manager        : Thunar (files & desktop icons)"
+echo "   * Text Editor         : Mousepad"
+echo "   * Image Viewer        : Ristretto"
 echo "   * Activity Monitor    : Xfce Task Manager (CPU, RAM & tasks)"
-echo "   * Terminal            : Sakura (install software with 'apk')"
+echo "   * Terminal            : XFCE Terminal (install software with 'apk')"
 echo "   * Reboot to VitaOS    : Reboot console back to VitaOS LiveArea"
 echo ""
-echo " Exit Desktop: Select 'Log Out' from IceWM menu or press Ctrl+C"
+echo " Exit Desktop: Select 'Log Out' from XFCE panel or press Ctrl+C"
 echo "========================================================="
+
+printf 'Starting XFCE4 Desktop...\n' > /run/vita-splash.msg 2>/dev/null || true
+printf '\033[?25l' > /dev/tty1 2>/dev/null || true
 
 # Suspend console touch keyboard so it does not intercept touch or render over desktop
 if pidof fbkeyboard >/dev/null 2>&1; then
     echo "[alpine-desktop] Suspending console touch keyboard (fbkeyboard)..."
     killall fbkeyboard 2>/dev/null || true
-    sleep 0.2
+    usleep 100000 2>/dev/null || true
 fi
 
 # Switch vita-input-mapper to Desktop Mode (Analog stick mouse emulation)
 if pidof vita-input-mapper >/dev/null 2>&1; then
     killall vita-input-mapper 2>/dev/null || true
-    sleep 0.2
+    usleep 100000 2>/dev/null || true
 fi
 /usr/bin/vita-input-mapper --desktop >/tmp/vita-input-mapper.log 2>&1 &
-sleep 0.5
+usleep 150000 2>/dev/null || true
 
-# Start udev daemon inside container if available to ensure full device discovery
+# Start udev daemon inside container asynchronously without blocking on udevadm settle
 if [ -x "${TARGET}/sbin/udevd" ]; then
     mkdir -p "${TARGET}/run/udev"
     chroot "${TARGET}" /sbin/udevd --daemon 2>/dev/null || true
-    chroot "${TARGET}" /bin/udevadm trigger --action=add 2>/dev/null || true
-    chroot "${TARGET}" /bin/udevadm settle 2>/dev/null || true
+    chroot "${TARGET}" /bin/udevadm trigger --action=add >/dev/null 2>&1 &
 fi
 
-# Start X11 Framebuffer server and IceWM desktop inside chroot
+# Stop boot splash right before Xorg takes over the framebuffer
+killall vita-splash 2>/dev/null || true
+usleep 80000 2>/dev/null || true
+
+# Resolve target desktop user (prefer --user, then boot.conf DEFAULT_USER, then first regular user)
+if [ -z "${TARGET_USER}" ]; then
+    for cfg in /mnt/ux0/linux/boot.conf /mnt/ur0/linux/boot.conf; do
+        if [ -f "$cfg" ]; then
+            _du=$(awk -F= '/^DEFAULT_USER=/ {print $2; exit}' "$cfg" 2>/dev/null)
+            if [ -n "${_du}" ]; then
+                TARGET_USER="${_du}"
+                break
+            fi
+        fi
+    done
+fi
+if [ -z "${TARGET_USER}" ] && [ -f "${TARGET}/etc/passwd" ]; then
+    TARGET_USER=$(awk -F: '$3 >= 1000 && $3 < 65000 && $1 != "nobody" {print $1; exit}' "${TARGET}/etc/passwd" 2>/dev/null || true)
+fi
+
+# Start X11 Framebuffer server and Minimal XFCE4 desktop inside chroot
 chroot "${TARGET}" env -i \
     SHELL=/bin/sh \
     HOME=/root \
     USER=root \
     LOGNAME=root \
+    VITA_DESKTOP_USER="${TARGET_USER}" \
     PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     DISPLAY=:0 \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
-    ICEWM_PRIVCFG=/root/.icewm \
+    GTK_THEME=Vita-Cobalt-MD3 \
     XDG_CONFIG_HOME=/root/.config \
     XDG_DATA_HOME=/root/.local/share \
     GLYCIN_DISABLE_SANDBOX=i-know-the-risks \

@@ -3,6 +3,8 @@
 ::sysinit:/bin/mkdir -p /dev/pts /dev/shm /run /tmp /proc /sys
 ::sysinit:/bin/mount -t proc proc /proc
 ::sysinit:/bin/mount -t sysfs sysfs /sys
+::sysinit:/bin/mount -t tmpfs tmpfs /run -o mode=0755,nosuid,nodev
+::sysinit:/etc/init.d/S01splash start
 ::sysinit:/bin/mount -t devpts devpts /dev/pts -o mode=0620,gid=5,ptmxmode=0666
 ::sysinit:/bin/chmod 666 /dev/ptmx
 ::sysinit:/bin/hostname -F /etc/hostname

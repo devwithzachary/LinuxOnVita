@@ -1,0 +1,516 @@
+#!/bin/sh
+# vita-alpine-install: Structured Alpine Linux provisioning backend for vita-installer.
+# Emits machine-readable progress lines: PROGRESS <0..100> <stage> <message>
+
+set -e
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+ACTION=""
+MODE="desktop"
+TARGET_DIR="/mnt/ux0"
+SIZE_MB=2048
+ZRAM_MB=256
+SWAP_MB=0
+HOST_NAME="vita"
+USER_NAME=""
+USER_PASS=""
+ENABLE_SUDO=1
+EXTRAS=""
+MOUNT_POINT="/mnt/alpine"
+TARBALL="/usr/share/alpine/alpine-minirootfs-armv7.tar.gz"
+
+emit_progress() {
+    echo "PROGRESS $1 $2 $3"
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --action)
+            ACTION="${2:-}"
+            shift 2
+            ;;
+        --mode)
+            MODE="${2:-desktop}"
+            shift 2
+            ;;
+        --dir)
+            TARGET_DIR="${2:-/mnt/ux0}"
+            shift 2
+            ;;
+        --size)
+            SIZE_MB="${2:-2048}"
+            shift 2
+            ;;
+        --zram)
+            ZRAM_MB="${2:-256}"
+            shift 2
+            ;;
+        --swap)
+            SWAP_MB="${2:-0}"
+            shift 2
+            ;;
+        --hostname)
+            HOST_NAME="${2:-vita}"
+            shift 2
+            ;;
+        --password)
+            USER_PASS="${2:-}"
+            shift 2
+            ;;
+        --user)
+            USER_NAME="${2:-}"
+            shift 2
+            ;;
+        --user-pass)
+            USER_PASS="${2:-}"
+            shift 2
+            ;;
+        --sudo)
+            ENABLE_SUDO="${2:-1}"
+            shift 2
+            ;;
+        --extras)
+            EXTRAS="${2:-}"
+            shift 2
+            ;;
+        --recreate)
+            ACTION="fresh"
+            shift
+            ;;
+        *)
+            echo "Unknown argument: $1" >&2
+            exit 1
+            ;;
+    esac
+done
+
+[ -z "$HOST_NAME" ] && HOST_NAME="vita"
+
+mkdir -p /var/run
+OWN_INHIBIT=0
+if [ ! -e /var/run/vita-powerd.inhibit ]; then
+    : > /var/run/vita-powerd.inhibit
+    OWN_INHIBIT=1
+fi
+trap '[ "${OWN_INHIBIT:-0}" = "1" ] && rm -f /var/run/vita-powerd.inhibit' EXIT
+
+emit_progress 5 storage "Mounting target storage (${TARGET_DIR})..."
+mkdir -p /mnt/ux0 /mnt/ur0 "${MOUNT_POINT}"
+if command -v vita-storage >/dev/null 2>&1; then
+    vita-storage mount all >/dev/null 2>&1 || true
+    case "${TARGET_DIR}" in
+        /mnt/ux0*) vita-storage rw ux0 -q 2>/dev/null || true ;;
+        /mnt/ur0*) vita-storage rw ur0 -q 2>/dev/null || true ;;
+    esac
+fi
+
+if ! grep -qs " ${TARGET_DIR} " /proc/mounts; then
+    echo "Error: ${TARGET_DIR} is not mounted." >&2
+    exit 1
+fi
+
+IMG_FILE="${TARGET_DIR}/alpine.img"
+
+if [ -z "${ACTION}" ]; then
+    if [ -f "${IMG_FILE}" ]; then
+        ACTION="upgrade"
+    else
+        ACTION="fresh"
+    fi
+fi
+
+# Action: keep existing Alpine image untouched, only write v2.0 boot.conf
+if [ "${ACTION}" = "keep" ]; then
+    if [ ! -f "${IMG_FILE}" ]; then
+        echo "Error: Cannot keep existing image because ${IMG_FILE} was not found." >&2
+        exit 1
+    fi
+    emit_progress 50 config "Preserving existing Alpine container as-is..."
+    mkdir -p "${TARGET_DIR}/linux"
+    if [ -f "${TARGET_DIR}/linux/boot.conf" ]; then
+        . "${TARGET_DIR}/linux/boot.conf" 2>/dev/null || true
+    fi
+    cat << EOF > "${TARGET_DIR}/linux/boot.conf"
+SETUP_VERSION=2
+BOOT_MODE=${MODE}
+ALPINE_DIR=${TARGET_DIR}
+ALPINE_IMG=${IMG_FILE}
+HOSTNAME=${HOST_NAME}
+DEFAULT_USER=
+ZRAM_MB=${ZRAM_MB}
+SWAP_MB=${SWAP_MB}
+SWAP_FILE=${SWAP_FILE:-}
+EOF
+    touch "${TARGET_DIR}/linux/.setup_done"
+    sync
+    emit_progress 100 config "Kept existing Alpine image as-is!"
+    exit 0
+fi
+
+if [ "${ACTION}" = "fresh" ] && [ -f "${IMG_FILE}" ]; then
+    emit_progress 8 storage "Removing previous alpine.img..."
+    umount -l "${MOUNT_POINT}/dev/pts" "${MOUNT_POINT}/dev" "${MOUNT_POINT}/proc" "${MOUNT_POINT}/sys" "${MOUNT_POINT}/run" "${MOUNT_POINT}/mnt/ux0" "${MOUNT_POINT}/mnt/ur0" 2>/dev/null || true
+    umount -l "${MOUNT_POINT}" 2>/dev/null || true
+    rm -f "${IMG_FILE}"
+fi
+
+if [ ! -f "${IMG_FILE}" ]; then
+        AVAIL_KB=$(df -k -P "${TARGET_DIR}" 2>/dev/null | awk 'NR==2 {print $4}')
+        case "$AVAIL_KB" in
+            ''|*[!0-9]*) AVAIL_KB="" ;;
+        esac
+        if [ -n "$AVAIL_KB" ]; then
+            AVAIL_MB=$(( AVAIL_KB / 1024 ))
+            NEEDED_MB=$(( SIZE_MB + 32 ))
+            if [ "$AVAIL_MB" -lt "$NEEDED_MB" ]; then
+                echo "Error: Insufficient free space on ${TARGET_DIR} (${AVAIL_MB} MB free, need ${NEEDED_MB} MB)." >&2
+                exit 1
+            fi
+        fi
+
+        emit_progress 6 storage "Creating ${SIZE_MB} MB container (0 / ${SIZE_MB} MB)..."
+        exec 3>"${IMG_FILE}"
+        START_TS=$(date +%s 2>/dev/null || echo 0)
+        WRITTEN_MB=0
+        CHUNK_MB=64
+        while [ "${WRITTEN_MB}" -lt "${SIZE_MB}" ]; do
+            REM_MB=$(( SIZE_MB - WRITTEN_MB ))
+            if [ "${REM_MB}" -lt "${CHUNK_MB}" ]; then
+                STEP_MB="${REM_MB}"
+            else
+                STEP_MB="${CHUNK_MB}"
+            fi
+            if [ $(( STEP_MB % 4 )) -eq 0 ]; then
+                if ! dd if=/dev/zero bs=4M count=$(( STEP_MB / 4 )) 2>/dev/null >&3; then
+                    exec 3>&-
+                    rm -f "${IMG_FILE}"
+                    echo "Error: Failed writing ${IMG_FILE} at ${WRITTEN_MB} MB." >&2
+                    exit 1
+                fi
+            else
+                if ! dd if=/dev/zero bs=1M count="${STEP_MB}" 2>/dev/null >&3; then
+                    exec 3>&-
+                    rm -f "${IMG_FILE}"
+                    echo "Error: Failed writing ${IMG_FILE} at ${WRITTEN_MB} MB." >&2
+                    exit 1
+                fi
+            fi
+            WRITTEN_MB=$(( WRITTEN_MB + STEP_MB ))
+            MB_PCT=$(( WRITTEN_MB * 100 / SIZE_MB ))
+            PROG_PCT=$(( 6 + (WRITTEN_MB * 9 / SIZE_MB) ))
+            NOW_TS=$(date +%s 2>/dev/null || echo 0)
+            ELAPSED_TS=$(( NOW_TS - START_TS ))
+            if [ "${ELAPSED_TS}" -ge 1 ]; then
+                RATE=$(( WRITTEN_MB / ELAPSED_TS ))
+                emit_progress "${PROG_PCT}" storage "Creating container: ${WRITTEN_MB} / ${SIZE_MB} MB (${MB_PCT}%, ${RATE} MB/s)"
+            else
+                emit_progress "${PROG_PCT}" storage "Creating container: ${WRITTEN_MB} / ${SIZE_MB} MB (${MB_PCT}%)"
+            fi
+        done
+        exec 3>&-
+
+        emit_progress 16 storage "Formatting ${SIZE_MB} MB filesystem (writing metadata)..."
+        if command -v mkfs.ext4 >/dev/null 2>&1; then
+            mkfs.ext4 -F "${IMG_FILE}"
+        elif command -v mke2fs >/dev/null 2>&1; then
+            mke2fs -F "${IMG_FILE}"
+        else
+            echo "Error: neither mkfs.ext4 nor mke2fs found in PATH." >&2
+            exit 1
+        fi
+        emit_progress 20 storage "Filesystem formatted cleanly."
+else
+    emit_progress 15 storage "Upgrading existing alpine.img container..."
+fi
+
+emit_progress 20 base "Mounting Alpine rootfs..."
+if ! mountpoint -q "${MOUNT_POINT}" 2>/dev/null; then
+    mount -o loop,rw,noatime,nodiratime "${IMG_FILE}" "${MOUNT_POINT}"
+fi
+
+if [ ! -x "${MOUNT_POINT}/bin/busybox" ]; then
+    if [ ! -f "${TARBALL}" ]; then
+        echo "Error: Missing Alpine tarball ${TARBALL}" >&2
+        exit 1
+    fi
+    emit_progress 26 base "Extracting Alpine Linux minirootfs..."
+    zcat "${TARBALL}" | tar -x -C "${MOUNT_POINT}"
+fi
+
+emit_progress 32 base "Configuring hostname, DNS, and repositories..."
+mkdir -p "${MOUNT_POINT}/etc/apk" "${MOUNT_POINT}/proc" "${MOUNT_POINT}/sys" "${MOUNT_POINT}/dev/pts" "${MOUNT_POINT}/run" "${MOUNT_POINT}/mnt/ux0" "${MOUNT_POINT}/mnt/ur0"
+cp -f /etc/resolv.conf "${MOUNT_POINT}/etc/resolv.conf" 2>/dev/null || printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "${MOUNT_POINT}/etc/resolv.conf"
+cat << 'EOF' > "${MOUNT_POINT}/etc/apk/repositories"
+http://dl-cdn.alpinelinux.org/alpine/v3.24/main
+http://dl-cdn.alpinelinux.org/alpine/v3.24/community
+@testing http://dl-cdn.alpinelinux.org/alpine/edge/testing
+EOF
+printf '%s\n' "${HOST_NAME}" > "${MOUNT_POINT}/etc/hostname"
+hostname "${HOST_NAME}" 2>/dev/null || true
+cat << EOF > "${MOUNT_POINT}/etc/hosts"
+127.0.0.1 localhost ${HOST_NAME}
+::1       localhost ${HOST_NAME}
+EOF
+
+for mp in proc sys dev run; do
+    mountpoint -q "${MOUNT_POINT}/${mp}" 2>/dev/null || mount --bind "/${mp}" "${MOUNT_POINT}/${mp}"
+done
+mountpoint -q "${MOUNT_POINT}/dev/pts" 2>/dev/null || mount --bind /dev/pts "${MOUNT_POINT}/dev/pts"
+mountpoint -q "${MOUNT_POINT}/mnt/ux0" 2>/dev/null || mount --bind /mnt/ux0 "${MOUNT_POINT}/mnt/ux0" 2>/dev/null || true
+mountpoint -q "${MOUNT_POINT}/mnt/ur0" 2>/dev/null || mount --bind /mnt/ur0 "${MOUNT_POINT}/mnt/ur0" 2>/dev/null || true
+
+emit_progress 38 gpu "Installing SGX543 GPU drivers and Xorg module..."
+mkdir -p "${MOUNT_POINT}/usr/lib/xorg/modules/drivers" "${MOUNT_POINT}/usr/local/lib" "${MOUNT_POINT}/usr/local/bin" "${MOUNT_POINT}/etc/profile.d"
+if [ -f /usr/share/alpine/vita_drv.so ]; then
+    cp -f /usr/share/alpine/vita_drv.so "${MOUNT_POINT}/usr/lib/xorg/modules/drivers/vita_drv.so"
+    chmod 0755 "${MOUNT_POINT}/usr/lib/xorg/modules/drivers/vita_drv.so"
+fi
+for so in libgbm.so.1 libGLESv2.so.2 libEGL.so.1 libGL.so.1 libGLESv1_CM.so.1; do
+    if [ -f "/usr/share/alpine/${so}" ]; then
+        cp -f "/usr/share/alpine/${so}" "${MOUNT_POINT}/usr/local/lib/${so}"
+        chmod 0755 "${MOUNT_POINT}/usr/local/lib/${so}"
+    fi
+done
+ln -sf libgbm.so.1 "${MOUNT_POINT}/usr/local/lib/libgbm.so"
+ln -sf libGLESv2.so.2 "${MOUNT_POINT}/usr/local/lib/libGLESv2.so"
+ln -sf libEGL.so.1 "${MOUNT_POINT}/usr/local/lib/libEGL.so"
+ln -sf libGL.so.1 "${MOUNT_POINT}/usr/local/lib/libGL.so"
+ln -sf libGLESv1_CM.so.1 "${MOUNT_POINT}/usr/local/lib/libGLESv1_CM.so"
+if [ -f /usr/share/alpine/vita-gl-test ]; then
+    cp -f /usr/share/alpine/vita-gl-test "${MOUNT_POINT}/usr/local/bin/vita-gl-test"
+    chmod 0755 "${MOUNT_POINT}/usr/local/bin/vita-gl-test"
+fi
+printf '/lib:/usr/local/lib:/usr/lib\n' > "${MOUNT_POINT}/etc/ld-musl-armhf.path"
+
+cat << 'EOF' > "${MOUNT_POINT}/etc/profile.d/vita-gpu.sh"
+export LD_LIBRARY_PATH="/usr/local/lib:/usr/lib:/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export SDL_JOYSTICK_DISABLE_UDEV=1
+export SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1
+export SDL_VIDEO_GL_DRIVER=/usr/local/lib/libGL.so.1
+export SDL_VIDEO_EGL_DRIVER=/usr/local/lib/libEGL.so.1
+EOF
+
+emit_progress 43 gpu "Linking Vita hardware control tools..."
+for tool in vita-cpu vita-brightness vita-reboot vita-power vita-gpu vita-drm-test vita-storage vita-swap vita-led; do
+    if [ -x "/usr/bin/${tool}" ]; then
+        cp -f "/usr/bin/${tool}" "${MOUNT_POINT}/usr/local/bin/${tool}" 2>/dev/null || true
+    fi
+done
+
+if [ -n "${USER_NAME}" ] && [ "${USER_NAME}" != "root" ]; then
+    emit_progress 48 account "Creating user '${USER_NAME}' and hardware groups..."
+    for grp in wheel video input audio render netdev plugdev dialout; do
+        grep -q "^${grp}:" "${MOUNT_POINT}/etc/group" 2>/dev/null || chroot "${MOUNT_POINT}" addgroup "${grp}" >/dev/null 2>&1 || true
+    done
+    if ! grep -q "^${USER_NAME}:" "${MOUNT_POINT}/etc/passwd" 2>/dev/null; then
+        chroot "${MOUNT_POINT}" adduser -D -s /bin/sh "${USER_NAME}" >/dev/null 2>&1 || true
+    fi
+    for grp in wheel video input audio render netdev plugdev dialout; do
+        chroot "${MOUNT_POINT}" adduser "${USER_NAME}" "${grp}" >/dev/null 2>&1 || true
+    done
+    if [ -n "${USER_PASS}" ]; then
+        printf '%s:%s\n' "${USER_NAME}" "${USER_PASS}" | chroot "${MOUNT_POINT}" chpasswd 2>/dev/null || true
+    fi
+    mkdir -p "${MOUNT_POINT}/home/${USER_NAME}"
+    chroot "${MOUNT_POINT}" chown -R "${USER_NAME}:${USER_NAME}" "/home/${USER_NAME}" 2>/dev/null || true
+
+    if [ "${ENABLE_SUDO}" = "1" ]; then
+        emit_progress 52 account "Configuring sudoers access for '${USER_NAME}'..."
+        mkdir -p "${MOUNT_POINT}/etc/sudoers.d"
+        printf '%%wheel ALL=(ALL:ALL) ALL\n' > "${MOUNT_POINT}/etc/sudoers.d/wheel"
+        chmod 0440 "${MOUNT_POINT}/etc/sudoers.d/wheel"
+    fi
+fi
+
+emit_progress 56 packages "Checking network connectivity..."
+ONLINE=0
+if ip -4 route show 2>/dev/null | grep -q default; then
+    ONLINE=1
+fi
+
+if [ $ONLINE -eq 1 ]; then
+    emit_progress 60 packages "Updating Alpine apk package index..."
+    chroot "${MOUNT_POINT}" apk update || true
+
+    BASE_PKGS="bash sudo nano curl htop openssh bluez networkmanager-tui"
+    DESKTOP_PKGS="xinit xorg-server xf86-video-fbdev xf86-input-evdev xf86-input-libinput eudev dbus dbus-x11 xfwm4 xfce4-panel xfdesktop xfce4-session xfce4-settings xfce4-whiskermenu-plugin xfce4-terminal thunar xfce4-taskmanager mousepad ristretto matchbox-keyboard yad xprop xdotool font-noto font-dejavu papirus-icon-theme adwaita-icon-theme hicolor-icon-theme shared-mime-info librsvg gdk-pixbuf gtk-update-icon-cache wpa_supplicant mpv xvinfo unzip quakespasm@testing"
+
+    ALL_PKGS="${BASE_PKGS}"
+    if [ "${MODE}" = "desktop" ]; then
+        ALL_PKGS="${ALL_PKGS} ${DESKTOP_PKGS}"
+    fi
+
+    EXTRA_PKGS_LIST=""
+    if [ -n "${EXTRAS}" ]; then
+        for b in $(printf '%s' "${EXTRAS}" | tr ',' ' '); do
+            PKGS=""
+            if [ "${MODE}" = "desktop" ]; then
+                case "$b" in
+                    games)     PKGS="supertux luanti mesa-demos sdl2" ;;
+                    emulators) PKGS="retroarch dosbox-staging moonlight-qt" ;;
+                    browsers)  PKGS="badwolf dillo" ;;
+                    ide)       PKGS="geany git gcc g++ make cmake python3 musl-dev" ;;
+                    creative)  PKGS="gimp mpv ffmpeg" ;;
+                    remote)    PKGS="remmina htop btop fastfetch ncdu" ;;
+                esac
+            else
+                case "$b" in
+                    dev)     PKGS="git gcc g++ make python3 musl-dev" ;;
+                    editors) PKGS="tmux neovim micro vim" ;;
+                    net)     PKGS="nmap tcpdump iperf3 bind-tools jq wget" ;;
+                    monitor) PKGS="htop btop fastfetch ncdu lsof" ;;
+                    vpn)     PKGS="wireguard-tools openssh" ;;
+                    docs)    PKGS="links w3m mandoc man-pages" ;;
+                esac
+            fi
+            [ -n "${PKGS}" ] && EXTRA_PKGS_LIST="${EXTRA_PKGS_LIST} ${PKGS}"
+        done
+    fi
+
+    if [ -n "${EXTRA_PKGS_LIST}" ]; then
+        ALL_PKGS="${ALL_PKGS} ${EXTRA_PKGS_LIST}"
+    fi
+
+    emit_progress 68 packages "Installing Alpine system and selected software (single pass)..."
+    if ! chroot "${MOUNT_POINT}" apk add --no-cache ${ALL_PKGS}; then
+        emit_progress 72 packages "Single-pass fallback: installing core packages..."
+        CORE_PKGS="${BASE_PKGS}"
+        [ "${MODE}" = "desktop" ] && CORE_PKGS="${CORE_PKGS} ${DESKTOP_PKGS}"
+        chroot "${MOUNT_POINT}" apk add --no-cache ${CORE_PKGS} || true
+        if [ -n "${EXTRA_PKGS_LIST}" ]; then
+            emit_progress 80 extras "Installing optional software individually..."
+            for pkg in ${EXTRA_PKGS_LIST}; do
+                chroot "${MOUNT_POINT}" apk add --no-cache "$pkg" || true
+            done
+        fi
+    fi
+
+    if [ -n "${USER_NAME}" ] && [ "${USER_NAME}" != "root" ] && [ -x "${MOUNT_POINT}/bin/bash" ]; then
+        sed -i "s|^\(${USER_NAME}:.*:\)/bin/sh\$|\1/bin/bash|" "${MOUNT_POINT}/etc/passwd" 2>/dev/null || true
+    fi
+    if [ "${ENABLE_SUDO}" = "1" ] && [ -f "${MOUNT_POINT}/etc/sudoers" ]; then
+        if ! grep -q '#includedir /etc/sudoers.d' "${MOUNT_POINT}/etc/sudoers" 2>/dev/null; then
+            printf '\n#includedir /etc/sudoers.d\n' >> "${MOUNT_POINT}/etc/sudoers"
+        fi
+    fi
+
+    if [ "${MODE}" = "desktop" ]; then
+        emit_progress 86 config "Configuring Minimal XFCE4 desktop & MD3 theme..."
+        /usr/bin/alpine-desktop --configure-only --file "${IMG_FILE}" --dir "${TARGET_DIR}"
+    fi
+else
+    if [ "${MODE}" = "desktop" ] && [ "${ACTION}" = "fresh" ]; then
+        echo "Error: Active Wi-Fi connection is required to install Alpine Desktop packages." >&2
+        exit 1
+    fi
+    emit_progress 80 packages "Offline mode: skipping remote apk downloads..."
+fi
+
+emit_progress 91 memory "Configuring ZRAM and swap..."
+if [ -e /sys/block/zram0 ]; then
+    if [ "${ZRAM_MB}" -gt 0 ] 2>/dev/null; then
+        emit_progress 91 memory "Configuring ${ZRAM_MB} MB compressed ZRAM..."
+        swapoff /dev/zram0 2>/dev/null || true
+        echo 1 > /sys/block/zram0/reset 2>/dev/null || true
+        if grep -q "lz4" /sys/block/zram0/comp_algorithm 2>/dev/null; then
+            echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+        fi
+        echo "${ZRAM_MB}M" > /sys/block/zram0/disksize 2>/dev/null || true
+        mkswap /dev/zram0 >/dev/null 2>&1 || true
+        swapon -p 100 /dev/zram0 >/dev/null 2>&1 || true
+        printf '%sM\n' "${ZRAM_MB}" > /etc/vita-zram.conf
+    else
+        emit_progress 91 memory "Disabling ZRAM as configured..."
+        swapoff /dev/zram0 2>/dev/null || true
+        echo 1 > /sys/block/zram0/reset 2>/dev/null || true
+        printf '0M\n' > /etc/vita-zram.conf
+    fi
+fi
+
+SWAP_FILE_PATH=""
+if [ "${SWAP_MB}" -gt 0 ] 2>/dev/null; then
+    CAND_SWAP="${TARGET_DIR}/swapfile"
+    SW_AVAIL_KB=$(df -k -P "${TARGET_DIR}" 2>/dev/null | awk 'NR==2 {print $4}')
+    SW_EXIST_MB=0
+    if [ -f "${CAND_SWAP}" ]; then
+        SW_EXIST_KB=$(du -k "${CAND_SWAP}" 2>/dev/null | awk '{print $1}')
+        SW_EXIST_MB=$(( ${SW_EXIST_KB:-0} / 1024 ))
+    fi
+    SW_AVAIL_MB=$(( ${SW_AVAIL_KB:-0} / 1024 + SW_EXIST_MB ))
+    if [ "${SW_AVAIL_MB}" -ge $(( SWAP_MB + 32 )) ]; then
+        swapoff "${CAND_SWAP}" 2>/dev/null || true
+        emit_progress 92 memory "Creating ${SWAP_MB} MB swapfile (0 / ${SWAP_MB} MB)..."
+        exec 3>"${CAND_SWAP}"
+        SW_WRITTEN=0
+        SW_CHUNK=32
+        SW_OK=1
+        while [ "${SW_WRITTEN}" -lt "${SWAP_MB}" ]; do
+            SW_REM=$(( SWAP_MB - SW_WRITTEN ))
+            if [ "${SW_REM}" -lt "${SW_CHUNK}" ]; then
+                SW_STEP="${SW_REM}"
+            else
+                SW_STEP="${SW_CHUNK}"
+            fi
+            if [ $(( SW_STEP % 4 )) -eq 0 ]; then
+                if ! dd if=/dev/zero bs=4M count=$(( SW_STEP / 4 )) 2>/dev/null >&3; then
+                    SW_OK=0
+                    break
+                fi
+            else
+                if ! dd if=/dev/zero bs=1M count="${SW_STEP}" 2>/dev/null >&3; then
+                    SW_OK=0
+                    break
+                fi
+            fi
+            SW_WRITTEN=$(( SW_WRITTEN + SW_STEP ))
+            SW_PCT=$(( SW_WRITTEN * 100 / SWAP_MB ))
+            SW_PROG=$(( 92 + (SW_WRITTEN * 3 / SWAP_MB) ))
+            emit_progress "${SW_PROG}" memory "Creating swapfile: ${SW_WRITTEN} / ${SWAP_MB} MB (${SW_PCT}%)"
+        done
+        exec 3>&-
+        if [ "${SW_OK}" -eq 1 ]; then
+            chmod 600 "${CAND_SWAP}" 2>/dev/null || true
+            emit_progress 95 memory "Formatting and activating ${SWAP_MB} MB swapfile..."
+            if mkswap "${CAND_SWAP}" >/dev/null 2>&1 && swapon -p 10 "${CAND_SWAP}" >/dev/null 2>&1; then
+                SWAP_FILE_PATH="${CAND_SWAP}"
+                printf '%s\n' "${SWAP_FILE_PATH}" > /etc/vita-swap.conf
+            else
+                echo "Warning: Could not activate swapfile at ${CAND_SWAP}." >&2
+            fi
+        else
+            rm -f "${CAND_SWAP}"
+            echo "Warning: Failed allocating swapfile at ${CAND_SWAP}." >&2
+        fi
+    else
+        echo "Warning: Insufficient free space on ${TARGET_DIR} for ${SWAP_MB} MB swapfile (${SW_AVAIL_MB} MB available)." >&2
+    fi
+else
+    swapoff "${TARGET_DIR}/swapfile" 2>/dev/null || true
+    rm -f /etc/vita-swap.conf
+fi
+
+emit_progress 96 config "Writing boot configuration..."
+mkdir -p "${TARGET_DIR}/linux"
+cat << EOF > "${TARGET_DIR}/linux/boot.conf"
+SETUP_VERSION=2
+BOOT_MODE=${MODE}
+ALPINE_DIR=${TARGET_DIR}
+ALPINE_IMG=${IMG_FILE}
+HOSTNAME=${HOST_NAME}
+DEFAULT_USER=${USER_NAME}
+ZRAM_MB=${ZRAM_MB}
+SWAP_MB=${SWAP_MB}
+SWAP_FILE=${SWAP_FILE_PATH}
+EOF
+printf '%s\n' "${HOST_NAME}" > "${TARGET_DIR}/linux/hostname"
+touch "${TARGET_DIR}/linux/.setup_done"
+sync
+
+umount "${MOUNT_POINT}/mnt/ur0" "${MOUNT_POINT}/mnt/ux0" \
+       "${MOUNT_POINT}/dev/pts" "${MOUNT_POINT}/dev/shm" \
+       "${MOUNT_POINT}/run" "${MOUNT_POINT}/tmp" \
+       "${MOUNT_POINT}/dev" "${MOUNT_POINT}/sys" \
+       "${MOUNT_POINT}/proc" "${MOUNT_POINT}" 2>/dev/null || true
+
+emit_progress 100 config "Installation complete!"
+exit 0

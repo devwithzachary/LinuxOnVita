@@ -1,0 +1,37 @@
+#!/bin/sh
+# /etc/init.d/rcS: Run init scripts quietly while updating vita-splash status
+
+LOG_FILE="/tmp/boot-init.log"
+: > "${LOG_FILE}"
+
+set_splash_msg() {
+    mkdir -p /run
+    printf '%s\n' "$1" > /run/vita-splash.msg
+}
+
+for i in /etc/init.d/S??*; do
+    [ ! -f "$i" ] && continue
+    case "$i" in
+        *.sh) continue ;;
+    esac
+
+    case "$(basename "$i")" in
+        S00mount)      set_splash_msg "Initializing filesystems and ZRAM..." ;;
+        S01splash)     set_splash_msg "Starting LinuxOnVita..." ;;
+        S05vita)       set_splash_msg "Mounting PlayStation Vita storage..." ;;
+        S40bluetoothd) set_splash_msg "Starting Bluetooth stack..." ;;
+        S40input)      set_splash_msg "Initializing controls and touch..." ;;
+        S42powerd)     set_splash_msg "Starting power manager..." ;;
+        S45wifi)       set_splash_msg "Connecting to Wi-Fi..." ;;
+        S50sshd)       set_splash_msg "Starting SSH service..." ;;
+        S60vita-webui) set_splash_msg "Starting web portal..." ;;
+        S99bootlog)    set_splash_msg "Finalizing boot..." ;;
+        *)             set_splash_msg "Starting $(basename "$i")..." ;;
+    esac
+
+    if [ -f /run/vita-splash.verbose ]; then
+        "$i" start 2>&1 | tee -a "${LOG_FILE}"
+    else
+        "$i" start >> "${LOG_FILE}" 2>&1 || true
+    fi
+done

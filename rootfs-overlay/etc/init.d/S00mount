@@ -24,16 +24,25 @@ case "$1" in
 
         # Initialize compressed ZRAM swap device (256MB default or configured in /etc/vita-zram.conf)
         if [ -e /sys/block/zram0 ]; then
-            if grep -q "lz4" /sys/block/zram0/comp_algorithm 2>/dev/null; then
-                echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null || true
-            fi
             ZRAM_SIZE="256M"
             [ -f /etc/vita-zram.conf ] && ZRAM_SIZE=$(cat /etc/vita-zram.conf 2>/dev/null)
             [ -z "$ZRAM_SIZE" ] && ZRAM_SIZE="256M"
-            echo "$ZRAM_SIZE" > /sys/block/zram0/disksize 2>/dev/null || true
-            mkswap /dev/zram0 >/dev/null 2>&1 || true
-            swapon -p 100 /dev/zram0 >/dev/null 2>&1 || true
+            if [ "$ZRAM_SIZE" != "0" ] && [ "$ZRAM_SIZE" != "0M" ]; then
+                if grep -q "lz4" /sys/block/zram0/comp_algorithm 2>/dev/null; then
+                    echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+                fi
+                echo "$ZRAM_SIZE" > /sys/block/zram0/disksize 2>/dev/null || true
+                mkswap /dev/zram0 >/dev/null 2>&1 || true
+                swapon -p 100 /dev/zram0 >/dev/null 2>&1 || true
+            fi
         fi
+
+        # Tune VM for ZRAM and flash storage responsiveness
+        echo 0 > /proc/sys/vm/page-cluster 2>/dev/null || true
+        echo 100 > /proc/sys/vm/swappiness 2>/dev/null || true
+        echo 50 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null || true
+        echo 15 > /proc/sys/vm/dirty_background_ratio 2>/dev/null || true
+        echo 30 > /proc/sys/vm/dirty_ratio 2>/dev/null || true
         ;;
     stop)
         sync 2>/dev/null || true

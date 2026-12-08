@@ -1,0 +1,162 @@
+--- a/src/main.c
++++ b/src/main.c
+@@ -109,9 +109,85 @@
+ 	0x0B, 0x27, 0x13, 0x55, 0x41, 0xD9, 0x2E, 0xC4
+ };
+ 
++#define MD3_SURFACE        RGBA8(0x11, 0x13, 0x18, 0xFF)
++#define MD3_PRIMARY        RGBA8(0x2F, 0x7C, 0xF6, 0xFF)
++#define MD3_TRACK          RGBA8(0x33, 0x35, 0x3C, 0xFF)
++#define MD3_ON_SURFACE     RGBA8(0xE2, 0xE2, 0xE9, 0xFF)
++#define MD3_ON_SURFACE_VAR RGBA8(0xC3, 0xC6, 0xCF, 0xFF)
++#define MD3_ERR_BG         RGBA8(0x93, 0x00, 0x0A, 0xFF)
++
++extern uint8_t msx_font[];
++static char g_last_log[128];
++
++static void splash_draw_char(int x, int y, int scale, uint32_t color, char ch)
++{
++	unsigned char uc = (unsigned char)ch;
++	if (uc < 0x20 || uc > 0x7E)
++		return;
++	const uint8_t *glyph = &msx_font[uc * 8];
++	for (int i = 0; i < 8; i++) {
++		uint8_t bits = glyph[i];
++		for (int j = 0; j < 8; j++) {
++			if (bits & (128 >> j))
++				draw_rectangle(x + j * scale, y + i * scale, scale, scale, color);
++		}
++	}
++}
++
++static void splash_draw_centered(int y, int scale, uint32_t color, const char *s)
++{
++	if (!s || !*s)
++		return;
++	int len = (int)strlen(s);
++	const struct display_config *cfg = display_get_current_config();
++	int w = len * 8 * scale;
++	int x = ((int)cfg->width - w) / 2;
++	if (x < 8)
++		x = 8;
++	for (int i = 0; i < len; i++) {
++		if (x + 8 * scale > (int)cfg->width - 8)
++			break;
++		splash_draw_char(x, y, scale, color, s[i]);
++		x += 8 * scale;
++	}
++}
++
++static void splash_render(int pct, const char *status, int is_error)
++{
++	const struct display_config *cfg = display_get_current_config();
++	int w = (int)cfg->width;
++	int h = (int)cfg->height;
++	int cy = h / 2;
++	int track_w = 340;
++	int track_h = 8;
++	int track_x = (w - track_w) / 2;
++	int track_y = cy + 4;
++
++	if (pct < 0)
++		pct = 0;
++	if (pct > 100)
++		pct = 100;
++
++	draw_fill_screen(MD3_SURFACE);
++	draw_rectangle(w / 2 - 22, cy - 104, 44, 8, is_error ? MD3_ERR_BG : MD3_PRIMARY);
++	splash_draw_centered(cy - 80, 3, MD3_ON_SURFACE, "LinuxOnVita");
++	splash_draw_centered(cy - 42, 2, MD3_ON_SURFACE_VAR, "PlayStation Vita - Linux 6.12");
++
++	draw_rectangle(track_x, track_y, track_w, track_h, MD3_TRACK);
++	if (pct > 0)
++		draw_rectangle(track_x, track_y, (track_w * pct) / 100, track_h, is_error ? MD3_ERR_BG : MD3_PRIMARY);
++
++	if (status && *status)
++		splash_draw_centered(cy + 32, 2, MD3_ON_SURFACE_VAR, status);
++
++	if (is_error) {
++		draw_rectangle(w / 2 - 260, h - 72, 520, 32, MD3_ERR_BG);
++		splash_draw_centered(h - 64, 2, MD3_ON_SURFACE, "Boot Error - Press X to restart");
++	}
++}
++
+ static void LOG(const char *str, ...)
+ {
+-	static int console_y = 200;
+ 	char buf[256];
+ 	va_list argptr;
+ 
+@@ -120,7 +196,13 @@
+ 	va_end(argptr);
+ 
+ 	uart_print(0, buf);
+-	font_draw_string(10, console_y+=20, WHITE, buf);
++
++	size_t n = strlen(buf);
++	while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r'))
++		buf[--n] = '\0';
++	if (buf[0]) {
++		snprintf(g_last_log, sizeof(g_last_log), "%s", buf);
++	}
+ }
+ 
+ static void cpu123_wait(unsigned int cpu_id)
+@@ -213,11 +295,11 @@
+ 
+ 	cdram_enable();
+ 
+-	/* Clear entire framebuffer in CDRAM to solid black (0xFF000000) to erase
++	/* Clear entire framebuffer in CDRAM to MD3 surface color to erase
+ 	 * any leftover graphics from LiveArea or installer app */
+ 	volatile uint32_t *fb = (volatile uint32_t *)0x20000000;
+ 	for (uint32_t i = 0; i < (1280 * 720); i++)
+-		fb[i] = 0xFF000000;
++		fb[i] = MD3_SURFACE;
+ 
+ 	i2c_init_bus(1);
+ 	syscon_init();
+@@ -234,12 +316,14 @@
+ 		display_init(DISPLAY_TYPE_OLED);
+ 
+ 	LOG("Vita baremetal Linux loader started!\n");
++	splash_render(25, "Preparing Linux kernel...", 0);
+ 
+ 	struct prestaged_boot_info *pre = (struct prestaged_boot_info *)PRESTAGED_BOOT_INFO_ADDR;
+ 	if (pre->magic == PRESTAGED_BOOT_MAGIC && pre->zimage_paddr != 0 && pre->zimage_size > 0) {
+ 		uint32_t dtb_stage = 0;
+ 
+ 		LOG("Pre-staged Linux kernel detected (v%u)!\n", pre->version);
++		splash_render(60, "Loading kernel into memory...", 0);
+ 
+ 		/*
+ 		 * Stage DTB out of DRAM first (into unused Scratchpad SRAM or
+@@ -319,6 +403,7 @@
+ 		}
+ 
+ 		LOG("Jumping to Linux!\n");
++		splash_render(100, "Starting Linux 6.12 kernel...", 0);
+ 		asm volatile("dsb\n\tisb" ::: "memory");
+ 		((void (*)(int, int, uintptr_t))LINUX_LOAD_ADDR)(0, 0, DTB_LOAD_ADDR);
+ 
+@@ -343,6 +428,7 @@
+ 	}
+ 
+ 	LOG("Memory card mounted!\n");
++	splash_render(60, "Loading kernel into memory...", 0);
+ 
+ 	res = file_load_log(ZIMAGE, LINUX_LOAD_ADDR);
+ 	if (res != FR_OK)
+@@ -367,10 +453,12 @@
+ 	}
+ 
+ 	LOG("Jumping to Linux!\n");
++	splash_render(100, "Starting Linux 6.12 kernel...", 0);
+ 
+ 	((void (*)(int, int, uintptr_t))LINUX_LOAD_ADDR)(0, 0, DTB_LOAD_ADDR);
+ 
+ fatal_error:
++	splash_render(0, g_last_log[0] ? g_last_log : "Boot failed", 1);
+ 	LOG("\nPress X to restart.\n");
+ 
+ 	while (1) {

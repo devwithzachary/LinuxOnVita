@@ -1,0 +1,281 @@
+--- a/arch/arm/boot/dts/vita.dtsi
++++ b/arch/arm/boot/dts/vita.dtsi
+@@ -103,10 +103,10 @@
+ 		      <0x1a000100 0x1000>;
+ 	};
+ 
+-	cpu_clk: cpu-clock {
+-		compatible = "fixed-clock";
++	cpu_clk: cpu-clock@e3103000 {
++		compatible = "vita,cpu-clk";
++		reg = <0xe3103000 0x10>;
+ 		#clock-cells = <0>;
+-		clock-frequency = <444000000>;
+ 		clock-output-names = "cpu_clk";
+ 	};
+ 
+@@ -135,11 +135,13 @@
+ 		};
+ 	};
+ 
+-	refclk144mhz: refclk144mhz {
+-		compatible = "fixed-clock";
++	periph_clk: periph-clock {
++		compatible = "fixed-factor-clock";
+ 		#clock-cells = <0>;
+-		clock-frequency = <144000000>;
+-		clock-output-names = "refclk144mhz";
++		clocks = <&cpu_clk>;
++		clock-mult = <1>;
++		clock-div = <2>;
++		clock-output-names = "periph_clk";
+ 	};
+ 
+ 	soc {
+@@ -230,14 +232,14 @@
+ 			compatible = "arm,cortex-a9-global-timer";
+ 			reg = <0x1a000200 0x100>;
+ 			interrupts = <GIC_PPI 11 (GIC_CPU_MASK_RAW(0xF) | IRQ_TYPE_EDGE_RISING)>;
+-			clocks = <&refclk144mhz>;
++			clocks = <&periph_clk>;
+ 		};
+ 
+ 		local_timer@1a000600 {
+ 			compatible = "arm,cortex-a9-twd-timer";
+ 			reg = <0x1a000600 0x100>;
+ 			interrupts = <GIC_PPI 13 (GIC_CPU_MASK_RAW(0xF) | IRQ_TYPE_EDGE_RISING)>;
+-			clocks = <&refclk144mhz>;
++			clocks = <&periph_clk>;
+ 		};
+ 
+ 		gpio0: gpio@e20a0000 {
+--- a/drivers/clk/Makefile
++++ b/drivers/clk/Makefile
+@@ -84,6 +84,7 @@
+ obj-$(CONFIG_CLK_TWL6040)		+= clk-twl6040.o
+ obj-$(CONFIG_CLK_TWL)			+= clk-twl.o
+ obj-$(CONFIG_ARCH_VT8500)		+= clk-vt8500.o
++obj-$(CONFIG_ARCH_VITA)			+= clk-vita.o
+ obj-$(CONFIG_COMMON_CLK_RS9_PCIE)	+= clk-renesas-pcie.o
+ obj-$(CONFIG_COMMON_CLK_SI521XX)	+= clk-si521xx.o
+ obj-$(CONFIG_COMMON_CLK_VC3)		+= clk-versaclock3.o
+--- /dev/null
++++ b/drivers/clk/clk-vita.c
+@@ -0,0 +1,133 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * PlayStation Vita SoC (CXD5441GG) CPU Clock Provider
++ *
++ * Exposes the Pervasive BaseClk ARM CPU clock (0xE3103000) to the
++ * Common Clock Framework so periph_clk (cpu_clk / 2) and ARM Cortex-A9
++ * global/local timers receive rate-change notifications across CPUFreq steps.
++ */
++
++#include <linux/clk-provider.h>
++#include <linux/io.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
++#include <linux/slab.h>
++
++#define VITA_BASECLK_ARM_MULT_OFFSET	0x000
++#define VITA_BASECLK_ARM_DIV_OFFSET	0x004
++#define VITA_CPU_CLK_UNIT_HZ		27777778UL
++
++struct vita_cpu_clk {
++	struct clk_hw hw;
++	void __iomem *base;
++};
++
++#define to_vita_cpu_clk(_hw) container_of(_hw, struct vita_cpu_clk, hw)
++
++static unsigned long vita_mult_to_rate(u32 mult)
++{
++	switch (mult & 0x1F) {
++	case 4:
++		return 4UL * VITA_CPU_CLK_UNIT_HZ;
++	case 5:
++		return 6UL * VITA_CPU_CLK_UNIT_HZ;
++	case 6:
++		return 8UL * VITA_CPU_CLK_UNIT_HZ;
++	case 7:
++	case 10:
++		return 12UL * VITA_CPU_CLK_UNIT_HZ;
++	case 8:
++	case 14:
++		return 16UL * VITA_CPU_CLK_UNIT_HZ;
++	case 9:
++		return 18UL * VITA_CPU_CLK_UNIT_HZ;
++	default:
++		return 12UL * VITA_CPU_CLK_UNIT_HZ;
++	}
++}
++
++static u32 vita_rate_to_mult(unsigned long rate)
++{
++	if (rate <= 138000000UL)
++		return 4;
++	if (rate <= 194000000UL)
++		return 5;
++	if (rate <= 277000000UL)
++		return 6;
++	if (rate <= 388000000UL)
++		return 7;
++	return 8;
++}
++
++static unsigned long vita_cpu_clk_recalc_rate(struct clk_hw *hw,
++					      unsigned long parent_rate)
++{
++	struct vita_cpu_clk *vclk = to_vita_cpu_clk(hw);
++	u32 mult = readl(vclk->base + VITA_BASECLK_ARM_MULT_OFFSET) & 0x1F;
++
++	return vita_mult_to_rate(mult);
++}
++
++static long vita_cpu_clk_round_rate(struct clk_hw *hw, unsigned long rate,
++				    unsigned long *parent_rate)
++{
++	return (long)vita_mult_to_rate(vita_rate_to_mult(rate));
++}
++
++static int vita_cpu_clk_set_rate(struct clk_hw *hw, unsigned long rate,
++				 unsigned long parent_rate)
++{
++	struct vita_cpu_clk *vclk = to_vita_cpu_clk(hw);
++	u32 mult = vita_rate_to_mult(rate);
++
++	writel(mult, vclk->base + VITA_BASECLK_ARM_MULT_OFFSET);
++	writeb(0, vclk->base + VITA_BASECLK_ARM_DIV_OFFSET);
++	readl(vclk->base + VITA_BASECLK_ARM_MULT_OFFSET);
++
++	return 0;
++}
++
++static const struct clk_ops vita_cpu_clk_ops = {
++	.recalc_rate = vita_cpu_clk_recalc_rate,
++	.round_rate = vita_cpu_clk_round_rate,
++	.set_rate = vita_cpu_clk_set_rate,
++};
++
++static void __init vita_of_cpu_clk_init(struct device_node *node)
++{
++	struct vita_cpu_clk *vclk;
++	struct clk_init_data init = {};
++	const char *name = node->name;
++	int ret;
++
++	vclk = kzalloc(sizeof(*vclk), GFP_KERNEL);
++	if (!vclk)
++		return;
++
++	vclk->base = of_iomap(node, 0);
++	if (!vclk->base) {
++		pr_err("%pOF: failed to map BaseClk registers\n", node);
++		kfree(vclk);
++		return;
++	}
++
++	of_property_read_string(node, "clock-output-names", &name);
++	init.name = name;
++	init.ops = &vita_cpu_clk_ops;
++	init.flags = CLK_IS_CRITICAL;
++	init.num_parents = 0;
++
++	vclk->hw.init = &init;
++	ret = clk_hw_register(NULL, &vclk->hw);
++	if (ret) {
++		pr_err("%pOF: failed to register cpu_clk: %d\n", node, ret);
++		iounmap(vclk->base);
++		kfree(vclk);
++		return;
++	}
++
++	of_clk_add_hw_provider(node, of_clk_hw_simple_get, &vclk->hw);
++	pr_info("vita-clk: %s initialized at %lu Hz\n",
++		name, clk_hw_get_rate(&vclk->hw));
++}
++CLK_OF_DECLARE(vita_cpu_clk, "vita,cpu-clk", vita_of_cpu_clk_init);
+--- a/drivers/cpufreq/vita-cpufreq.c
++++ b/drivers/cpufreq/vita-cpufreq.c
+@@ -9,6 +9,7 @@
+ 
+ #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+ 
++#include <linux/clk.h>
+ #include <linux/cpufreq.h>
+ #include <linux/init.h>
+ #include <linux/io.h>
+@@ -25,6 +26,7 @@
+ #define TRANSITION_LATENCY_NS		50000 /* 50 microseconds */
+ 
+ static void __iomem *vita_baseclk_base;
++static struct clk *vita_cpu_clk;
+ 
+ /*
+  * PS Vita BaseClk Core Multiplier Register (0xE3103000):
+@@ -80,6 +82,10 @@
+ {
+ 	u32 mult = vita_freq_table[index].driver_data;
+ 
++	if (!IS_ERR_OR_NULL(vita_cpu_clk))
++		return clk_set_rate(vita_cpu_clk,
++				    vita_freq_table[index].frequency * 1000UL);
++
+ 	if (!vita_baseclk_base)
+ 		return -ENODEV;
+ 
+@@ -127,6 +133,7 @@
+ 
+ static int __init vita_cpufreq_driver_init(void)
+ {
++	struct device_node *cpu_np;
+ 	int ret;
+ 
+ 	if (!of_machine_is_compatible("vita,vita"))
+@@ -139,14 +146,31 @@
+ 		return -ENOMEM;
+ 	}
+ 
+-	/* Initialize hardware clock directly to 444 MHz high-performance mode (value 8 = x16) */
+-	writel(8, vita_baseclk_base + VITA_BASECLK_ARM_MULT_OFFSET);
+-	writeb(0, vita_baseclk_base + VITA_BASECLK_ARM_DIV_OFFSET);
+-	readl(vita_baseclk_base + VITA_BASECLK_ARM_MULT_OFFSET);
++	cpu_np = of_get_cpu_node(0, NULL);
++	if (cpu_np) {
++		vita_cpu_clk = of_clk_get(cpu_np, 0);
++		of_node_put(cpu_np);
++	}
++
++	/* Initialize hardware clock to 444 MHz high-performance mode via CCF */
++	if (!IS_ERR_OR_NULL(vita_cpu_clk)) {
++		ret = clk_set_rate(vita_cpu_clk, 444000000UL);
++		if (ret)
++			pr_warn("Failed to set initial 444 MHz CPU clock via CCF: %d\n", ret);
++	} else {
++		vita_cpu_clk = NULL;
++		writel(8, vita_baseclk_base + VITA_BASECLK_ARM_MULT_OFFSET);
++		writeb(0, vita_baseclk_base + VITA_BASECLK_ARM_DIV_OFFSET);
++		readl(vita_baseclk_base + VITA_BASECLK_ARM_MULT_OFFSET);
++	}
+ 
+ 	ret = cpufreq_register_driver(&vita_cpufreq_driver);
+ 	if (ret) {
+ 		pr_err("Failed to register cpufreq driver: %d\n", ret);
++		if (vita_cpu_clk) {
++			clk_put(vita_cpu_clk);
++			vita_cpu_clk = NULL;
++		}
+ 		iounmap(vita_baseclk_base);
+ 		vita_baseclk_base = NULL;
+ 		return ret;
+@@ -160,6 +184,10 @@
+ static void __exit vita_cpufreq_driver_exit(void)
+ {
+ 	cpufreq_unregister_driver(&vita_cpufreq_driver);
++	if (vita_cpu_clk) {
++		clk_put(vita_cpu_clk);
++		vita_cpu_clk = NULL;
++	}
+ 	if (vita_baseclk_base) {
+ 		iounmap(vita_baseclk_base);
+ 		vita_baseclk_base = NULL;

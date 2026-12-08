@@ -51,6 +51,8 @@ tools/vita-gui/vita-reboot-gui
 tools/vita-gui/vita-welcome-gui
 tools/vita-gui/vita-gpu-gui
 tools/vita-drm-test/vita-drm-test
+tools/vita-installer/vita-installer
+tools/vita-splash/vita-splash
 tools/vita-sgx-probe/*.ko
 tools/vita-sgx-probe/*.mod
 tools/vita-sgx-probe/*.mod.c
@@ -69,6 +71,8 @@ rootfs-overlay/usr/bin/vita-reboot-gui
 rootfs-overlay/usr/bin/vita-welcome-gui
 rootfs-overlay/usr/bin/vita-gpu-gui
 rootfs-overlay/usr/bin/vita-drm-test
+rootfs-overlay/usr/bin/vita-installer
+rootfs-overlay/usr/bin/vita-splash
 rootfs-overlay/lib/
 tools/**/*.map
 

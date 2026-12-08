@@ -25,8 +25,17 @@ start)
     fi
 
     if [ -x /usr/bin/fbkeyboard ]; then
-        /usr/bin/fbkeyboard > /tmp/fbkeyboard.log 2>&1 &
-        echo "fbkeyboard started."
+        START_FBKB=0
+        for cfg in /mnt/ux0/linux/boot.conf /mnt/ur0/linux/boot.conf; do
+            if [ -f "$cfg" ] && grep -q '^BOOT_MODE=cli' "$cfg" 2>/dev/null; then
+                START_FBKB=1
+                break
+            fi
+        done
+        if [ "$START_FBKB" -eq 1 ]; then
+            /usr/bin/fbkeyboard > /tmp/fbkeyboard.log 2>&1 &
+            echo "fbkeyboard started (CLI mode)."
+        fi
     fi
     ;;
 stop)
