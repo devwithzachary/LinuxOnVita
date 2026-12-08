@@ -415,59 +415,540 @@ static int copy_file(const char *src_path, const char *dst_path, int overwrite) 
   return 0;
 }
 
-static int install_linux_files_to_mount(const char *mount) {
-  char linux_dir[64];
-  snprintf(linux_dir, sizeof(linux_dir), "%slinux", mount);
-  sceIoMkdir(linux_dir, 0777);
+static void detect_console_hardware(char *model_out, size_t model_len,
+                                    char *dtb_out, size_t dtb_len,
+                                    char *fw_out, size_t fw_len,
+                                    int *fw_ok) {
+  SceKernelFwInfo fw;
+  memset(&fw, 0, sizeof(fw));
+  fw.size = sizeof(fw);
+  if (_vshSblGetSystemSwVersion(&fw) >= 0) {
+    snprintf(fw_out, fw_len, "%s", fw.versionString);
+    *fw_ok = (strstr(fw.versionString, "3.60") != NULL ||
+              strstr(fw.versionString, "3.65") != NULL ||
+              fw.version == 0x03600000 || fw.version == 0x03650000);
+  } else {
+    snprintf(fw_out, fw_len, "Unknown");
+    *fw_ok = 0;
+  }
 
-  int num_files = sizeof(g_bundle_files) / sizeof(g_bundle_files[0]);
-  int success_count = 0;
-  int error_count = 0;
+  int is_dolce = vshSblAimgrIsDolce();
+  int is_mc_emu = vshSysconIsMCEmuCapable();
+  int has_wwan = vshSysconHasWWAN();
 
-  for (int i = 0; i < num_files; i++) {
-    char src[256];
-    char dst[256];
-    snprintf(src, sizeof(src), "app0:data/%s", g_bundle_files[i].src_rel);
-    snprintf(dst, sizeof(dst), "%slinux/%s", mount, g_bundle_files[i].dst_rel);
+  if (is_dolce) {
+    snprintf(model_out, model_len, "PlayStation TV (VTE-1000)");
+    snprintf(dtb_out, dtb_len, "pstv.dtb");
+  } else if (is_mc_emu) {
+    snprintf(model_out, model_len, "PS Vita 2000 (Slim LCD)");
+    snprintf(dtb_out, dtb_len, "vita2000.dtb");
+  } else {
+    snprintf(model_out, model_len,
+             has_wwan ? "PS Vita 1000 (3G/Wi-Fi OLED)" : "PS Vita 1000 (Wi-Fi OLED)");
+    snprintf(dtb_out, dtb_len, "vita1000.dtb");
+  }
+}
 
-    char label_buf[256];
-    snprintf(label_buf, sizeof(label_buf), "Writing: %s", g_bundle_files[i].dst_rel);
-    float prog = (float)i / (float)num_files;
-    draw_progress_modal("INSTALLING LINUX FILES", label_buf, prog, "Copying assets to target partition...", NULL);
+static void draw_wizard_chrome(int step, const char *subtitle, int show_dash_btn, const GuiRect *r_dash) {
+  static const char *const step_labels[4] = {"Hardware", "Storage", "Install", "Finish"};
 
-    int res = copy_file(src, dst, g_bundle_files[i].overwrite_if_exists);
-    if (res == 0) {
-      success_count++;
+  gui_clear_screen();
+
+  /* M3 Top App Bar */
+  gui_draw_rect(0, 0, SCREEN_W, 64, MD3_DARK_SURFACE_CONTAINER_LOW);
+  gui_draw_rect(0, 64, SCREEN_W, 1, MD3_DARK_OUTLINE_VARIANT);
+  gui_draw_rounded_rect(20, 18, 6, 28, 3, MD3_DARK_PRIMARY);
+  gui_draw_md3_text(36, 9, "LinuxOnVita Setup", MD3_DARK_ON_SURFACE, MD3_FONT_TITLE_LG);
+  int title_w = gui_measure_md3_text(MD3_FONT_TITLE_LG, "LinuxOnVita Setup");
+  gui_draw_md3_chip(36 + title_w + 12, 13, CURRENT_APP_VERSION, MD3_DARK_PRIMARY_CONTAINER, MD3_DARK_ON_PRIMARY_CONTAINER, MD3_RGBA(0, 0, 0, 0));
+
+  char sub_buf[128];
+  snprintf(sub_buf, sizeof(sub_buf), "Step %d of 4 - %s", step + 1, subtitle ? subtitle : "");
+  gui_draw_md3_text(36, 41, sub_buf, MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
+
+  if (show_dash_btn && r_dash) {
+    gui_draw_md3_button(r_dash, "Dashboard", NULL, "START", MD3_BTN_COMPACT_TONAL, 0);
+  }
+
+  gui_draw_md3_stepper(76, step_labels, 4, step);
+}
+
+static void wait_ctrl_release(void) {
+  SceCtrlData pad;
+  GuiTouchState ts;
+  memset(&ts, 0, sizeof(ts));
+  while (1) {
+    sceCtrlPeekBufferPositive(0, &pad, 1);
+    gui_touch_poll(&ts);
+    if (!pad.buttons && !ts.is_down) break;
+    gui_wait_vblank();
+  }
+}
+
+typedef enum {
+  WIZ_FSTATE_PENDING = 0,
+  WIZ_FSTATE_WRITING,
+  WIZ_FSTATE_DONE,
+  WIZ_FSTATE_KEPT,
+  WIZ_FSTATE_ERROR
+} WizFileState;
+
+static void draw_wizard_install_step(const char *mount, int cur_idx, int total, float progress,
+                                     const char *cur_label, const WizFileState *states) {
+  GuiRect r_dash = {780, 14, 160, 36};
+  draw_wizard_chrome(2, "Installing Linux Files", 0, &r_dash);
+
+  /* Progress Header Card */
+  GuiRect r_prog = {24, 136, 912, 86};
+  gui_draw_md3_card(&r_prog, MD3_RADIUS_LG, MD3_DARK_SURFACE_CONTAINER, MD3_DARK_OUTLINE_VARIANT, 1);
+
+  char hdr_buf[128];
+  snprintf(hdr_buf, sizeof(hdr_buf), "Installing Linux 6.12 to %slinux/", mount);
+  gui_draw_md3_text(42, 148, hdr_buf, MD3_DARK_ON_SURFACE, MD3_FONT_TITLE_MD);
+
+  char pct_buf[16];
+  int pct = (int)(progress * 100.0f + 0.5f);
+  if (pct > 100) pct = 100;
+  snprintf(pct_buf, sizeof(pct_buf), "%d%%", pct);
+  gui_draw_md3_text_right(918, 148, pct_buf, MD3_DARK_PRIMARY, MD3_FONT_TITLE_MD);
+
+  gui_draw_md3_text_clipped(42, 174, 860, cur_label ? cur_label : "Preparing transfer...", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_BODY_MD);
+  gui_draw_md3_progress_bar(42, 200, 876, 10, progress, MD3_DARK_SURFACE_CONTAINER_LOWEST, MD3_DARK_PRIMARY);
+
+  /* Live File Checklist Card */
+  GuiRect r_list = {24, 234, 912, 202};
+  gui_draw_md3_card(&r_list, MD3_RADIUS_LG, MD3_DARK_SURFACE_CONTAINER, MD3_DARK_OUTLINE_VARIANT, 1);
+  gui_draw_md3_text(42, 246, "ASSET TRANSFER STATUS", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
+
+  int cols = 2;
+  int rows = (total + 1) / cols;
+  for (int i = 0; i < total; i++) {
+    int col = i / rows;
+    int row = i % rows;
+    int cell_x = 42 + col * 448;
+    int cell_y = 272 + row * 31;
+
+    gui_draw_md3_text_clipped(cell_x, cell_y + 2, 310, g_bundle_files[i].dst_rel, MD3_DARK_ON_SURFACE, MD3_FONT_MONO_SM);
+
+    const char *st_text = "Pending";
+    uint32_t st_bg = MD3_DARK_SURFACE_CONTAINER_HIGHEST;
+    uint32_t st_fg = MD3_DARK_ON_SURFACE_VARIANT;
+    if (states[i] == WIZ_FSTATE_WRITING || i == cur_idx) {
+      st_text = "Writing";
+      st_bg = MD3_DARK_PRIMARY_CONTAINER;
+      st_fg = MD3_DARK_ON_PRIMARY_CONTAINER;
+    } else if (states[i] == WIZ_FSTATE_DONE) {
+      st_text = "Done";
+      st_bg = MD3_DARK_TERTIARY_CONTAINER;
+      st_fg = MD3_DARK_ON_TERTIARY_CONTAINER;
+    } else if (states[i] == WIZ_FSTATE_KEPT) {
+      st_text = "Kept";
+      st_bg = MD3_DARK_SECONDARY_CONTAINER;
+      st_fg = MD3_DARK_ON_SECONDARY_CONTAINER;
+    } else if (states[i] == WIZ_FSTATE_ERROR) {
+      st_text = "Error";
+      st_bg = MD3_DARK_ERROR_CONTAINER;
+      st_fg = MD3_DARK_ON_ERROR_CONTAINER;
+    }
+
+    gui_draw_md3_chip_right(cell_x + 428, cell_y, st_text, st_bg, st_fg, MD3_RGBA(0, 0, 0, 0));
+  }
+
+  gui_draw_md3_text_centered(SCREEN_W / 2, 478, "Copying Linux kernel, device trees, and baremetal loaders. Please do not power off.", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_BODY_MD);
+  gui_swap_buffers();
+}
+
+/* Returns 1 if user selects Boot Linux Now on completion, 0 to return to launcher */
+static int run_install_wizard(int is_first_run) {
+  int step = 0;
+  int last_copied = 0;
+  int last_kept = 0;
+  int last_errors = 0;
+  int needs_redraw = 1;
+
+  GuiRect r_dash = {780, 14, 160, 36};
+  GuiRect r_prev = {24, 452, 232, 70};
+  GuiRect r_next = {656, 452, 280, 70};
+
+  char model_str[64], dtb_str[32], fw_str[32];
+  int fw_ok = 0;
+  detect_console_hardware(model_str, sizeof(model_str), dtb_str, sizeof(dtb_str), fw_str, sizeof(fw_str), &fw_ok);
+  int bundled_ok = are_bundled_files_present();
+
+  wait_ctrl_release();
+
+  while (1) {
+    if (step == 2) {
+      /* Step 3 of 4: Live Asset Installation */
+      const char *mount = g_mounts[g_selected_mount_idx].name;
+      char linux_dir[64];
+      snprintf(linux_dir, sizeof(linux_dir), "%slinux", mount);
+      sceIoMkdir(linux_dir, 0777);
+
+      int num_files = (int)(sizeof(g_bundle_files) / sizeof(g_bundle_files[0]));
+      WizFileState states[16];
+      for (int i = 0; i < num_files && i < 16; i++) {
+        states[i] = WIZ_FSTATE_PENDING;
+      }
+
+      last_copied = 0;
+      last_kept = 0;
+      last_errors = 0;
+
+      for (int i = 0; i < num_files; i++) {
+        char src[256], dst[256], lbl[128];
+        snprintf(src, sizeof(src), "app0:data/%s", g_bundle_files[i].src_rel);
+        snprintf(dst, sizeof(dst), "%slinux/%s", mount, g_bundle_files[i].dst_rel);
+
+        if (!g_bundle_files[i].overwrite_if_exists && file_exists(dst)) {
+          states[i] = WIZ_FSTATE_KEPT;
+          last_kept++;
+          snprintf(lbl, sizeof(lbl), "Preserved existing %s", g_bundle_files[i].dst_rel);
+          draw_wizard_install_step(mount, -1, num_files, (float)(i + 1) / (float)num_files, lbl, states);
+          sceKernelDelayThread(80 * 1000);
+          continue;
+        }
+
+        states[i] = WIZ_FSTATE_WRITING;
+        snprintf(lbl, sizeof(lbl), "Writing %s (%d of %d)...", g_bundle_files[i].dst_rel, i + 1, num_files);
+        draw_wizard_install_step(mount, i, num_files, (float)i / (float)num_files, lbl, states);
+
+        int res = copy_file(src, dst, g_bundle_files[i].overwrite_if_exists);
+        if (res == 0) {
+          states[i] = WIZ_FSTATE_DONE;
+          last_copied++;
+        } else {
+          states[i] = WIZ_FSTATE_ERROR;
+          if (g_bundle_files[i].is_mandatory) {
+            last_errors++;
+          }
+        }
+        draw_wizard_install_step(mount, -1, num_files, (float)(i + 1) / (float)num_files, lbl, states);
+      }
+
+      /* Sync loaders to ux0: for fallback compatibility */
+      if (strcmp(mount, "ux0:") != 0 && dir_exists("ux0:")) {
+        sceIoMkdir("ux0:linux", 0777);
+        copy_file("app0:data/baremetal-loader.skprx", "ux0:linux/baremetal-loader.skprx", 1);
+        copy_file("app0:data/baremetal-loader_360.skprx", "ux0:linux/baremetal-loader_360.skprx", 1);
+        copy_file("app0:data/payload.bin", "ux0:linux/payload.bin", 1);
+      }
+
+      sceIoSync("ux0:", 0);
+      sceIoSync("ur0:", 0);
+      sceKernelDelayThread(350 * 1000);
+
+      step = 3;
+      needs_redraw = 1;
+      wait_ctrl_release();
+      continue;
+    }
+
+    if (needs_redraw) {
+      if (step == 0) {
+        draw_wizard_chrome(0, "Hardware & Environment Check", 1, &r_dash);
+
+        GuiRect r_left = {24, 136, 444, 300};
+        gui_draw_md3_card(&r_left, MD3_RADIUS_LG, MD3_DARK_SURFACE_CONTAINER, MD3_DARK_OUTLINE_VARIANT, 1);
+        gui_draw_md3_text(44, 154, is_first_run ? "Welcome to LinuxOnVita" : "Guided Setup Wizard", MD3_DARK_ON_SURFACE, MD3_FONT_TITLE_MD);
+        gui_draw_md3_text(44, 186, "This setup copies the Linux 6.12 kernel, calibrated", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_BODY_MD);
+        gui_draw_md3_text(44, 208, "device trees, and baremetal bootloader to storage.", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_BODY_MD);
+
+        GuiRect r_note = {44, 244, 404, 84};
+        gui_draw_md3_card(&r_note, MD3_RADIUS_MD, MD3_DARK_SURFACE_CONTAINER_HIGH, MD3_DARK_OUTLINE_VARIANT, 1);
+        gui_draw_md3_text(60, 256, "Non-Destructive Installation", MD3_DARK_PRIMARY, MD3_FONT_LABEL_LG);
+        gui_draw_md3_text(60, 280, "Your PS Vita firmware, games, saves, and plugins", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_BODY_MD);
+        gui_draw_md3_text(60, 300, "remain completely untouched on VitaOS.", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_BODY_MD);
+
+        gui_draw_md3_text(44, 348, "1. Verify console hardware and bundled assets", MD3_DARK_ON_SURFACE, MD3_FONT_BODY_MD);
+        gui_draw_md3_text(44, 372, "2. Choose target storage (SD2Vita or Internal)", MD3_DARK_ON_SURFACE, MD3_FONT_BODY_MD);
+        gui_draw_md3_text(44, 396, "3. Install files and boot straight into Linux", MD3_DARK_ON_SURFACE, MD3_FONT_BODY_MD);
+
+        GuiRect r_right = {484, 136, 452, 300};
+        gui_draw_md3_card(&r_right, MD3_RADIUS_LG, MD3_DARK_SURFACE_CONTAINER, MD3_DARK_OUTLINE_VARIANT, 1);
+        gui_draw_md3_text(504, 154, "SYSTEM VERIFICATION", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
+
+        struct {
+          const char *title;
+          const char *value;
+          const char *chip;
+          uint32_t bg;
+          uint32_t fg;
+        } hw_rows[4] = {
+          {"Console Model", model_str, "Verified", MD3_DARK_TERTIARY_CONTAINER, MD3_DARK_ON_TERTIARY_CONTAINER},
+          {"System Firmware", fw_str, fw_ok ? "Supported" : "Check",
+            fw_ok ? MD3_DARK_TERTIARY_CONTAINER : MD3_DARK_WARNING_CONTAINER,
+            fw_ok ? MD3_DARK_ON_TERTIARY_CONTAINER : MD3_DARK_ON_WARNING_CONTAINER},
+          {"Device Tree Match", dtb_str, "Matched", MD3_DARK_PRIMARY_CONTAINER, MD3_DARK_ON_PRIMARY_CONTAINER},
+          {"Bundled Linux 6.12", bundled_ok ? "Kernel & Loaders Ready" : "Missing in app0:data/",
+            bundled_ok ? "Ready" : "Missing",
+            bundled_ok ? MD3_DARK_TERTIARY_CONTAINER : MD3_DARK_ERROR_CONTAINER,
+            bundled_ok ? MD3_DARK_ON_TERTIARY_CONTAINER : MD3_DARK_ON_ERROR_CONTAINER}
+        };
+
+        for (int r = 0; r < 4; r++) {
+          int ry = 184 + r * 60;
+          gui_draw_md3_text(504, ry, hw_rows[r].title, MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
+          gui_draw_md3_text_clipped(504, ry + 18, 300, hw_rows[r].value, MD3_DARK_ON_SURFACE, MD3_FONT_BODY_MD);
+          gui_draw_md3_chip_right(916, ry + 8, hw_rows[r].chip, hw_rows[r].bg, hw_rows[r].fg, MD3_RGBA(0, 0, 0, 0));
+          if (r < 3) {
+            gui_draw_rect(504, ry + 48, 412, 1, MD3_DARK_OUTLINE_VARIANT);
+          }
+        }
+
+        gui_draw_md3_button(&r_prev, "Open Launcher", "Skip to dashboard", "O", MD3_BTN_OUTLINED, 0);
+        gui_draw_md3_button(&r_next, "Continue", "Select storage target", "X",
+                            bundled_ok ? MD3_BTN_FILLED_PRIMARY : MD3_BTN_TONAL, 0);
+      } else if (step == 1) {
+        draw_wizard_chrome(1, "Choose Installation Storage", 1, &r_dash);
+
+        int card_h = 54, card_gap = 6;
+        for (size_t i = 0; i < NUM_MOUNTS; i++) {
+          int is_sel = ((int)i == g_selected_mount_idx);
+          GuiRect r_card = {24, 136 + (int)i * (card_h + card_gap), 520, card_h};
+          uint32_t bg = is_sel ? MD3_DARK_SURFACE_CONTAINER_HIGH : MD3_DARK_SURFACE_CONTAINER;
+          uint32_t bdr = is_sel ? MD3_DARK_PRIMARY : MD3_DARK_OUTLINE_VARIANT;
+          gui_draw_md3_card(&r_card, MD3_RADIUS_LG, bg, bdr, is_sel ? 2 : 1);
+          if (is_sel) {
+            gui_draw_rounded_rect(r_card.x + 6, r_card.y + 10, 4, r_card.h - 20, 2, MD3_DARK_PRIMARY);
+          }
+
+          int text_x = r_card.x + (is_sel ? 18 : 14);
+          char tbuf[64];
+          snprintf(tbuf, sizeof(tbuf), "%s (%s)", g_mounts[i].name, g_mounts[i].label);
+          int right_x = r_card.x + r_card.w - 12;
+          if (g_mounts[i].is_mounted) {
+            int cw = gui_draw_md3_chip_right(right_x, r_card.y + 8, "Mounted", MD3_DARK_TERTIARY_CONTAINER, MD3_DARK_ON_TERTIARY_CONTAINER, MD3_RGBA(0, 0, 0, 0));
+            right_x -= (cw + 6);
+          } else {
+            int cw = gui_draw_md3_chip_right(right_x, r_card.y + 8, "Unmounted", MD3_DARK_SURFACE_CONTAINER_HIGHEST, MD3_DARK_ON_SURFACE_VARIANT, MD3_RGBA(0, 0, 0, 0));
+            right_x -= (cw + 6);
+          }
+          if (strcmp(g_mounts[i].name, "ux0:") == 0 || strcmp(g_mounts[i].name, "ur0:") == 0) {
+            int cw = gui_draw_md3_chip_right(right_x, r_card.y + 8, "Recommended", MD3_DARK_PRIMARY_CONTAINER, MD3_DARK_ON_PRIMARY_CONTAINER, MD3_RGBA(0, 0, 0, 0));
+            right_x -= (cw + 6);
+          }
+          gui_draw_md3_text_clipped(text_x, r_card.y + 8, right_x - text_x - 6, tbuf,
+                                    is_sel ? MD3_DARK_PRIMARY : MD3_DARK_ON_SURFACE, MD3_FONT_LABEL_LG);
+
+          if (g_mounts[i].is_mounted) {
+            char tot[16], fre[16], sub[64];
+            format_size(g_mounts[i].total_bytes, tot, sizeof(tot));
+            format_size(g_mounts[i].free_bytes, fre, sizeof(fre));
+            snprintf(sub, sizeof(sub), "%s free of %s", fre, tot);
+            gui_draw_md3_text(text_x, r_card.y + 30, sub, MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
+          } else {
+            gui_draw_md3_text(text_x, r_card.y + 30, "Not mounted - tap Mount Drive below", MD3_DARK_OUTLINE, MD3_FONT_LABEL_SM);
+          }
+        }
+
+        GuiRect r_info = {560, 136, 376, 300};
+        gui_draw_md3_card(&r_info, MD3_RADIUS_LG, MD3_DARK_SURFACE_CONTAINER, MD3_DARK_OUTLINE_VARIANT, 1);
+        gui_draw_md3_text(580, 152, "TARGET DETAILS", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
+
+        const char *mname = g_mounts[g_selected_mount_idx].name;
+        int is_mnt = g_mounts[g_selected_mount_idx].is_mounted;
+        char dst_path[64], free_buf[16];
+        snprintf(dst_path, sizeof(dst_path), "%slinux/", mname);
+        format_size(g_mounts[g_selected_mount_idx].free_bytes, free_buf, sizeof(free_buf));
+
+        gui_draw_md3_text(580, 180, "Destination Path", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
+        gui_draw_md3_text(580, 198, dst_path, MD3_DARK_PRIMARY, MD3_FONT_MONO_SM);
+
+        gui_draw_md3_text(580, 224, "Required Space", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
+        gui_draw_md3_text(580, 242, "~26 MB (Kernel + Loaders)", MD3_DARK_ON_SURFACE, MD3_FONT_BODY_MD);
+
+        gui_draw_md3_text(580, 268, "Available Free Space", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
+        gui_draw_md3_text(580, 286, is_mnt ? free_buf : "Partition unmounted",
+                          is_mnt ? MD3_DARK_TERTIARY : MD3_DARK_WARNING, MD3_FONT_BODY_MD);
+
+        GuiRect r_tip = {580, 322, 336, 98};
+        gui_draw_md3_card(&r_tip, MD3_RADIUS_MD,
+                          is_mnt ? MD3_DARK_SURFACE_CONTAINER_HIGH : MD3_DARK_WARNING_CONTAINER,
+                          MD3_RGBA(0, 0, 0, 0), 0);
+        if (is_mnt) {
+          gui_draw_md3_text(594, 334, "Storage Recommendation", MD3_DARK_PRIMARY, MD3_FONT_LABEL_LG);
+          gui_draw_md3_text(594, 358, "ux0: (SD2Vita) is best for Alpine Linux.", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
+          gui_draw_md3_text(594, 378, "Existing wpa_supplicant.conf is kept.", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
+        } else {
+          gui_draw_md3_text(594, 334, "Drive Not Mounted", MD3_DARK_ON_WARNING_CONTAINER, MD3_FONT_LABEL_LG);
+          gui_draw_md3_text(594, 358, "Select Mount Drive below to mount", MD3_DARK_ON_WARNING_CONTAINER, MD3_FONT_LABEL_SM);
+          gui_draw_md3_text(594, 378, "this partition before installing.", MD3_DARK_ON_WARNING_CONTAINER, MD3_FONT_LABEL_SM);
+        }
+
+        gui_draw_md3_button(&r_prev, "Back", "Hardware check", "O", MD3_BTN_TONAL, 0);
+        if (is_mnt) {
+          gui_draw_md3_button(&r_next, "Install Here", "Begin copying files", "X", MD3_BTN_FILLED_PRIMARY, 0);
+        } else {
+          gui_draw_md3_button(&r_next, "Mount Drive", "Mount selected storage", "X", MD3_BTN_FILLED_WARNING, 0);
+        }
+      } else if (step == 3) {
+        draw_wizard_chrome(3, "Installation Complete", 1, &r_dash);
+
+        const char *mname = g_mounts[g_selected_mount_idx].name;
+        MountFileStatus st;
+        memset(&st, 0, sizeof(st));
+        check_mount_files(mname, &st);
+        int ready = (last_errors == 0 && are_keyfiles_present_on_mount(&st));
+
+        GuiRect r_banner = {24, 136, 912, 82};
+        if (ready) {
+          gui_draw_md3_card(&r_banner, MD3_RADIUS_LG, MD3_DARK_TERTIARY_CONTAINER, MD3_RGBA(0, 0, 0, 0), 0);
+          gui_draw_icon_status(58, 177, MD3_ICON_CHECK, MD3_DARK_TERTIARY, MD3_DARK_ON_TERTIARY);
+          gui_draw_md3_text(86, 152, "Installation complete", MD3_DARK_ON_TERTIARY_CONTAINER, MD3_FONT_TITLE_LG);
+          char msg[128];
+          snprintf(msg, sizeof(msg), "Installed %d files (%d preserved) to %slinux/ and verified boot assets.", last_copied, last_kept, mname);
+          gui_draw_md3_text(86, 186, msg, MD3_DARK_ON_TERTIARY_CONTAINER, MD3_FONT_BODY_MD);
+        } else {
+          gui_draw_md3_card(&r_banner, MD3_RADIUS_LG, MD3_DARK_ERROR_CONTAINER, MD3_RGBA(0, 0, 0, 0), 0);
+          gui_draw_icon_status(58, 177, MD3_ICON_ERROR, MD3_DARK_ERROR, MD3_DARK_ON_ERROR);
+          gui_draw_md3_text(86, 152, "Installation finished with errors", MD3_DARK_ON_ERROR_CONTAINER, MD3_FONT_TITLE_LG);
+          gui_draw_md3_text(86, 186, "Some mandatory boot files could not be written. Check free space and retry.", MD3_DARK_ON_ERROR_CONTAINER, MD3_FONT_BODY_MD);
+        }
+
+        GuiRect r_sum = {24, 230, 912, 206};
+        gui_draw_md3_card(&r_sum, MD3_RADIUS_LG, MD3_DARK_SURFACE_CONTAINER, MD3_DARK_OUTLINE_VARIANT, 1);
+        gui_draw_md3_text(44, 246, "INSTALLATION SUMMARY & NEXT STEPS", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
+
+        char dst_buf[64];
+        snprintf(dst_buf, sizeof(dst_buf), "%slinux/", mname);
+        gui_draw_md3_text(44, 274, "Target Path:", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
+        gui_draw_md3_text(170, 274, dst_buf, MD3_DARK_PRIMARY, MD3_FONT_MONO_SM);
+
+        gui_draw_md3_text(44, 298, "Boot Assets:", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
+        gui_draw_md3_text(170, 298, ready ? "zImage, DTBs, payload.bin, and loader.skprx verified" : "Missing required assets",
+                          ready ? MD3_DARK_TERTIARY : MD3_DARK_ERROR, MD3_FONT_BODY_MD);
+
+        gui_draw_md3_text(44, 322, "Wi-Fi Config:", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
+        gui_draw_md3_text(170, 322, last_kept > 0 ? "Existing wpa_supplicant.conf preserved" : "Template wpa_supplicant.conf created (configure in Linux)",
+                          MD3_DARK_ON_SURFACE, MD3_FONT_BODY_MD);
+
+        gui_draw_rect(44, 354, 872, 1, MD3_DARK_OUTLINE_VARIANT);
+        gui_draw_md3_text(44, 368, "Press X (Boot Linux Now) to launch Linux 6.12 immediately, or O to open the launcher dashboard.", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_BODY_MD);
+        gui_draw_md3_text(44, 392, "To return to VitaOS later, run reboot or power off from Linux.", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_BODY_MD);
+
+        gui_draw_md3_button(&r_prev, "Back to Launcher", "Open dashboard", "O", MD3_BTN_TONAL, 0);
+        if (ready) {
+          gui_draw_md3_button(&r_next, "Boot Linux Now", "Launch Linux 6.12", "X", MD3_BTN_FILLED_PRIMARY, 0);
+        } else {
+          gui_draw_md3_button(&r_next, "Retry Install", "Choose another drive", "X", MD3_BTN_FILLED_WARNING, 0);
+        }
+      }
+
+      gui_swap_buffers();
+      needs_redraw = 0;
     } else {
-      if (g_bundle_files[i].is_mandatory) {
-        error_count++;
+      gui_wait_vblank();
+    }
+
+    GuiTouchState ts;
+    gui_touch_poll(&ts);
+
+    SceCtrlData pad;
+    memset(&pad, 0, sizeof(pad));
+    sceCtrlPeekBufferPositive(0, &pad, 1);
+
+    if (ts.just_pressed) {
+      if (gui_hit_test(&r_dash, ts.x, ts.y)) {
+        return 0;
+      }
+      if (step == 1) {
+        int card_h = 54, card_gap = 6;
+        for (size_t i = 0; i < NUM_MOUNTS; i++) {
+          GuiRect r_card = {24, 136 + (int)i * (card_h + card_gap), 520, card_h};
+          if (gui_hit_test(&r_card, ts.x, ts.y)) {
+            g_selected_mount_idx = (int)i;
+            needs_redraw = 1;
+            break;
+          }
+        }
+      }
+      if (gui_hit_test(&r_prev, ts.x, ts.y)) {
+        if (step == 0 || step == 3) return 0;
+        if (step == 1) {
+          step = 0;
+          needs_redraw = 1;
+        }
+      } else if (gui_hit_test(&r_next, ts.x, ts.y)) {
+        if (step == 0) {
+          if (bundled_ok) {
+            refresh_mounts();
+            step = 1;
+            needs_redraw = 1;
+          }
+        } else if (step == 1) {
+          if (!g_mounts[g_selected_mount_idx].is_mounted) {
+            mount_partition_interactive(g_mounts[g_selected_mount_idx].name);
+            refresh_mounts();
+            needs_redraw = 1;
+          } else {
+            save_mount_preference(g_mounts[g_selected_mount_idx].name);
+            step = 2;
+          }
+        } else if (step == 3) {
+          MountFileStatus st;
+          memset(&st, 0, sizeof(st));
+          check_mount_files(g_mounts[g_selected_mount_idx].name, &st);
+          if (last_errors == 0 && are_keyfiles_present_on_mount(&st)) {
+            return 1;
+          }
+          refresh_mounts();
+          step = 1;
+          needs_redraw = 1;
+        }
+      }
+    }
+
+    if (pad.buttons) {
+      if (pad.buttons & SCE_CTRL_START) {
+        wait_ctrl_release();
+        return 0;
+      } else if (step == 1 && (pad.buttons & (SCE_CTRL_UP | SCE_CTRL_LEFT))) {
+        g_selected_mount_idx = (g_selected_mount_idx + (int)NUM_MOUNTS - 1) % (int)NUM_MOUNTS;
+        needs_redraw = 1;
+        sceKernelDelayThread(150 * 1000);
+      } else if (step == 1 && (pad.buttons & (SCE_CTRL_DOWN | SCE_CTRL_RIGHT))) {
+        g_selected_mount_idx = (g_selected_mount_idx + 1) % (int)NUM_MOUNTS;
+        needs_redraw = 1;
+        sceKernelDelayThread(150 * 1000);
+      } else if (pad.buttons & SCE_CTRL_CIRCLE) {
+        wait_ctrl_release();
+        if (step == 0 || step == 3) return 0;
+        if (step == 1) {
+          step = 0;
+          needs_redraw = 1;
+        }
+      } else if (pad.buttons & SCE_CTRL_CROSS) {
+        wait_ctrl_release();
+        if (step == 0) {
+          if (bundled_ok) {
+            refresh_mounts();
+            step = 1;
+            needs_redraw = 1;
+          }
+        } else if (step == 1) {
+          if (!g_mounts[g_selected_mount_idx].is_mounted) {
+            mount_partition_interactive(g_mounts[g_selected_mount_idx].name);
+            refresh_mounts();
+            needs_redraw = 1;
+          } else {
+            save_mount_preference(g_mounts[g_selected_mount_idx].name);
+            step = 2;
+          }
+        } else if (step == 3) {
+          MountFileStatus st;
+          memset(&st, 0, sizeof(st));
+          check_mount_files(g_mounts[g_selected_mount_idx].name, &st);
+          if (last_errors == 0 && are_keyfiles_present_on_mount(&st)) {
+            return 1;
+          }
+          refresh_mounts();
+          step = 1;
+          needs_redraw = 1;
+        }
       }
     }
   }
-
-  /* Sync loaders to ux0: for fallback compatibility */
-  if (strcmp(mount, "ux0:") != 0 && dir_exists("ux0:")) {
-    sceIoMkdir("ux0:linux", 0777);
-    copy_file("app0:data/baremetal-loader.skprx", "ux0:linux/baremetal-loader.skprx", 1);
-    copy_file("app0:data/baremetal-loader_360.skprx", "ux0:linux/baremetal-loader_360.skprx", 1);
-    copy_file("app0:data/payload.bin", "ux0:linux/payload.bin", 1);
-  }
-
-  /* Synchronize storage devices to flush all newly copied files and metadata */
-  sceIoSync("ux0:", 0);
-  sceIoSync("ur0:", 0);
-
-  if (error_count > 0) {
-    draw_progress_modal("INSTALLATION FINISHED WITH ERRORS", "Some required files failed to copy.", 1.0f, "Check SD card free space and try again.", "TAP SCREEN OR PRESS CROSS TO CONTINUE");
-  } else {
-    char status_str[128];
-    snprintf(status_str, sizeof(status_str), "Successfully installed %d assets to %slinux/!", success_count, mount);
-    draw_progress_modal("INSTALLATION COMPLETE", status_str, 1.0f, "Ready to boot Linux on PlayStation Vita.", "TAP SCREEN OR PRESS CROSS TO CONTINUE");
-  }
-
-  sceKernelDelayThread(400 * 1000);
-  wait_button_press(SCE_CTRL_CROSS | SCE_CTRL_START | SCE_CTRL_CIRCLE);
-  return (error_count > 0) ? -1 : 0;
 }
 
 static int copy_boot_files_to_mount(const char *mount) {
@@ -573,11 +1054,11 @@ static void view_boot_log(void) {
   }
 
   int scroll_offset = 0;
-  const int page_size = 28;
+  const int page_size = 26;
 
-  GuiRect r_back = {780, 10, 160, 36};
-  GuiRect r_up = {895, 68, 45, 220};
-  GuiRect r_dn = {895, 300, 45, 220};
+  GuiRect r_back = {780, 14, 160, 36};
+  GuiRect r_up = {888, 76, 52, 216};
+  GuiRect r_dn = {888, 308, 52, 216};
 
   int log_needs_redraw = 1;
 
@@ -585,17 +1066,20 @@ static void view_boot_log(void) {
     if (log_needs_redraw) {
       gui_clear_screen();
 
-      /* Header Bar */
-      gui_draw_text(24, 16, "BOOT DEBUG LOG", GUI_COLOR_ACCENT_CYAN, 2);
+      /* M3 Top App Bar */
+      gui_draw_rect(0, 0, SCREEN_W, 64, MD3_DARK_SURFACE_CONTAINER_LOW);
+      gui_draw_rect(0, 64, SCREEN_W, 1, MD3_DARK_OUTLINE_VARIANT);
+      gui_draw_rounded_rect(20, 18, 6, 28, 3, MD3_DARK_PRIMARY);
+      gui_draw_md3_text(36, 10, "Boot Debug Log", MD3_DARK_ON_SURFACE, MD3_FONT_TITLE_LG);
       char path_buf[128];
-      snprintf(path_buf, sizeof(path_buf), "File: %s (%d lines)", found_path, line_count);
-      gui_draw_text(24, 38, path_buf, GUI_COLOR_TEXT_MUTED, 1);
+      snprintf(path_buf, sizeof(path_buf), "%s (%d lines)", found_path, line_count);
+      gui_draw_md3_text_clipped(36, 40, 720, path_buf, MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
 
-      gui_draw_action_button(&r_back, "BACK", NULL, "CIRCLE", GUI_COLOR_CARD_BG, 0);
-      gui_draw_rect(0, 58, SCREEN_W, 1, GUI_COLOR_CARD_BORDER);
+      gui_draw_md3_button(&r_back, "Back", NULL, "O", MD3_BTN_COMPACT_TONAL, 0);
 
-      /* Log card container */
-      gui_draw_card(20, 68, 860, 456, GUI_COLOR_CARD_BG, GUI_COLOR_CARD_BORDER);
+      /* M3 Terminal Log Container */
+      GuiRect r_log = {20, 76, 856, 448};
+      gui_draw_md3_card(&r_log, MD3_RADIUS_LG, MD3_DARK_SURFACE_CONTAINER_LOWEST, MD3_DARK_OUTLINE_VARIANT, 1);
 
       /* Render text lines */
       int end_line = scroll_offset + page_size;
@@ -603,24 +1087,39 @@ static void view_boot_log(void) {
 
       for (int l = scroll_offset; l < end_line; l++) {
         if (lines[l]) {
-          uint32_t text_col = GUI_COLOR_TEXT_MAIN;
+          uint32_t text_col = MD3_DARK_ON_SURFACE;
           if (strstr(lines[l], "[FAIL]") || strstr(lines[l], "Error") || strstr(lines[l], "error")) {
-            text_col = GUI_COLOR_ACCENT_RED;
+            text_col = MD3_DARK_ERROR;
           } else if (strstr(lines[l], "[OK]") || strstr(lines[l], "Success")) {
-            text_col = GUI_COLOR_ACCENT_GREEN;
+            text_col = MD3_DARK_TERTIARY;
           } else if (strstr(lines[l], "[WARN]") || strstr(lines[l], "Warning")) {
-            text_col = GUI_COLOR_ACCENT_AMBER;
+            text_col = MD3_DARK_WARNING;
           } else if (strstr(lines[l], "===") || strstr(lines[l], "PlayStation")) {
-            text_col = GUI_COLOR_ACCENT_CYAN;
+            text_col = MD3_DARK_PRIMARY;
           }
 
-          gui_draw_text(32, 78 + (l - scroll_offset) * 15, lines[l], text_col, 1);
+          gui_draw_md3_text_clipped(34, 90 + (l - scroll_offset) * 16, 822, lines[l], text_col, MD3_FONT_MONO_SM);
         }
       }
 
+      /* Vertical Scrollbar Track & Thumb */
+      int sb_x = 866;
+      int sb_y = 90;
+      int sb_h = 420;
+      gui_draw_rounded_rect(sb_x, sb_y, 4, sb_h, 2, MD3_DARK_SURFACE_CONTAINER_HIGH);
+      if (line_count > page_size) {
+        int thumb_h = (page_size * sb_h) / line_count;
+        if (thumb_h < 28) thumb_h = 28;
+        int max_off = line_count - page_size;
+        int thumb_y = sb_y + (scroll_offset * (sb_h - thumb_h)) / max_off;
+        gui_draw_rounded_rect(sb_x, thumb_y, 4, thumb_h, 2, MD3_DARK_PRIMARY);
+      } else {
+        gui_draw_rounded_rect(sb_x, sb_y, 4, sb_h, 2, MD3_DARK_PRIMARY);
+      }
+
       /* Scroll touch controls on right */
-      gui_draw_action_button(&r_up, "UP", NULL, "^", GUI_COLOR_CARD_BG, 0);
-      gui_draw_action_button(&r_dn, "DN", NULL, "v", GUI_COLOR_CARD_BG, 0);
+      gui_draw_md3_button(&r_up, "Up", NULL, "^", MD3_BTN_TONAL, 0);
+      gui_draw_md3_button(&r_dn, "Down", NULL, "v", MD3_BTN_TONAL, 0);
 
       gui_swap_buffers();
       log_needs_redraw = 0;
@@ -909,21 +1408,46 @@ static void boot_linux(const char *mount, int debug_mode) {
   sceKernelDelayThread(400 * 1000);
 }
 
+#define DRIVE_LIST_X 20
+#define DRIVE_LIST_Y 96
+#define DRIVE_LIST_W 432
+
+static void compute_drive_list_metrics(int visible_count, int *out_card_h, int *out_card_gap, int *out_toggle_y, int *out_toggle_h) {
+  int card_h = g_show_all_drives ? 46 : 78;
+  int card_gap = g_show_all_drives ? 5 : 10;
+  if (visible_count > 0) {
+    int max_list_h = 404 - DRIVE_LIST_Y;
+    while (visible_count * card_h + (visible_count - 1) * card_gap > max_list_h && card_h > 36) {
+      card_h -= 2;
+    }
+  }
+  *out_card_h = card_h;
+  *out_card_gap = card_gap;
+  *out_toggle_y = DRIVE_LIST_Y + visible_count * (card_h + card_gap) + 2;
+  *out_toggle_h = g_show_all_drives ? 30 : 34;
+}
+
 static void render_main_ui(const MountFileStatus *status, int installed, int has_bundled, int pressed_btn,
                            const GuiRect *r_update, const GuiRect *r_exit, const GuiRect *r_btn1, const GuiRect *r_btn2,
                            const GuiRect *r_btn3, const GuiRect *r_btn4) {
   gui_clear_screen();
 
-  /* Header Bar */
-  gui_draw_text(24, 16, "LinuxOnVita", GUI_COLOR_ACCENT_CYAN, 2);
-  gui_draw_badge(210, 18, CURRENT_APP_VERSION, GUI_COLOR_CARD_BG, GUI_COLOR_ACCENT_CYAN);
-  gui_draw_text(24, 38, "PlayStation Vita Linux Bootstrapper & Installer", GUI_COLOR_TEXT_MUTED, 1);
-  gui_draw_action_button(r_update, "UPDATES", "Check GitHub", "L-TRIG", GUI_COLOR_CARD_BG, pressed_btn == 6);
-  gui_draw_action_button(r_exit, "EXIT", NULL, "START", GUI_COLOR_CARD_BG, pressed_btn == 5);
-  gui_draw_rect(0, 58, SCREEN_W, 1, GUI_COLOR_CARD_BORDER);
+  /* M3 Top App Bar */
+  gui_draw_rect(0, 0, SCREEN_W, 64, MD3_DARK_SURFACE_CONTAINER_LOW);
+  gui_draw_rect(0, 64, SCREEN_W, 1, MD3_DARK_OUTLINE_VARIANT);
+  gui_draw_rounded_rect(20, 18, 6, 28, 3, MD3_DARK_PRIMARY);
+  gui_draw_md3_text(36, 9, "LinuxOnVita", MD3_DARK_ON_SURFACE, MD3_FONT_TITLE_LG);
+  int title_w = gui_measure_md3_text(MD3_FONT_TITLE_LG, "LinuxOnVita");
+  gui_draw_md3_chip(36 + title_w + 12, 13, CURRENT_APP_VERSION, MD3_DARK_PRIMARY_CONTAINER, MD3_DARK_ON_PRIMARY_CONTAINER, MD3_RGBA(0, 0, 0, 0));
+  gui_draw_md3_text(36, 41, "PlayStation Vita Linux Launcher", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
 
-  /* Left Column: Storage Partitions (Mounted only by default) */
-  gui_draw_text(24, 72, g_show_all_drives ? "STORAGE PARTITIONS (ALL DRIVES)" : "STORAGE PARTITIONS (MOUNTED DRIVES)", GUI_COLOR_TEXT_DIM, 1);
+  gui_draw_md3_button(r_update, "Updates", NULL, "L", MD3_BTN_COMPACT_TONAL, pressed_btn == 6);
+  gui_draw_md3_button(r_exit, "Exit", NULL, "START", MD3_BTN_COMPACT_TONAL, pressed_btn == 5);
+
+  /* Left Pane: Storage Targets */
+  gui_draw_md3_text(DRIVE_LIST_X, 74,
+                    g_show_all_drives ? "STORAGE TARGETS (ALL DRIVES)" : "STORAGE TARGETS (MOUNTED)",
+                    MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
 
   int visible_indices[NUM_MOUNTS];
   int visible_count = 0;
@@ -938,161 +1462,179 @@ static void render_main_ui(const MountFileStatus *status, int installed, int has
     }
   }
 
-  int card_h = g_show_all_drives ? 56 : 76;
-  int card_gap = g_show_all_drives ? 6 : 10;
+  int card_h = 0, card_gap = 0, y_toggle = 0, toggle_h = 0;
+  compute_drive_list_metrics(visible_count, &card_h, &card_gap, &y_toggle, &toggle_h);
 
   for (int v = 0; v < visible_count; v++) {
     int i = visible_indices[v];
     int is_sel = (i == g_selected_mount_idx);
-    GuiRect r_card = {20, 92 + v * (card_h + card_gap), 430, card_h};
+    GuiRect r_card = {DRIVE_LIST_X, DRIVE_LIST_Y + v * (card_h + card_gap), DRIVE_LIST_W, card_h};
 
-    uint32_t bg = is_sel ? GUI_COLOR_CARD_SEL_BG : GUI_COLOR_CARD_BG;
-    uint32_t bdr = is_sel ? GUI_COLOR_CARD_SEL_BDR : GUI_COLOR_CARD_BORDER;
+    uint32_t bg = is_sel ? MD3_DARK_SURFACE_CONTAINER_HIGH : MD3_DARK_SURFACE_CONTAINER;
+    uint32_t bdr = is_sel ? MD3_DARK_PRIMARY : MD3_DARK_OUTLINE_VARIANT;
+    gui_draw_md3_card(&r_card, MD3_RADIUS_LG, bg, bdr, is_sel ? 2 : 1);
 
-    gui_draw_card(r_card.x, r_card.y, r_card.w, r_card.h, bg, bdr);
     if (is_sel) {
-      gui_draw_rect_outline(r_card.x, r_card.y, r_card.w, r_card.h, 2, GUI_COLOR_ACCENT_CYAN);
+      gui_draw_rounded_rect(r_card.x + 6, r_card.y + 10, 4, r_card.h - 20, 2, MD3_DARK_PRIMARY);
     }
 
-    /* Partition Title */
+    int text_x = r_card.x + (is_sel ? 18 : 14);
     char title_str[64];
     snprintf(title_str, sizeof(title_str), "%s (%s)", g_mounts[i].name, g_mounts[i].label);
-    gui_draw_text(r_card.x + 12, r_card.y + 10, title_str, is_sel ? GUI_COLOR_ACCENT_CYAN : GUI_COLOR_TEXT_MAIN, 1);
 
-    if (card_h >= 70) {
-      /* Spacious layout (mounted drives default) */
-      /* Row 2: Recommendation Badge on left, Mount status on right */
-      if (strcmp(g_mounts[i].name, "ux0:") == 0) {
-        gui_draw_badge(r_card.x + 12, r_card.y + 28, "RECOMMENDED (SD2VITA)", GUI_COLOR_ACCENT_GREEN, COLOR_RGBA(15, 23, 42, 255));
-      } else if (strcmp(g_mounts[i].name, "ur0:") == 0) {
-        gui_draw_badge(r_card.x + 12, r_card.y + 28, "RECOMMENDED (INTERNAL)", GUI_COLOR_ACCENT_CYAN, COLOR_RGBA(15, 23, 42, 255));
-      } else {
-        gui_draw_badge(r_card.x + 12, r_card.y + 28, "OPTIONAL STORAGE", GUI_COLOR_CARD_BG, GUI_COLOR_TEXT_DIM);
-      }
-
-      if (g_mounts[i].is_mounted) {
-        gui_draw_badge(r_card.x + r_card.w - 85, r_card.y + 28, "MOUNTED", GUI_COLOR_CARD_BG, GUI_COLOR_ACCENT_GREEN);
-        char total_str[16];
-        char free_str[16];
-        format_size(g_mounts[i].total_bytes, total_str, sizeof(total_str));
-        format_size(g_mounts[i].free_bytes, free_str, sizeof(free_str));
-        char sub_str[64];
-        snprintf(sub_str, sizeof(sub_str), "Free: %s  /  Total: %s", free_str, total_str);
-        gui_draw_text(r_card.x + 12, r_card.y + 54, sub_str, GUI_COLOR_TEXT_MUTED, 1);
-      } else {
-        gui_draw_badge(r_card.x + r_card.w - 95, r_card.y + 28, "UNMOUNTED", GUI_COLOR_CARD_BG, GUI_COLOR_TEXT_DIM);
-        gui_draw_text(r_card.x + 12, r_card.y + 54, "Status: Not Mounted / Not Inserted", GUI_COLOR_TEXT_DIM, 1);
-      }
+    /* Right-aligned status chip */
+    int chip_x_right = r_card.x + r_card.w - 12;
+    if (g_mounts[i].is_mounted) {
+      int cw = gui_draw_md3_chip_right(chip_x_right, r_card.y + 10, "Mounted", MD3_DARK_TERTIARY_CONTAINER, MD3_DARK_ON_TERTIARY_CONTAINER, MD3_RGBA(0, 0, 0, 0));
+      chip_x_right -= (cw + 6);
     } else {
-      /* Compact layout when all drives are displayed */
-      if (strcmp(g_mounts[i].name, "ux0:") == 0) {
-        gui_draw_badge(r_card.x + 12, r_card.y + 30, "REC (SD2VITA)", GUI_COLOR_ACCENT_GREEN, COLOR_RGBA(15, 23, 42, 255));
-      } else if (strcmp(g_mounts[i].name, "ur0:") == 0) {
-        gui_draw_badge(r_card.x + 12, r_card.y + 30, "REC (INTERNAL)", GUI_COLOR_ACCENT_CYAN, COLOR_RGBA(15, 23, 42, 255));
-      }
-
-      if (g_mounts[i].is_mounted) {
-        char total_str[16];
-        char free_str[16];
-        format_size(g_mounts[i].total_bytes, total_str, sizeof(total_str));
-        format_size(g_mounts[i].free_bytes, free_str, sizeof(free_str));
-        char sub_str[64];
-        snprintf(sub_str, sizeof(sub_str), "Free: %s / %s", free_str, total_str);
-        gui_draw_text(r_card.x + 135, r_card.y + 34, sub_str, GUI_COLOR_TEXT_MUTED, 1);
-        gui_draw_badge(r_card.x + r_card.w - 85, r_card.y + 30, "MOUNTED", GUI_COLOR_CARD_BG, GUI_COLOR_ACCENT_GREEN);
-      } else {
-        gui_draw_badge(r_card.x + r_card.w - 95, r_card.y + 30, "UNMOUNTED", GUI_COLOR_CARD_BG, GUI_COLOR_TEXT_DIM);
-      }
+      int cw = gui_draw_md3_chip_right(chip_x_right, r_card.y + 10, "Unmounted", MD3_DARK_SURFACE_CONTAINER_HIGHEST, MD3_DARK_ON_SURFACE_VARIANT, MD3_RGBA(0, 0, 0, 0));
+      chip_x_right -= (cw + 6);
     }
 
-    if (is_sel) {
-      gui_draw_badge(r_card.x + r_card.w - 85, r_card.y + 8, "TARGET", GUI_COLOR_ACCENT_CYAN, COLOR_RGBA(15, 23, 42, 255));
+    if (strcmp(g_mounts[i].name, "ux0:") == 0 || strcmp(g_mounts[i].name, "ur0:") == 0) {
+      int cw = gui_draw_md3_chip_right(chip_x_right, r_card.y + 10, "Recommended", MD3_DARK_PRIMARY_CONTAINER, MD3_DARK_ON_PRIMARY_CONTAINER, MD3_RGBA(0, 0, 0, 0));
+      chip_x_right -= (cw + 6);
+    }
+
+    gui_draw_md3_text_clipped(text_x, r_card.y + 10, chip_x_right - text_x - 6, title_str,
+                              is_sel ? MD3_DARK_PRIMARY : MD3_DARK_ON_SURFACE, MD3_FONT_TITLE_MD);
+
+    if (card_h >= 66) {
+      if (g_mounts[i].is_mounted) {
+        char total_str[16], free_str[16], sub_str[64];
+        format_size(g_mounts[i].total_bytes, total_str, sizeof(total_str));
+        format_size(g_mounts[i].free_bytes, free_str, sizeof(free_str));
+        snprintf(sub_str, sizeof(sub_str), "%s free of %s", free_str, total_str);
+        gui_draw_md3_text(text_x, r_card.y + 37, sub_str, MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_BODY_MD);
+
+        float used_ratio = 0.0f;
+        if (g_mounts[i].total_bytes > 0 && g_mounts[i].total_bytes >= g_mounts[i].free_bytes) {
+          used_ratio = (float)(g_mounts[i].total_bytes - g_mounts[i].free_bytes) / (float)g_mounts[i].total_bytes;
+        }
+        gui_draw_md3_progress_bar(text_x, r_card.y + r_card.h - 14, r_card.w - (text_x - r_card.x) - 14, 5,
+                                  used_ratio, MD3_DARK_SURFACE_CONTAINER_LOWEST,
+                                  is_sel ? MD3_DARK_PRIMARY : MD3_DARK_SECONDARY);
+      } else {
+        gui_draw_md3_text(text_x, r_card.y + 42, "Not mounted or not inserted", MD3_DARK_OUTLINE, MD3_FONT_BODY_MD);
+      }
+    } else if (g_mounts[i].is_mounted) {
+      char total_str[16], free_str[16], sub_str[64];
+      format_size(g_mounts[i].total_bytes, total_str, sizeof(total_str));
+      format_size(g_mounts[i].free_bytes, free_str, sizeof(free_str));
+      snprintf(sub_str, sizeof(sub_str), "%s free / %s", free_str, total_str);
+      gui_draw_md3_text(text_x, r_card.y + 27, sub_str, MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
     }
   }
 
   /* Toggle button below partition list */
-  int y_toggle = 92 + visible_count * (card_h + card_gap);
-  int toggle_h = g_show_all_drives ? 30 : 34;
-  GuiRect r_toggle = {20, y_toggle, 430, toggle_h};
-  gui_draw_action_button(&r_toggle, g_show_all_drives ? "[-] HIDE UNMOUNTED DRIVES" : "[+] SHOW ALL STORAGE DRIVES", NULL, NULL, GUI_COLOR_CARD_BG, 0);
+  GuiRect r_toggle = {DRIVE_LIST_X, y_toggle, DRIVE_LIST_W, toggle_h};
+  gui_draw_md3_button(&r_toggle,
+                      g_show_all_drives ? "Hide unmounted drives" : "Show all drives",
+                      NULL, NULL, MD3_BTN_OUTLINED, 0);
 
-  /* Right Column: Boot Validation Card */
-  gui_draw_text(474, 72, "TARGET BOOT VALIDATION", GUI_COLOR_TEXT_DIM, 1);
-  gui_draw_card(470, 92, 470, 335, GUI_COLOR_CARD_BG, GUI_COLOR_CARD_BORDER);
+  /* Right Pane: System Readiness Card */
+  gui_draw_md3_text(468, 74, "SYSTEM READINESS", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
+  GuiRect r_right = {468, 96, 472, 334};
+  gui_draw_md3_card(&r_right, MD3_RADIUS_LG, MD3_DARK_SURFACE_CONTAINER, MD3_DARK_OUTLINE_VARIANT, 1);
 
   const char *target_mount = g_mounts[g_selected_mount_idx].name;
   int is_target_mounted = g_mounts[g_selected_mount_idx].is_mounted;
 
   /* Readiness Banner */
+  GuiRect r_banner = {482, 108, 444, 54};
   if (!is_target_mounted) {
-    gui_draw_card(482, 104, 446, 54, COLOR_RGBA(127, 29, 29, 255), GUI_COLOR_ACCENT_RED);
-    gui_draw_text(498, 114, "[!] TARGET UNMOUNTED", GUI_COLOR_TEXT_MAIN, 2);
-    gui_draw_text(498, 136, "Tap Mount Partition below or press CROSS", GUI_COLOR_ACCENT_AMBER, 1);
+    gui_draw_md3_card(&r_banner, MD3_RADIUS_MD, MD3_DARK_ERROR_CONTAINER, MD3_RGBA(0, 0, 0, 0), 0);
+    gui_draw_icon_status(506, 135, MD3_ICON_ERROR, MD3_DARK_ERROR, MD3_DARK_ON_ERROR);
+    gui_draw_md3_text(528, 115, "Target unmounted", MD3_DARK_ON_ERROR_CONTAINER, MD3_FONT_TITLE_MD);
+    gui_draw_md3_text(528, 138, "Select Mount Drive below or press X", MD3_DARK_ON_ERROR_CONTAINER, MD3_FONT_LABEL_SM);
   } else if (installed) {
-    gui_draw_card(482, 104, 446, 54, COLOR_RGBA(6, 78, 59, 255), GUI_COLOR_ACCENT_GREEN);
-    gui_draw_text(498, 114, "[OK] READY TO BOOT LINUX", GUI_COLOR_TEXT_MAIN, 2);
-    gui_draw_text(498, 136, "All required kernel and loader assets verified", GUI_COLOR_TEXT_MAIN, 1);
+    gui_draw_md3_card(&r_banner, MD3_RADIUS_MD, MD3_DARK_TERTIARY_CONTAINER, MD3_RGBA(0, 0, 0, 0), 0);
+    gui_draw_icon_status(506, 135, MD3_ICON_CHECK, MD3_DARK_TERTIARY, MD3_DARK_ON_TERTIARY);
+    gui_draw_md3_text(528, 115, "Ready to boot Linux", MD3_DARK_ON_TERTIARY_CONTAINER, MD3_FONT_TITLE_MD);
+    gui_draw_md3_text(528, 138, "All required kernel and loader assets verified", MD3_DARK_ON_TERTIARY_CONTAINER, MD3_FONT_LABEL_SM);
   } else {
-    gui_draw_card(482, 104, 446, 54, COLOR_RGBA(120, 53, 15, 255), GUI_COLOR_ACCENT_AMBER);
-    gui_draw_text(498, 114, "[^] SETUP REQUIRED", GUI_COLOR_TEXT_MAIN, 2);
-    gui_draw_text(498, 136, "Tap Install Linux below to copy bundled files", GUI_COLOR_TEXT_MAIN, 1);
+    gui_draw_md3_card(&r_banner, MD3_RADIUS_MD, MD3_DARK_WARNING_CONTAINER, MD3_RGBA(0, 0, 0, 0), 0);
+    gui_draw_icon_status(506, 135, MD3_ICON_WARNING, MD3_DARK_WARNING, MD3_DARK_ON_WARNING);
+    gui_draw_md3_text(528, 115, "Setup required", MD3_DARK_ON_WARNING_CONTAINER, MD3_FONT_TITLE_MD);
+    gui_draw_md3_text(528, 138, "Select Install Linux below to copy bundled files", MD3_DARK_ON_WARNING_CONTAINER, MD3_FONT_LABEL_SM);
   }
 
-  gui_draw_rect(482, 170, 446, 1, GUI_COLOR_CARD_BORDER);
+  /* Asset verification rows */
+  struct {
+    const char *label;
+    const char *chip_text;
+    uint32_t chip_bg;
+    uint32_t chip_fg;
+  } asset_rows[5] = {
+    { "Kernel Image (zImage)",
+      status->kernel_present ? "Present" : "Missing",
+      status->kernel_present ? MD3_DARK_TERTIARY_CONTAINER : MD3_DARK_ERROR_CONTAINER,
+      status->kernel_present ? MD3_DARK_ON_TERTIARY_CONTAINER : MD3_DARK_ON_ERROR_CONTAINER },
+    { "Device Tree (vita.dtb)",
+      status->dtb_present ? "Present" : "Missing",
+      status->dtb_present ? MD3_DARK_TERTIARY_CONTAINER : MD3_DARK_ERROR_CONTAINER,
+      status->dtb_present ? MD3_DARK_ON_TERTIARY_CONTAINER : MD3_DARK_ON_ERROR_CONTAINER },
+    { "Baremetal Loader (payload.bin)",
+      status->payload_present ? "Present" : "Missing",
+      status->payload_present ? MD3_DARK_TERTIARY_CONTAINER : MD3_DARK_ERROR_CONTAINER,
+      status->payload_present ? MD3_DARK_ON_TERTIARY_CONTAINER : MD3_DARK_ON_ERROR_CONTAINER },
+    { "Kernel Plugin (loader.skprx)",
+      status->loader_present ? "Present" : "Missing",
+      status->loader_present ? MD3_DARK_TERTIARY_CONTAINER : MD3_DARK_ERROR_CONTAINER,
+      status->loader_present ? MD3_DARK_ON_TERTIARY_CONTAINER : MD3_DARK_ON_ERROR_CONTAINER },
+    { "Wi-Fi Config (wpa_supplicant)",
+      status->wifi_present ? "Configured" : "Template",
+      status->wifi_present ? MD3_DARK_TERTIARY_CONTAINER : MD3_DARK_WARNING_CONTAINER,
+      status->wifi_present ? MD3_DARK_ON_TERTIARY_CONTAINER : MD3_DARK_ON_WARNING_CONTAINER }
+  };
 
-  /* Asset rows */
-  gui_draw_text(494, 182, "Kernel Image (zImage)", GUI_COLOR_TEXT_MAIN, 1);
-  gui_draw_badge(790, 178, status->kernel_present ? "PRESENT" : "MISSING", GUI_COLOR_CARD_BG, status->kernel_present ? GUI_COLOR_ACCENT_GREEN : GUI_COLOR_ACCENT_RED);
+  for (int r = 0; r < 5; r++) {
+    int ry = 176 + r * 30;
+    gui_draw_md3_text(486, ry + 2, asset_rows[r].label, MD3_DARK_ON_SURFACE, MD3_FONT_BODY_MD);
+    gui_draw_md3_chip_right(924, ry, asset_rows[r].chip_text, asset_rows[r].chip_bg, asset_rows[r].chip_fg, MD3_RGBA(0, 0, 0, 0));
+    if (r < 4) {
+      gui_draw_rect(486, ry + 26, 438, 1, MD3_DARK_OUTLINE_VARIANT);
+    }
+  }
 
-  gui_draw_text(494, 210, "Device Tree (vita.dtb)", GUI_COLOR_TEXT_MAIN, 1);
-  gui_draw_badge(790, 206, status->dtb_present ? "PRESENT" : "MISSING", GUI_COLOR_CARD_BG, status->dtb_present ? GUI_COLOR_ACCENT_GREEN : GUI_COLOR_ACCENT_RED);
+  gui_draw_rect(482, 328, 444, 1, MD3_DARK_OUTLINE_VARIANT);
 
-  gui_draw_text(494, 238, "Baremetal Loader (payload.bin)", GUI_COLOR_TEXT_MAIN, 1);
-  gui_draw_badge(790, 234, status->payload_present ? "PRESENT" : "MISSING", GUI_COLOR_CARD_BG, status->payload_present ? GUI_COLOR_ACCENT_GREEN : GUI_COLOR_ACCENT_RED);
-
-  gui_draw_text(494, 266, "Kernel Plugin (loader.skprx)", GUI_COLOR_TEXT_MAIN, 1);
-  gui_draw_badge(790, 262, status->loader_present ? "PRESENT" : "MISSING", GUI_COLOR_CARD_BG, status->loader_present ? GUI_COLOR_ACCENT_GREEN : GUI_COLOR_ACCENT_RED);
-
-  gui_draw_text(494, 294, "Wi-Fi Config (wpa_supplicant)", GUI_COLOR_TEXT_MAIN, 1);
-  gui_draw_badge(790, 290, status->wifi_present ? "CONFIGURED" : "TEMPLATE", GUI_COLOR_CARD_BG, status->wifi_present ? GUI_COLOR_ACCENT_GREEN : GUI_COLOR_ACCENT_AMBER);
-
-  gui_draw_rect(482, 320, 446, 1, GUI_COLOR_CARD_BORDER);
-
-  /* Target summary */
+  /* Target metadata block */
   char dst_info[64];
   snprintf(dst_info, sizeof(dst_info), "%slinux/", target_mount);
-  gui_draw_text(494, 330, "Destination:", GUI_COLOR_TEXT_DIM, 1);
-  gui_draw_text(600, 330, dst_info, GUI_COLOR_ACCENT_CYAN, 1);
+  gui_draw_md3_text(486, 338, "Destination", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
+  gui_draw_md3_text(596, 338, dst_info, MD3_DARK_PRIMARY, MD3_FONT_MONO_SM);
 
-  gui_draw_text(494, 348, "Pre-Staging:", GUI_COLOR_TEXT_DIM, 1);
-  gui_draw_text(600, 348, "DRAM In-Memory (Active)", GUI_COLOR_ACCENT_GREEN, 1);
+  gui_draw_md3_text(486, 360, "Pre-Staging", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
+  gui_draw_md3_text(596, 360, "DRAM In-Memory (Active)", MD3_DARK_TERTIARY, MD3_FONT_BODY_MD);
 
   char free_str[16];
   format_size(g_mounts[g_selected_mount_idx].free_bytes, free_str, sizeof(free_str));
-  gui_draw_text(494, 366, "Free Space:", GUI_COLOR_TEXT_DIM, 1);
-  gui_draw_text(600, 366, free_str, GUI_COLOR_TEXT_MAIN, 1);
+  gui_draw_md3_text(486, 382, "Free Space", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
+  gui_draw_md3_text(596, 382, free_str, MD3_DARK_ON_SURFACE, MD3_FONT_BODY_MD);
 
-  gui_draw_text(494, 384, "Storage:", GUI_COLOR_TEXT_DIM, 1);
+  gui_draw_md3_text(486, 404, "Storage Role", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
   if (strcmp(target_mount, "ux0:") == 0) {
-    gui_draw_text(600, 384, "SD2Vita (Recommended #1)", GUI_COLOR_ACCENT_GREEN, 1);
+    gui_draw_md3_text(596, 404, "SD2Vita (Recommended #1)", MD3_DARK_TERTIARY, MD3_FONT_BODY_MD);
   } else if (strcmp(target_mount, "ur0:") == 0) {
-    gui_draw_text(600, 384, "Internal Storage (Recommended #2)", GUI_COLOR_ACCENT_CYAN, 1);
+    gui_draw_md3_text(596, 404, "Internal Storage (Recommended #2)", MD3_DARK_PRIMARY, MD3_FONT_BODY_MD);
   } else {
-    gui_draw_text(600, 384, "Secondary / Custom Partition", GUI_COLOR_TEXT_MUTED, 1);
+    gui_draw_md3_text(596, 404, "Secondary / Custom Partition", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_BODY_MD);
   }
 
-  /* Bottom Action Buttons */
+  /* Bottom Action Bar */
   if (!is_target_mounted) {
-    gui_draw_action_button(r_btn1, "MOUNT", "Mount storage partition", "CROSS", GUI_BTN_AMBER, pressed_btn == 1);
+    gui_draw_md3_button(r_btn1, "Mount Drive", "Mount storage partition", "X", MD3_BTN_FILLED_WARNING, pressed_btn == 1);
   } else if (installed) {
-    gui_draw_action_button(r_btn1, "BOOT LINUX", "Launch Linux 6.12", "CROSS", GUI_BTN_EMERALD, pressed_btn == 1);
+    gui_draw_md3_button(r_btn1, "Boot Linux", "Launch Linux 6.12", "X", MD3_BTN_FILLED_PRIMARY, pressed_btn == 1);
   } else {
-    gui_draw_action_button(r_btn1, "INSTALL", "Copy files to target", "CROSS", GUI_BTN_SKY, pressed_btn == 1);
+    gui_draw_md3_button(r_btn1, "Install Linux", "Copy files to target", "X", MD3_BTN_FILLED_PRIMARY, pressed_btn == 1);
   }
 
-  gui_draw_action_button(r_btn2, "DEBUG BOOT", "Verbose diagnostics", "SQUARE", GUI_BTN_SLATE, pressed_btn == 2);
-  gui_draw_action_button(r_btn3, installed ? "REINSTALL" : "COPY BOOT", "Sync bundled files", "TRIANGLE", GUI_BTN_SLATE, pressed_btn == 3);
-  gui_draw_action_button(r_btn4, "BOOT LOG", "Inspect diagnostics", "SELECT", GUI_BTN_SLATE, pressed_btn == 4);
+  gui_draw_md3_button(r_btn2, "Debug Boot", "Verbose diagnostics", "[]", MD3_BTN_TONAL, pressed_btn == 2);
+  gui_draw_md3_button(r_btn3, "Setup Wizard", "Guided install / sync", "/\\", MD3_BTN_TONAL, pressed_btn == 3);
+  gui_draw_md3_button(r_btn4, "Boot Log", "Inspect diagnostics", "SEL", MD3_BTN_TONAL, pressed_btn == 4);
 
   gui_swap_buffers();
 }
@@ -1124,12 +1666,12 @@ int main(int argc, char *argv[]) {
     }
   }
 
-  GuiRect r_update = {610, 12, 165, 36};
-  GuiRect r_exit   = {790, 12, 150, 36};
-  GuiRect r_btn1 = {20, 448, 235, 76};
-  GuiRect r_btn2 = {265, 448, 215, 76};
-  GuiRect r_btn3 = {490, 448, 215, 76};
-  GuiRect r_btn4 = {715, 448, 225, 76};
+  GuiRect r_update = {602, 14, 166, 36};
+  GuiRect r_exit   = {780, 14, 160, 36};
+  GuiRect r_btn1   = {20, 446, 236, 78};
+  GuiRect r_btn2   = {268, 446, 214, 78};
+  GuiRect r_btn3   = {494, 446, 214, 78};
+  GuiRect r_btn4   = {720, 446, 220, 78};
 
   int pressed_btn = 0;
   int needs_redraw = 1;
@@ -1144,6 +1686,21 @@ int main(int argc, char *argv[]) {
   }
   int installed = are_keyfiles_present_on_mount(&status);
   int has_bundled = are_bundled_files_present();
+
+  if (!installed && has_bundled) {
+    if (run_install_wizard(1)) {
+      boot_linux(g_mounts[g_selected_mount_idx].name, 0);
+    }
+    refresh_mounts();
+    is_target_mounted = g_mounts[g_selected_mount_idx].is_mounted;
+    memset(&status, 0, sizeof(status));
+    if (is_target_mounted) {
+      check_mount_files(g_mounts[g_selected_mount_idx].name, &status);
+    }
+    installed = are_keyfiles_present_on_mount(&status);
+    has_bundled = are_bundled_files_present();
+    needs_redraw = 1;
+  }
 
   while (1) {
     /* Periodic storage poll (every 120 frames / ~2 seconds) to avoid I/O stutters */
@@ -1184,11 +1741,9 @@ int main(int argc, char *argv[]) {
         visible_indices[visible_count++] = (int)i;
       }
     }
-    int card_h = g_show_all_drives ? 56 : 76;
-    int card_gap = g_show_all_drives ? 6 : 10;
-    int y_toggle = 92 + visible_count * (card_h + card_gap);
-    int toggle_h = g_show_all_drives ? 30 : 34;
-    GuiRect r_toggle = {20, y_toggle, 430, toggle_h};
+    int card_h = 0, card_gap = 0, y_toggle = 0, toggle_h = 0;
+    compute_drive_list_metrics(visible_count, &card_h, &card_gap, &y_toggle, &toggle_h);
+    GuiRect r_toggle = {DRIVE_LIST_X, y_toggle, DRIVE_LIST_W, toggle_h};
 
     /* ================= 2. TOUCH & CONTROLLER POLLING ================= */
     GuiTouchState ts;
@@ -1238,7 +1793,7 @@ int main(int argc, char *argv[]) {
       /* Partition selection touch */
       for (int v = 0; v < visible_count; v++) {
         int i = visible_indices[v];
-        GuiRect r_card = {20, 92 + v * (card_h + card_gap), 430, card_h};
+        GuiRect r_card = {DRIVE_LIST_X, DRIVE_LIST_Y + v * (card_h + card_gap), DRIVE_LIST_W, card_h};
         if (gui_hit_test(&r_card, ts.x, ts.y)) {
           if (g_selected_mount_idx != i) {
             g_selected_mount_idx = i;
@@ -1265,7 +1820,9 @@ int main(int argc, char *argv[]) {
         } else if (installed) {
           boot_linux(target_mount, 0);
         } else if (has_bundled) {
-          install_linux_files_to_mount(target_mount);
+          if (run_install_wizard(0)) {
+            boot_linux(g_mounts[g_selected_mount_idx].name, 0);
+          }
         }
         refresh_mounts();
         is_target_mounted = g_mounts[g_selected_mount_idx].is_mounted;
@@ -1299,13 +1856,15 @@ int main(int argc, char *argv[]) {
         continue;
       }
 
-      /* Reinstall / Copy Button */
+      /* Setup Wizard / Copy Button */
       if (gui_hit_test(&r_btn3, ts.x, ts.y)) {
         pressed_btn = 3;
         render_main_ui(&status, installed, has_bundled, pressed_btn, &r_update, &r_exit, &r_btn1, &r_btn2, &r_btn3, &r_btn4);
         sceKernelDelayThread(80 * 1000);
-        if (installed && has_bundled) {
-          install_linux_files_to_mount(target_mount);
+        if (has_bundled) {
+          if (run_install_wizard(0)) {
+            boot_linux(g_mounts[g_selected_mount_idx].name, 0);
+          }
         } else {
           copy_boot_files_to_mount(target_mount);
         }
@@ -1411,7 +1970,9 @@ int main(int argc, char *argv[]) {
         } else if (installed) {
           boot_linux(target_mount, 0);
         } else if (has_bundled) {
-          install_linux_files_to_mount(target_mount);
+          if (run_install_wizard(0)) {
+            boot_linux(g_mounts[g_selected_mount_idx].name, 0);
+          }
         }
         refresh_mounts();
         is_target_mounted = g_mounts[g_selected_mount_idx].is_mounted;
@@ -1444,8 +2005,10 @@ int main(int argc, char *argv[]) {
         pressed_btn = 3;
         render_main_ui(&status, installed, has_bundled, pressed_btn, &r_update, &r_exit, &r_btn1, &r_btn2, &r_btn3, &r_btn4);
         sceKernelDelayThread(80 * 1000);
-        if (installed && has_bundled) {
-          install_linux_files_to_mount(target_mount);
+        if (has_bundled) {
+          if (run_install_wizard(0)) {
+            boot_linux(g_mounts[g_selected_mount_idx].name, 0);
+          }
         } else {
           copy_boot_files_to_mount(target_mount);
         }

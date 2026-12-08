@@ -179,7 +179,8 @@ flowchart LR
 * **Direct Alpine Linux Boot (Desktop or CLI) & Hidden Read-Only Initramfs:**
   * Require Alpine Linux (Desktop or CLI) as the standard runtime environment and boot directly into it instead of exposing the read-only Buildroot environment to end users.
   * Keep the Buildroot initramfs strictly as an internal boot, storage-mount, and recovery stage so users always land directly in a persistent, writable Alpine Linux session.
-* **Step-by-Step First-Launch GUI Installation Program in Linux:**
+* **Step-by-Step Guided Installers (VitaOS VPK & First-Launch Linux GUI):**
+  * Add a 4-step Material Design 3 guided installation wizard in `LinuxOnVita.vpk` (Hardware Check -> Storage Selection -> Live Asset Installation -> Launch Linux).
   * Introduce a guided, step-by-step graphical installer on first launch in Linux to walk users through storage setup, choosing Alpine Desktop or CLI mode, Wi-Fi onboarding, user/SSH configuration, and hardware defaults.
 * **Unified Material Design 3 (MD3) Design Language:**
   * Build and adopt a consistent Material Design 3 design language across the LinuxOnVita website, the `LinuxOnVita.vpk` VitaOS launcher/installer, and all custom LinuxOnVita GUI utilities.
@@ -200,6 +201,9 @@ flowchart LR
   * **Hardware 8-bit Stencil & USSE `ATST` Alpha Discard:** Complete SGX543 rev-216 `ISPA`/`ISPB` stencil control bit discovery and USSE `ATST` alpha-test discard alongside the existing `TAGWRITEDIS` + `PASSTYPE_PUNCHTHROUGH` + S8 ZLS plumbing.
   * **Remaining Desktop OpenGL 1.x Compatibility:** Implement `glGetTexImage` texture readback, display lists (`glNewList`/`glCallList`), automatic mipmap generation, and remaining uncommon pixel format conversions if needed by target OpenGL applications.
   * **FBO Completeness & Multi-Attachment Edge Cases:** Expand `libGL.so.1` FBO/RBO completeness and multi-attachment edge handling beyond standard single-color/depth-renderbuffer FBOs.
+* **Repository Cleanup & Full Documentation Rewrite (End of v2.0.0):**
+  * Remove obsolete `v1.x` Buildroot user-facing scripts, legacy custom wrappers replaced by standard Linux tools, stale scratch/handoff notes, and outdated screenshots across the repository.
+  * Rewrite `README.md`, `USER_GUIDE.md`, and contributor/developer docs from scratch to reflect the `v2.0.0` Alpine-first architecture, guided VPK + Linux installers, Material Design 3 design system, and complete hardware feature set.
 
 ---
 
