@@ -3,6 +3,26 @@
 All notable changes to LinuxOnVita are documented here.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) conventions.
 
+## [v1.8.0] - 2026-12-07
+
+### What's New
+- Added full 4-core hardware 3D graphics acceleration for the PlayStation Vita 1000, PlayStation Vita 2000, and PlayStation TV.
+- Added OpenGL ES 2.0, OpenGL ES 1.1, desktop OpenGL 1.5, and EGL support so Alpine Linux applications, emulators, and games can render on the GPU out of the box.
+- Added runtime GPU frequency scaling from 41 MHz up to 222 MHz when 3D rendering contexts are active.
+- Added virtualized system-memory texture paging alongside dedicated video memory, expanding usable GPU memory to 312 MB.
+- Added hardware-accelerated video frame upload and color conversion for game streaming and media playback.
+- Added a hardware display cursor layer so moving the mouse pointer on the desktop stays responsive without interrupting 3D rendering.
+- Expanded the GPU verification tool with an automated 3D hardware test suite and OpenGL benchmarks.
+
+### What's Changed
+- Updated the desktop launcher to automatically refresh GPU drivers and install graphics environment defaults for applications and games.
+- Tuned gamepad and mouse input pacing to a steady 60 Hz cadence and automatically paused mouse emulation when applications read the raw gamepad directly.
+- Updated the Vita launcher app and firmware updater package metadata to v1.8.0.
+
+### What's Fixed
+- Fixed windowed 3D presentation so applications render directly into display buffers without slow CPU readback.
+- Fixed depth buffer store and load behavior, backface winding, and non-power-of-two repeating textures in 3D scenes.
+
 ## [v1.7.0] - 2026-11-30
 
 ### What's New

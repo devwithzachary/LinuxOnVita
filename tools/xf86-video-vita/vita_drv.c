@@ -23,6 +23,9 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 #include <xorg-server.h>
 
@@ -37,11 +40,16 @@
 #include <xf86Opt.h>
 #include <xf86_OSproc.h>
 #include <xf86cmap.h>
+#include <xf86Cursor.h>
 #include <xf86platformBus.h>
 #include <xf86str.h>
 #include <xf86xv.h>
+#include <cursorstr.h>
 #include <damage.h>
 #include <gcstruct.h>
+#include <os.h>
+#include <dix.h>
+#include <windowstr.h>
 
 #define VITA_DRV_NAME "vita"
 #define VITA_DRIVER_NAME "vita"
@@ -316,6 +324,61 @@ struct drm_vita_ptla_upload {
 #define DRM_IOCTL_VITA_PTLA_UPLOAD                                             \
   DRM_IOWR(DRM_COMMAND_BASE + 0x03, struct drm_vita_ptla_upload)
 
+#define VITA_X11_PRESENT_SOCK "/tmp/.vita-x11-present.sock"
+#define VITA_X11_OP_REGISTER 1U
+#define VITA_X11_OP_PRESENT 2U
+#define VITA_X11_OP_UNREG 3U
+#define VITA_X11_MAX_CLIENTS 16
+#define VITA_X11_MAX_BUFS 4
+
+struct vita_drm_gem_close {
+  uint32_t handle;
+  uint32_t pad;
+};
+
+struct vita_drm_prime_handle {
+  uint32_t handle;
+  uint32_t flags;
+  int32_t fd;
+};
+
+#define VITA_DRM_IOCTL_GEM_CLOSE DRM_IOW(0x09, struct vita_drm_gem_close)
+#define VITA_DRM_IOCTL_PRIME_FD_TO_HANDLE                                      \
+  DRM_IOWR(0x2E, struct vita_drm_prime_handle)
+
+struct vita_x11_req {
+  uint32_t op;
+  uint32_t win_id;
+  uint32_t buf_id;
+  uint32_t width;
+  uint32_t height;
+  uint32_t stride;
+  uint32_t fmt;
+  uint32_t seq;
+};
+
+struct vita_x11_rep {
+  uint32_t status;
+  uint32_t win_w;
+  uint32_t win_h;
+  uint32_t seq;
+  uint32_t dbg_xy;
+  uint32_t dbg_px;
+};
+
+struct vita_present_buf {
+  uint32_t gem_handle;
+  uint32_t width;
+  uint32_t height;
+  uint32_t stride;
+  uint32_t fmt;
+};
+
+struct vita_present_client {
+  int fd;
+  struct vita_present_buf bufs[VITA_X11_MAX_BUFS];
+};
+
 struct vita_xv_bo {
   uint32_t handle;
   uint32_t width;
@@ -368,6 +431,26 @@ typedef struct {
   struct vita_xv_bo xv_bo;
   Bool xv_logged_first;
 
+  /* Zero-copy PRIME X11 present server state */
+  int present_listen_fd;
+  struct vita_present_client present_clients[VITA_X11_MAX_CLIENTS];
+
+  /* Lock-free IFTU Plane B hardware cursor */
+  Bool sw_cursor;
+  xf86CursorInfoPtr cursor_info;
+  uint32_t cursor_handle;
+  uint32_t cursor_fb_id;
+  uint32_t cursor_pitch;
+  uint64_t cursor_size;
+  uint32_t *cursor_map;
+  uint32_t cursor_src[64 * 64];
+  uint8_t cursor_img_bits[64 * 64 / 4];
+  int cursor_img_valid;
+  int cursor_x, cursor_y;
+  int cursor_shift_x, cursor_shift_y;
+  Bool cursor_visible;
+  Bool cursor_dirty;
+
   CloseScreenProcPtr CloseScreen;
   OptionInfoPtr Options;
 } VitaRec, *VitaPtr;
@@ -377,11 +460,13 @@ typedef struct {
 enum {
   OPTION_DRI_DEV,
   OPTION_NO_ACCEL,
+  OPTION_SW_CURSOR,
 };
 
 static const OptionInfoRec VitaOptions[] = {
     {OPTION_DRI_DEV, "kmsdev", OPTV_STRING, {0}, FALSE},
     {OPTION_NO_ACCEL, "NoAccel", OPTV_BOOLEAN, {0}, FALSE},
+    {OPTION_SW_CURSOR, "SWCursor", OPTV_BOOLEAN, {0}, FALSE},
     {-1, NULL, OPTV_NONE, {0}, FALSE}};
 
 static SymTabRec VitaChipsets[] = {{0, "sgx543-iftu"}, {-1, NULL}};
@@ -1444,9 +1529,312 @@ static void VitaRestoreConsole(ScrnInfoPtr pScrn) {
     vita_ioctl(v->drm_fd, VITA_DRM_IOCTL_DROP_MASTER, 0);
 }
 
-static Bool VitaEnterVT(ScrnInfoPtr pScrn) { return VitaSetKmsMode(pScrn); }
+static void vita_cursor_disable_plane(VitaPtr v) {
+  struct vita_drm_mode_set_plane sp;
 
-static void VitaLeaveVT(ScrnInfoPtr pScrn) { VitaRestoreConsole(pScrn); }
+  if (!v->ovl_plane_id || v->drm_fd < 0)
+    return;
+  memset(&sp, 0, sizeof(sp));
+  sp.plane_id = v->ovl_plane_id;
+  vita_ioctl(v->drm_fd, VITA_DRM_IOCTL_SETPLANE, &sp);
+}
+
+static void vita_cursor_upload_shifted(VitaPtr v, int shift_x, int shift_y) {
+  uint32_t stride_px = v->cursor_pitch / 4U;
+  int sy, sx;
+
+  if (!v->cursor_map)
+    return;
+  memset(v->cursor_map, 0, (size_t)v->cursor_pitch * 64U);
+  for (sy = 0; sy < 64; sy++) {
+    int dy = sy + shift_y;
+
+    if (dy < 0 || dy >= 64)
+      continue;
+    for (sx = 0; sx < 64; sx++) {
+      int dx = sx + shift_x;
+
+      if (dx < 0 || dx >= 64)
+        continue;
+      v->cursor_map[(uint32_t)dy * stride_px + (uint32_t)dx] =
+          v->cursor_src[sy * 64 + sx];
+    }
+  }
+  v->cursor_shift_x = shift_x;
+  v->cursor_shift_y = shift_y;
+  v->cursor_dirty = FALSE;
+}
+
+static void vita_cursor_commit(ScrnInfoPtr pScrn) {
+  VitaPtr v = VITAPTR(pScrn);
+  struct vita_drm_mode_set_plane sp;
+  int max_x = pScrn->virtualX > 64 ? pScrn->virtualX - 64 : 0;
+  int max_y = pScrn->virtualY > 64 ? pScrn->virtualY - 64 : 0;
+  int px, py, shift_x, shift_y;
+
+  if (!v->cursor_visible || !v->cursor_fb_id || !v->ovl_plane_id ||
+      !pScrn->vtSema)
+    return;
+
+  px = v->cursor_x;
+  py = v->cursor_y;
+  if (px < 0)
+    px = 0;
+  if (px > max_x)
+    px = max_x;
+  if (py < 0)
+    py = 0;
+  if (py > max_y)
+    py = max_y;
+
+  shift_x = v->cursor_x - px;
+  shift_y = v->cursor_y - py;
+  if (v->cursor_dirty || shift_x != v->cursor_shift_x ||
+      shift_y != v->cursor_shift_y)
+    vita_cursor_upload_shifted(v, shift_x, shift_y);
+
+  memset(&sp, 0, sizeof(sp));
+  sp.plane_id = v->ovl_plane_id;
+  sp.crtc_id = v->crtc_id;
+  sp.fb_id = v->cursor_fb_id;
+  sp.crtc_x = px;
+  sp.crtc_y = py;
+  sp.crtc_w = 64;
+  sp.crtc_h = 64;
+  sp.src_x = 0;
+  sp.src_y = 0;
+  sp.src_w = 64U << 16;
+  sp.src_h = 64U << 16;
+  vita_ioctl(v->drm_fd, VITA_DRM_IOCTL_SETPLANE, &sp);
+}
+
+static Bool VitaUseHWCursorARGB(ScreenPtr pScreen, CursorPtr pCursor) {
+  ScrnInfoPtr pScrn = xf86ScreenToScrn(pScreen);
+  VitaPtr v = VITAPTR(pScrn);
+
+  return (v->cursor_fb_id && pCursor && pCursor->bits &&
+          pCursor->bits->width <= 64 && pCursor->bits->height <= 64);
+}
+
+static void VitaLoadCursorARGB(ScrnInfoPtr pScrn, CursorPtr pCursor) {
+  VitaPtr v = VITAPTR(pScrn);
+  int w, h, y, x;
+
+  if (!pCursor || !pCursor->bits || !pCursor->bits->argb)
+    return;
+  w = pCursor->bits->width;
+  h = pCursor->bits->height;
+  if (w > 64)
+    w = 64;
+  if (h > 64)
+    h = 64;
+  memset(v->cursor_src, 0, sizeof(v->cursor_src));
+  for (y = 0; y < h; y++) {
+    for (x = 0; x < w; x++) {
+      v->cursor_src[y * 64 + x] =
+          pCursor->bits->argb[y * pCursor->bits->width + x];
+    }
+  }
+  v->cursor_img_valid = 0;
+  v->cursor_dirty = TRUE;
+  vita_cursor_commit(pScrn);
+}
+
+static Bool VitaUseHWCursor(ScreenPtr pScreen, CursorPtr pCursor) {
+  ScrnInfoPtr pScrn = xf86ScreenToScrn(pScreen);
+  VitaPtr v = VITAPTR(pScrn);
+
+  return (v->cursor_fb_id && pCursor && pCursor->bits &&
+          pCursor->bits->width <= 64 && pCursor->bits->height <= 64);
+}
+
+static void vita_cursor_render_2color(VitaPtr v, uint32_t bg, uint32_t fg) {
+  const uint8_t *src = v->cursor_img_bits;
+  const uint8_t *mask = v->cursor_img_bits + 512;
+  int y, x;
+
+  for (y = 0; y < 64; y++) {
+    for (x = 0; x < 64; x++) {
+      int byte_idx = y * 8 + (x >> 3);
+      uint8_t bit = (uint8_t)(1U << (x & 7));
+
+      if ((mask[byte_idx] & bit) == 0U)
+        v->cursor_src[y * 64 + x] = 0x00000000U;
+      else if (src[byte_idx] & bit)
+        v->cursor_src[y * 64 + x] = 0xFF000000U | (fg & 0x00FFFFFFU);
+      else
+        v->cursor_src[y * 64 + x] = 0xFF000000U | (bg & 0x00FFFFFFU);
+    }
+  }
+}
+
+static void VitaLoadCursorImage(ScrnInfoPtr pScrn, unsigned char *bits) {
+  VitaPtr v = VITAPTR(pScrn);
+
+  if (!bits)
+    return;
+  memcpy(v->cursor_img_bits, bits, sizeof(v->cursor_img_bits));
+  v->cursor_img_valid = 1;
+  vita_cursor_render_2color(v, 0x000000U, 0xFFFFFFU);
+  v->cursor_dirty = TRUE;
+  vita_cursor_commit(pScrn);
+}
+
+static void VitaSetCursorColors(ScrnInfoPtr pScrn, int bg, int fg) {
+  VitaPtr v = VITAPTR(pScrn);
+
+  if (!v->cursor_img_valid)
+    return;
+  vita_cursor_render_2color(v, (uint32_t)bg, (uint32_t)fg);
+  v->cursor_dirty = TRUE;
+  vita_cursor_commit(pScrn);
+}
+
+static void VitaSetCursorPosition(ScrnInfoPtr pScrn, int x, int y) {
+  VitaPtr v = VITAPTR(pScrn);
+
+  v->cursor_x = x;
+  v->cursor_y = y;
+  vita_cursor_commit(pScrn);
+}
+
+static void VitaShowCursor(ScrnInfoPtr pScrn) {
+  VitaPtr v = VITAPTR(pScrn);
+
+  v->cursor_visible = TRUE;
+  vita_cursor_commit(pScrn);
+}
+
+static void VitaHideCursor(ScrnInfoPtr pScrn) {
+  VitaPtr v = VITAPTR(pScrn);
+
+  v->cursor_visible = FALSE;
+  vita_cursor_disable_plane(v);
+}
+
+static void VitaInitCursor(ScreenPtr pScreen) {
+  ScrnInfoPtr pScrn = xf86ScreenToScrn(pScreen);
+  VitaPtr v = VITAPTR(pScrn);
+  struct vita_drm_mode_create_dumb creq;
+  struct vita_drm_mode_fb_cmd2 fb2;
+  struct vita_drm_mode_map_dumb mreq;
+  xf86CursorInfoPtr c;
+
+  if (v->sw_cursor || !v->ovl_plane_id)
+    return;
+
+  xf86LoadSubModule(pScrn, "ramdac");
+
+  memset(&creq, 0, sizeof(creq));
+  creq.width = 64;
+  creq.height = 64;
+  creq.bpp = 32;
+  if (vita_ioctl(v->drm_fd, VITA_DRM_IOCTL_CREATE_DUMB, &creq) < 0)
+    return;
+  v->cursor_handle = creq.handle;
+  v->cursor_pitch = creq.pitch;
+  v->cursor_size = creq.size;
+
+  memset(&fb2, 0, sizeof(fb2));
+  fb2.width = 64;
+  fb2.height = 64;
+  fb2.pixel_format = 0x34325241U; /* DRM_FORMAT_ARGB8888 */
+  fb2.handles[0] = v->cursor_handle;
+  fb2.pitches[0] = v->cursor_pitch;
+  if (vita_ioctl(v->drm_fd, VITA_DRM_IOCTL_ADDFB2, &fb2) < 0) {
+    struct vita_drm_mode_destroy_dumb dreq = {v->cursor_handle};
+
+    vita_ioctl(v->drm_fd, VITA_DRM_IOCTL_DESTROY_DUMB, &dreq);
+    v->cursor_handle = 0;
+    return;
+  }
+  v->cursor_fb_id = fb2.fb_id;
+
+  memset(&mreq, 0, sizeof(mreq));
+  mreq.handle = v->cursor_handle;
+  if (vita_ioctl(v->drm_fd, VITA_DRM_IOCTL_MAP_DUMB, &mreq) < 0) {
+    vita_ioctl(v->drm_fd, VITA_DRM_IOCTL_RMFB, &v->cursor_fb_id);
+    v->cursor_fb_id = 0;
+    return;
+  }
+  v->cursor_map = mmap(NULL, (size_t)v->cursor_size, PROT_READ | PROT_WRITE,
+                       MAP_SHARED, v->drm_fd, (off_t)mreq.offset);
+  if (v->cursor_map == MAP_FAILED) {
+    v->cursor_map = NULL;
+    vita_ioctl(v->drm_fd, VITA_DRM_IOCTL_RMFB, &v->cursor_fb_id);
+    v->cursor_fb_id = 0;
+    return;
+  }
+  memset(v->cursor_map, 0, (size_t)v->cursor_size);
+
+  c = xf86CreateCursorInfoRec();
+  if (!c)
+    return;
+  c->MaxWidth = 64;
+  c->MaxHeight = 64;
+  c->Flags = HARDWARE_CURSOR_TRUECOLOR_AT_8BPP |
+             HARDWARE_CURSOR_UPDATE_UNHIDDEN |
+             HARDWARE_CURSOR_SOURCE_MASK_NOT_INTERLEAVED |
+             HARDWARE_CURSOR_ARGB;
+  c->SetCursorColors = VitaSetCursorColors;
+  c->SetCursorPosition = VitaSetCursorPosition;
+  c->LoadCursorImage = VitaLoadCursorImage;
+  c->HideCursor = VitaHideCursor;
+  c->ShowCursor = VitaShowCursor;
+  c->UseHWCursor = VitaUseHWCursor;
+  c->UseHWCursorARGB = VitaUseHWCursorARGB;
+  c->LoadCursorARGB = VitaLoadCursorARGB;
+
+  if (!xf86InitCursor(pScreen, c)) {
+    xf86DestroyCursorInfoRec(c);
+    return;
+  }
+  v->cursor_info = c;
+  xf86DrvMsg(pScrn->scrnIndex, X_INFO,
+             "IFTU Plane B hardware cursor initialized (plane=%u, 64x64 ARGB8888, lock-free async)\n",
+             v->ovl_plane_id);
+}
+
+static void VitaCloseCursor(ScrnInfoPtr pScrn) {
+  VitaPtr v = VITAPTR(pScrn);
+
+  vita_cursor_disable_plane(v);
+  if (v->cursor_info) {
+    xf86DestroyCursorInfoRec(v->cursor_info);
+    v->cursor_info = NULL;
+  }
+  if (v->cursor_map) {
+    munmap(v->cursor_map, (size_t)v->cursor_size);
+    v->cursor_map = NULL;
+  }
+  if (v->cursor_fb_id) {
+    vita_ioctl(v->drm_fd, VITA_DRM_IOCTL_RMFB, &v->cursor_fb_id);
+    v->cursor_fb_id = 0;
+  }
+  if (v->cursor_handle) {
+    struct vita_drm_mode_destroy_dumb dreq = {v->cursor_handle};
+
+    vita_ioctl(v->drm_fd, VITA_DRM_IOCTL_DESTROY_DUMB, &dreq);
+    v->cursor_handle = 0;
+  }
+}
+
+static Bool VitaEnterVT(ScrnInfoPtr pScrn) {
+  VitaPtr v = VITAPTR(pScrn);
+
+  if (!VitaSetKmsMode(pScrn))
+    return FALSE;
+  if (v->cursor_visible)
+    vita_cursor_commit(pScrn);
+  return TRUE;
+}
+
+static void VitaLeaveVT(ScrnInfoPtr pScrn) {
+  VitaPtr v = VITAPTR(pScrn);
+
+  vita_cursor_disable_plane(v);
+  VitaRestoreConsole(pScrn);
+}
 
 static Bool VitaSwitchMode(ScrnInfoPtr pScrn, DisplayModePtr mode) {
   (void)mode;
@@ -1492,10 +1880,447 @@ static void VitaLoadPalette(ScrnInfoPtr pScrn, int numColors, int *indices,
   (void)pVisual;
 }
 
+static void vita_present_close_slot(VitaPtr v, struct vita_present_client *cl,
+                                    int idx) {
+  if (cl->bufs[idx].gem_handle) {
+    struct vita_drm_gem_close creq = {cl->bufs[idx].gem_handle, 0};
+
+    vita_ioctl(v->drm_fd, VITA_DRM_IOCTL_GEM_CLOSE, &creq);
+    memset(&cl->bufs[idx], 0, sizeof(cl->bufs[idx]));
+  }
+}
+
+static void vita_present_drop_client(VitaPtr v, struct vita_present_client *cl) {
+  int i;
+
+  if (cl->fd >= 0) {
+    RemoveNotifyFd(cl->fd);
+    close(cl->fd);
+    cl->fd = -1;
+  }
+  for (i = 0; i < VITA_X11_MAX_BUFS; i++)
+    vita_present_close_slot(v, cl, i);
+}
+
+static void VitaPresentClientCb(int fd, int xevents, void *data) {
+  ScreenPtr pScreen = (ScreenPtr)data;
+  ScrnInfoPtr pScrn = xf86ScreenToScrn(pScreen);
+  VitaPtr v = VITAPTR(pScrn);
+  struct vita_present_client *cl = NULL;
+  int i;
+
+  (void)xevents;
+  for (i = 0; i < VITA_X11_MAX_CLIENTS; i++) {
+    if (v->present_clients[i].fd == fd) {
+      cl = &v->present_clients[i];
+      break;
+    }
+  }
+  if (!cl) {
+    RemoveNotifyFd(fd);
+    close(fd);
+    return;
+  }
+
+  for (;;) {
+    struct vita_x11_req req;
+    struct vita_x11_rep rep;
+    struct msghdr msg;
+    struct iovec iov;
+    char cbuf[CMSG_SPACE(sizeof(int))];
+    struct cmsghdr *cmsg;
+    int recv_fd = -1;
+    ssize_t n;
+
+    memset(&msg, 0, sizeof(msg));
+    iov.iov_base = &req;
+    iov.iov_len = sizeof(req);
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = cbuf;
+    msg.msg_controllen = sizeof(cbuf);
+
+    n = recvmsg(fd, &msg, 0);
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+      break;
+    if (n <= 0 || (size_t)n != sizeof(req)) {
+      for (cmsg = CMSG_FIRSTHDR(&msg); cmsg; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
+        if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS) {
+          memcpy(&recv_fd, CMSG_DATA(cmsg), sizeof(int));
+          if (recv_fd >= 0)
+            close(recv_fd);
+        }
+      }
+      vita_present_drop_client(v, cl);
+      return;
+    }
+
+    for (cmsg = CMSG_FIRSTHDR(&msg); cmsg; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
+      if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS) {
+        memcpy(&recv_fd, CMSG_DATA(cmsg), sizeof(int));
+        break;
+      }
+    }
+
+    memset(&rep, 0, sizeof(rep));
+    rep.status = (uint32_t)-1;
+    rep.seq = req.seq;
+
+    if (req.op == VITA_X11_OP_REGISTER) {
+      if (recv_fd >= 0 && req.buf_id < VITA_X11_MAX_BUFS && req.width > 0 &&
+          req.height > 0 && req.stride >= req.width * 2U) {
+        struct vita_drm_prime_handle pimp;
+
+        memset(&pimp, 0, sizeof(pimp));
+        pimp.fd = recv_fd;
+        if (vita_ioctl(v->drm_fd, VITA_DRM_IOCTL_PRIME_FD_TO_HANDLE, &pimp) == 0) {
+          vita_present_close_slot(v, cl, (int)req.buf_id);
+          cl->bufs[req.buf_id].gem_handle = pimp.handle;
+          cl->bufs[req.buf_id].width = req.width;
+          cl->bufs[req.buf_id].height = req.height;
+          cl->bufs[req.buf_id].stride = req.stride;
+          cl->bufs[req.buf_id].fmt = req.fmt;
+          rep.status = 0;
+        } else {
+          xf86DrvMsg(pScrn->scrnIndex, X_WARNING,
+                     "PRIME_FD_TO_HANDLE failed: %s\n", strerror(errno));
+        }
+      }
+      if (recv_fd >= 0)
+        close(recv_fd);
+    } else if (req.op == VITA_X11_OP_UNREG) {
+      if (recv_fd >= 0)
+        close(recv_fd);
+      if (req.buf_id < VITA_X11_MAX_BUFS) {
+        vita_present_close_slot(v, cl, (int)req.buf_id);
+        rep.status = 0;
+      }
+    } else if (req.op == VITA_X11_OP_PRESENT) {
+      static int present_warn_cnt = 0;
+      WindowPtr pWin = NULL;
+
+      if (recv_fd >= 0)
+        close(recv_fd);
+      if (req.buf_id < VITA_X11_MAX_BUFS &&
+          dixLookupWindow(&pWin, (XID)req.win_id, serverClient, DixWriteAccess) ==
+              Success &&
+          pWin) {
+        struct vita_present_buf *buf = &cl->bufs[req.buf_id];
+
+        rep.win_w = pWin->drawable.width;
+        rep.win_h = pWin->drawable.height;
+        rep.status = 0;
+
+        if (!pScrn->vtSema) {
+          rep.status = 16U;
+          rep.dbg_px = ((uint32_t)pWin->viewable) |
+                       ((uint32_t)pWin->mapped << 1) |
+                       ((uint32_t)pWin->realized << 2);
+          if (present_warn_cnt < 5) {
+            present_warn_cnt++;
+            xf86DrvMsg(pScrn->scrnIndex, X_WARNING,
+                       "PRIME present skipped: vtSema=0 win=0x%x flags=0x%x\n",
+                       req.win_id, rep.dbg_px);
+          }
+        } else if (!pWin->viewable) {
+          rep.status = 15U;
+          rep.dbg_px = ((uint32_t)pWin->viewable) |
+                       ((uint32_t)pWin->mapped << 1) |
+                       ((uint32_t)pWin->realized << 2) |
+                       ((uint32_t)pScrn->vtSema << 3);
+          if (present_warn_cnt < 5) {
+            present_warn_cnt++;
+            xf86DrvMsg(pScrn->scrnIndex, X_WARNING,
+                       "PRIME present skipped: !viewable win=0x%x flags=0x%x\n",
+                       req.win_id, rep.dbg_px);
+          }
+        } else if (!v->gpu_online || !buf->gem_handle) {
+          rep.status = 13U;
+        } else {
+          int bw = (int)((buf->width < rep.win_w) ? buf->width : rep.win_w);
+          int bh = (int)((buf->height < rep.win_h) ? buf->height : rep.win_h);
+
+          if (bw > pScreen->width)
+            bw = pScreen->width;
+          if (bh > pScreen->height)
+            bh = pScreen->height;
+
+          if (bw <= 0 || bh <= 0) {
+            rep.status = 14U;
+          } else {
+            PixmapPtr pScreenPix = pScreen->GetScreenPixmap(pScreen);
+            PixmapPtr pWinPix = pScreen->GetWindowPixmap(pWin);
+            Bool is_scr = (!pWinPix || pWinPix == pScreenPix);
+            unsigned long dst_off = 0UL, dst_pitch = 0UL;
+            uint32_t dst_fmt = 0xFFFFFFFFU;
+            int pix_x = 0, pix_y = 0;
+            Bool dst_ok = FALSE;
+            RegionPtr reg = &pWin->clipList;
+            int nbox = 0;
+            int blitted = 0;
+            int blit_err = 0;
+            int last_dx = 0, last_dy = 0, last_sw = 0, last_sh = 0;
+            int dmg_x1 = 0, dmg_y1 = 0, dmg_x2 = 0, dmg_y2 = 0;
+
+            if (is_scr) {
+              dst_off = 0UL;
+              dst_pitch = (unsigned long)v->scanout_pitch;
+              dst_fmt = vita_bpp_to_ptla_fmt(pScrn->bitsPerPixel);
+              if (dst_fmt == 0xFFFFFFFFU)
+                dst_fmt = VITA_PTLA_FMT_ARGB8888;
+              pix_x = 0;
+              pix_y = 0;
+              dst_ok = TRUE;
+            } else if (v->exa) {
+              if (!exaDrawableIsOffscreen(&pWinPix->drawable))
+                exaMoveInPixmap(pWinPix);
+              if (exaDrawableIsOffscreen(&pWinPix->drawable)) {
+                dst_off = exaGetPixmapOffset(pWinPix);
+                dst_pitch = exaGetPixmapPitch(pWinPix);
+                dst_fmt = vita_bpp_to_ptla_fmt(pWinPix->drawable.bitsPerPixel);
+                pix_x = pWinPix->screen_x;
+                pix_y = pWinPix->screen_y;
+                dst_ok = (dst_fmt != 0xFFFFFFFFU);
+              }
+            }
+
+            if (!RegionNotEmpty(reg) && RegionNotEmpty(&pWin->borderClip))
+              reg = &pWin->borderClip;
+
+            if (dst_ok && RegionNotEmpty(reg)) {
+              BoxPtr pbox = RegionRects(reg);
+              int bi;
+
+              nbox = RegionNumRects(reg);
+              for (bi = 0; bi < nbox; bi++) {
+                int bx1 = (pbox[bi].x1 > pWin->drawable.x) ? pbox[bi].x1
+                                                           : pWin->drawable.x;
+                int by1 = (pbox[bi].y1 > pWin->drawable.y) ? pbox[bi].y1
+                                                           : pWin->drawable.y;
+                int bx2 = (pbox[bi].x2 < pWin->drawable.x + bw)
+                              ? pbox[bi].x2
+                              : (pWin->drawable.x + bw);
+                int by2 = (pbox[bi].y2 < pWin->drawable.y + bh)
+                              ? pbox[bi].y2
+                              : (pWin->drawable.y + bh);
+                int sw, sh, sx, sy, dx, dy;
+
+                if (bx1 < 0)
+                  bx1 = 0;
+                if (by1 < 0)
+                  by1 = 0;
+                if (bx2 > pScreen->width)
+                  bx2 = pScreen->width;
+                if (by2 > pScreen->height)
+                  by2 = pScreen->height;
+                sw = bx2 - bx1;
+                sh = by2 - by1;
+                sx = bx1 - pWin->drawable.x;
+                sy = by1 - pWin->drawable.y;
+                dx = bx1 - pix_x;
+                dy = by1 - pix_y;
+                if (sw > 0 && sh > 0 && sx >= 0 && sy >= 0 && dx >= 0 &&
+                    dy >= 0 && (uint32_t)(sx + sw) <= buf->width &&
+                    (uint32_t)(sy + sh) <= buf->height) {
+                  struct drm_vita_ptla_blit blit;
+
+                  memset(&blit, 0, sizeof(blit));
+                  blit.src_handle = buf->gem_handle;
+                  blit.src_offset = 0;
+                  blit.src_stride = buf->stride;
+                  blit.src_fmt = buf->fmt;
+                  blit.dst_handle = v->vram_handle;
+                  blit.dst_offset = (uint32_t)dst_off;
+                  blit.dst_stride = (uint32_t)dst_pitch;
+                  blit.dst_fmt = dst_fmt;
+                  blit.sx = (uint32_t)sx;
+                  blit.sy = (uint32_t)sy;
+                  blit.sw = (uint32_t)sw;
+                  blit.sh = (uint32_t)sh;
+                  blit.dx = (uint32_t)dx;
+                  blit.dy = (uint32_t)dy;
+                  blit.dw = (uint32_t)sw;
+                  blit.dh = (uint32_t)sh;
+                  if (vita_ioctl(v->drm_fd, DRM_IOCTL_VITA_PTLA_BLIT, &blit) == 0) {
+                    if (blitted == 0) {
+                      dmg_x1 = bx1;
+                      dmg_y1 = by1;
+                      dmg_x2 = bx2;
+                      dmg_y2 = by2;
+                    } else {
+                      if (bx1 < dmg_x1) dmg_x1 = bx1;
+                      if (by1 < dmg_y1) dmg_y1 = by1;
+                      if (bx2 > dmg_x2) dmg_x2 = bx2;
+                      if (by2 > dmg_y2) dmg_y2 = by2;
+                    }
+                    blitted++;
+                    last_dx = dx;
+                    last_dy = dy;
+                    last_sw = sw;
+                    last_sh = sh;
+                  } else {
+                    blit_err = errno;
+                  }
+                }
+              }
+            }
+
+            if (blitted > 0) {
+              if (!is_scr) {
+                BoxRec dbox = {(short)dmg_x1, (short)dmg_y1,
+                               (short)dmg_x2, (short)dmg_y2};
+                RegionRec dreg;
+
+                RegionInit(&dreg, &dbox, 1);
+                DamageRegionAppend(&pWin->drawable, &dreg);
+                DamageRegionProcessPending(&pWin->drawable);
+                RegionUninit(&dreg);
+              }
+              rep.dbg_xy = ((uint32_t)last_dx & 0x7FFFU) |
+                           (((uint32_t)last_dy & 0x7FFFU) << 16) |
+                           (is_scr ? 0x80000000U : 0U);
+              if (v->vram_map && dst_pitch >= 4UL) {
+                size_t px_off = dst_off +
+                                (size_t)(last_dy + last_sh / 2) * dst_pitch +
+                                (size_t)(last_dx + last_sw / 2) * 4U;
+                if (px_off + 4U <= (size_t)v->vram_size) {
+                  __sync_synchronize();
+                  rep.dbg_px =
+                      *(volatile uint32_t *)((const uint8_t *)v->vram_map +
+                                             px_off);
+                }
+              }
+            } else {
+              rep.status = blit_err
+                               ? (1000U + (uint32_t)blit_err)
+                               : (!dst_ok ? 10U
+                                          : (!RegionNotEmpty(reg) ? 11U : 12U));
+              if (present_warn_cnt < 5) {
+                present_warn_cnt++;
+                xf86DrvMsg(
+                    pScrn->scrnIndex, X_WARNING,
+                    "PRIME present skipped/failed: status=%u err=%d "
+                    "win=0x%x(%d,%d %ux%u) is_scr=%d nbox=%d "
+                    "src=(h=%u %ux%u st=%u fmt=%u) "
+                    "dst=(off=%lu pitch=%lu fmt=%u) ext=(%d,%d,%d,%d)\n",
+                    rep.status, blit_err, req.win_id, pWin->drawable.x,
+                    pWin->drawable.y, pWin->drawable.width,
+                    pWin->drawable.height,
+                    (!pWinPix || pWinPix == pScreenPix) ? 1 : 0, nbox,
+                    buf->gem_handle, buf->width, buf->height, buf->stride,
+                    buf->fmt, dst_off, dst_pitch, dst_fmt,
+                    reg->extents.x1, reg->extents.y1, reg->extents.x2,
+                    reg->extents.y2);
+              }
+            }
+          }
+        }
+      } else if (present_warn_cnt < 5) {
+        present_warn_cnt++;
+        xf86DrvMsg(pScrn->scrnIndex, X_WARNING,
+                   "PRIME present dixLookupWindow failed: win=0x%x buf=%u\n",
+                   req.win_id, req.buf_id);
+      }
+    } else if (recv_fd >= 0) {
+      close(recv_fd);
+    }
+
+    send(fd, &rep, sizeof(rep), MSG_NOSIGNAL);
+  }
+}
+
+static void VitaPresentListenCb(int fd, int xevents, void *data) {
+  ScreenPtr pScreen = (ScreenPtr)data;
+  ScrnInfoPtr pScrn = xf86ScreenToScrn(pScreen);
+  VitaPtr v = VITAPTR(pScrn);
+
+  (void)xevents;
+  for (;;) {
+    int cfd = accept(fd, NULL, NULL);
+    int i, fl;
+
+    if (cfd < 0)
+      break;
+    fl = fcntl(cfd, F_GETFL, 0);
+    if (fl >= 0)
+      fcntl(cfd, F_SETFL, fl | O_NONBLOCK);
+    fcntl(cfd, F_SETFD, FD_CLOEXEC);
+
+    for (i = 0; i < VITA_X11_MAX_CLIENTS; i++) {
+      if (v->present_clients[i].fd < 0) {
+        memset(&v->present_clients[i], 0, sizeof(v->present_clients[i]));
+        v->present_clients[i].fd = cfd;
+        SetNotifyFd(cfd, VitaPresentClientCb, X_NOTIFY_READ, pScreen);
+        break;
+      }
+    }
+    if (i == VITA_X11_MAX_CLIENTS)
+      close(cfd);
+  }
+}
+
+static void VitaInitPresent(ScreenPtr pScreen) {
+  ScrnInfoPtr pScrn = xf86ScreenToScrn(pScreen);
+  VitaPtr v = VITAPTR(pScrn);
+  struct sockaddr_un sa;
+  int i, lfd, fl;
+
+  v->present_listen_fd = -1;
+  for (i = 0; i < VITA_X11_MAX_CLIENTS; i++) {
+    memset(&v->present_clients[i], 0, sizeof(v->present_clients[i]));
+    v->present_clients[i].fd = -1;
+  }
+
+  lfd = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (lfd < 0)
+    return;
+  fl = fcntl(lfd, F_GETFL, 0);
+  if (fl >= 0)
+    fcntl(lfd, F_SETFL, fl | O_NONBLOCK);
+  fcntl(lfd, F_SETFD, FD_CLOEXEC);
+
+  unlink(VITA_X11_PRESENT_SOCK);
+  memset(&sa, 0, sizeof(sa));
+  sa.sun_family = AF_UNIX;
+  snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", VITA_X11_PRESENT_SOCK);
+  if (bind(lfd, (struct sockaddr *)&sa, sizeof(sa)) < 0 || listen(lfd, 8) < 0) {
+    xf86DrvMsg(pScrn->scrnIndex, X_WARNING,
+               "Zero-copy PRIME X11 present socket bind/listen failed: %s\n",
+               strerror(errno));
+    close(lfd);
+    return;
+  }
+  chmod(VITA_X11_PRESENT_SOCK, 0666);
+  v->present_listen_fd = lfd;
+  SetNotifyFd(lfd, VitaPresentListenCb, X_NOTIFY_READ, pScreen);
+  xf86DrvMsg(pScrn->scrnIndex, X_INFO,
+             "Zero-copy PRIME X11 present socket active: %s\n",
+             VITA_X11_PRESENT_SOCK);
+}
+
+static void VitaClosePresent(ScreenPtr pScreen) {
+  ScrnInfoPtr pScrn = xf86ScreenToScrn(pScreen);
+  VitaPtr v = VITAPTR(pScrn);
+  int i;
+
+  for (i = 0; i < VITA_X11_MAX_CLIENTS; i++) {
+    if (v->present_clients[i].fd >= 0)
+      vita_present_drop_client(v, &v->present_clients[i]);
+  }
+  if (v->present_listen_fd >= 0) {
+    RemoveNotifyFd(v->present_listen_fd);
+    close(v->present_listen_fd);
+    v->present_listen_fd = -1;
+    unlink(VITA_X11_PRESENT_SOCK);
+  }
+}
+
 static Bool VitaCloseScreen(ScreenPtr pScreen) {
   ScrnInfoPtr pScrn = xf86ScreenToScrn(pScreen);
   VitaPtr v = VITAPTR(pScrn);
 
+  VitaClosePresent(pScreen);
+  VitaCloseCursor(pScrn);
   VitaXvStopVideo(pScrn, v, TRUE);
 
   if (v->exa) {
@@ -1592,6 +2417,7 @@ static Bool VitaPreInit(ScrnInfoPtr pScrn, int flags) {
   xf86ProcessOptions(pScrn->scrnIndex, pScrn->options, v->Options);
 
   v->no_accel = xf86ReturnOptValBool(v->Options, OPTION_NO_ACCEL, FALSE);
+  v->sw_cursor = xf86ReturnOptValBool(v->Options, OPTION_SW_CURSOR, FALSE);
   devpath = xf86GetOptValString(v->Options, OPTION_DRI_DEV);
 
 #ifdef XSERVER_PLATFORM_BUS
@@ -1797,9 +2623,13 @@ static Bool VitaScreenInit(ScreenPtr pScreen, int argc, char **argv) {
     VitaInitExa(pScreen);
 
   xf86SetBlackWhitePixels(pScreen);
-  xf86SetBackingStore(pScreen);
+  /*
+   * Keep BackingStore disabled: Composite backing store redirects windows into
+   * offscreen pixmaps, doubling scanout bandwidth and causing cursor flicker.
+   */
   xf86SetSilkenMouse(pScreen);
   miDCInitialize(pScreen, xf86GetPointerScreenFuncs());
+  VitaInitCursor(pScreen);
 
   if (!miCreateDefColormap(pScreen))
     return FALSE;
@@ -1810,6 +2640,7 @@ static Bool VitaScreenInit(ScreenPtr pScreen, int argc, char **argv) {
 
   xf86DPMSInit(pScreen, VitaDPMSSet, 0);
   VitaInitVideo(pScreen);
+  VitaInitPresent(pScreen);
 
   pScrn->vtSema = TRUE;
   pScreen->SaveScreen = VitaSaveScreen;

@@ -1,0 +1,229 @@
+--- a/main.c
++++ b/main.c
+@@ -103,6 +103,16 @@
+ unsigned int dtb_size;
+ uint32_t prestaged_model_type;
+ 
++#define PRESTAGED_MAX_CHUNKS 32
++struct prestaged_chunk {
++	uint32_t paddr;
++	uint32_t size;
++};
++struct prestaged_chunk zimage_chunks[PRESTAGED_MAX_CHUNKS];
++uint32_t zimage_num_chunks;
++
++int load_file_chunked(const char *path, unsigned int *total_size);
++
+ static void setup_payload(void)
+ {
+ 	memset(&resume_ctx, 0, sizeof(resume_ctx));
+@@ -277,6 +287,8 @@
+ 	 */
+ 	zimage_load_paddr = 0;
+ 	zimage_size = 0;
++	zimage_num_chunks = 0;
++	memset(zimage_chunks, 0, sizeof(zimage_chunks));
+ 	dtb_load_paddr = 0;
+ 	dtb_size = 0;
+ 
+@@ -308,6 +320,8 @@
+ 		char zpath[64];
+ 		snprintf(zpath, sizeof(zpath), "%slinux/zImage", target_mount);
+ 		z_ret = load_file_phycont(zpath, &zimage_uid, &zimage_vaddr, &zimage_size);
++		if (z_ret < 0)
++			z_ret = load_file_chunked(zpath, &zimage_size);
+ 		if (z_ret >= 0) {
+ 			LOG("Loaded zImage from %s\n", zpath);
+ 		}
+@@ -321,6 +335,8 @@
+ 			char zpath[64];
+ 			snprintf(zpath, sizeof(zpath), "%slinux/zImage", standard_mounts[i]);
+ 			z_ret = load_file_phycont(zpath, &zimage_uid, &zimage_vaddr, &zimage_size);
++			if (z_ret < 0)
++				z_ret = load_file_chunked(zpath, &zimage_size);
+ 			if (z_ret >= 0) {
+ 				LOG("Loaded zImage from %s\n", zpath);
+ 				break;
+@@ -332,10 +348,14 @@
+ 		ksceKernelGetPaddr(zimage_vaddr, &zimage_load_paddr);
+ 		LOG("Pre-staged zImage: paddr 0x%08X, size %u bytes\n",
+ 		    (unsigned int)zimage_load_paddr, zimage_size);
++	} else if (z_ret >= 0 && zimage_num_chunks > 0) {
++		LOG("Pre-staged zImage in %u scatter-gather chunks (%u bytes)\n",
++		    (unsigned int)zimage_num_chunks, zimage_size);
+ 	} else {
+ 		LOG("Notice: zImage pre-staging not available (code 0x%08X)\n", z_ret);
+ 		zimage_load_paddr = 0;
+ 		zimage_size = 0;
++		zimage_num_chunks = 0;
+ 	}
+ 
+ 	/* Determine model DTB filename from kbl_param */
+@@ -531,10 +551,6 @@
+ int alloc_phycont(unsigned int size, unsigned int alignment, SceUID *uid, void **addr)
+ {
+ 	static const SceUInt32 mem_types[] = {
+-		0x0C80D060, /* SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_RW (~256MB pool) */
+-		0x0D808060, /* SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW */
+-		0x40408006, /* SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_CDRAM_RW (128MB CDRAM pool) */
+-		0x09408060, /* SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW */
++		0x0C80D060, /* SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_RW */
+ 		0x1080D006, /* SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_ROOT_PHYCONT_RW */
+-		0x30808006, /* SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_ROOT_PHYCONT_NC_RW */
+ 	};
+@@ -564,6 +582,90 @@
+ 	return -1;
+ }
+ 
++int load_file_chunked(const char *path, unsigned int *total_size)
++{
++	static const unsigned int try_sizes[] = {
++		4U * 1024U * 1024U,
++		2U * 1024U * 1024U,
++		1U * 1024U * 1024U,
++	};
++	SceUID uids[PRESTAGED_MAX_CHUNKS];
++	unsigned int num = 0, offset = 0, file_size;
++	SceUID fd = ksceIoOpen(path, SCE_O_RDONLY, 0);
++
++	if (fd < 0)
++		return fd;
++
++	file_size = ksceIoLseek(fd, 0, SCE_SEEK_END);
++	if (file_size == 0) {
++		ksceIoClose(fd);
++		return -1;
++	}
++	ksceIoLseek(fd, 0, SCE_SEEK_SET);
++
++	while (offset < file_size && num < PRESTAGED_MAX_CHUNKS) {
++		unsigned int rem = file_size - offset;
++		unsigned int csize = 0;
++		SceUID cuid = -1;
++		void *caddr = NULL;
++
++		for (size_t s = 0; s < sizeof(try_sizes) / sizeof(try_sizes[0]); s++) {
++			unsigned int req = (rem < try_sizes[s]) ? rem : try_sizes[s];
++
++			if (alloc_phycont(req, 4096, &cuid, &caddr) == 0) {
++				csize = req;
++				break;
++			}
++		}
++		if (csize == 0 || !caddr)
++			goto fail;
++
++		unsigned int rd_off = 0;
++		while (rd_off < csize) {
++			unsigned int step = csize - rd_off;
++			if (step > 512U * 1024U)
++				step = 512U * 1024U;
++			int nr = ksceIoRead(fd, (char *)caddr + rd_off, step);
++			if (nr <= 0)
++				break;
++			rd_off += (unsigned int)nr;
++		}
++		if (rd_off < csize) {
++			ksceKernelFreeMemBlock(cuid);
++			goto fail;
++		}
++
++		unsigned int aligned_c = ALIGN(csize, 4096);
++		uintptr_t cpa = 0;
++		ksceKernelDcacheCleanRange(caddr, aligned_c);
++		ksceKernelIcacheInvalidateRange(caddr, aligned_c);
++		ksceKernelGetPaddr(caddr, &cpa);
++
++		uids[num] = cuid;
++		zimage_chunks[num].paddr = (uint32_t)cpa;
++		zimage_chunks[num].size = csize;
++		num++;
++		offset += csize;
++	}
++
++	ksceIoClose(fd);
++	if (offset < file_size)
++		goto fail_closed;
++
++	zimage_num_chunks = num;
++	if (total_size)
++		*total_size = file_size;
++	return 0;
++
++fail:
++	ksceIoClose(fd);
++fail_closed:
++	for (unsigned int k = 0; k < num; k++)
++		ksceKernelFreeMemBlock(uids[k]);
++	zimage_num_chunks = 0;
++	return -1;
++}
++
+ int load_file_phycont(const char *path, SceUID *uid, void **addr, unsigned int *size)
+ {
+ 	int ret;
+--- a/resume.S
++++ b/resume.S
+@@ -52,12 +52,12 @@
+ 	ldr r1, =zimage_load_paddr
+ 	ldr r1, [r1]
+ 	cmp r1, #0
+-	beq 1f
++	beq check_chunked_zimage
+ 
+ 	ldr r2, =0x564C4E58       @ PRESTAGED_BOOT_MAGIC ("VNLX")
+ 	str r2, [r0, #0]
+ 	mov r2, #1
+-	str r2, [r0, #4]          @ version 1
++	str r2, [r0, #4]          @ version 1 (contiguous)
+ 	str r1, [r0, #8]          @ zimage_load_paddr
+ 	ldr r1, =zimage_size
+ 	ldr r1, [r1]
+@@ -71,6 +71,47 @@
+ 	ldr r1, =prestaged_model_type
+ 	ldr r1, [r1]
+ 	str r1, [r0, #24]         @ model_type
++	mov r1, #0
++	str r1, [r0, #28]         @ num_chunks = 0
++	b 2f
++
++check_chunked_zimage:
++	ldr r1, =zimage_num_chunks
++	ldr r1, [r1]
++	cmp r1, #0
++	beq 1f
++
++	@ Copy chunk descriptor table (256 bytes) to scratchpad 0x1F006000
++	ldr r0, =0x1F006000
++	ldr r1, =zimage_chunks
++	mov r2, #256
++	bl resume_memcpy
++	ldr r0, =0x1F006000
++	mov r1, #256
++	bl dcache_clean_range
++
++	ldr r0, =0x1F007E80
++	ldr r2, =0x564C4E58       @ PRESTAGED_BOOT_MAGIC ("VNLX")
++	str r2, [r0, #0]
++	mov r2, #2
++	str r2, [r0, #4]          @ version 2 (scatter-gather chunks)
++	ldr r1, =0x1F006000
++	str r1, [r0, #8]          @ chunk table paddr
++	ldr r1, =zimage_size
++	ldr r1, [r1]
++	str r1, [r0, #12]         @ zimage_size
++	ldr r1, =dtb_load_paddr
++	ldr r1, [r1]
++	str r1, [r0, #16]         @ dtb_load_paddr
++	ldr r1, =dtb_size
++	ldr r1, [r1]
++	str r1, [r0, #20]         @ dtb_size
++	ldr r1, =prestaged_model_type
++	ldr r1, [r1]
++	str r1, [r0, #24]         @ model_type
++	ldr r1, =zimage_num_chunks
++	ldr r1, [r1]
++	str r1, [r0, #28]         @ num_chunks
+ 	b 2f
+ 1:
+ 	mov r2, #0

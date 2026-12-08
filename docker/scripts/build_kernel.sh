@@ -13,8 +13,14 @@ mkdir -p "${SRC_DIR}" "${LINUX_OUT}"
 
 # Ensure RootFS exists
 ROOTFS_ZST="${OUTPUT_DIR}/rootfs.cpio.zst"
-if [ ! -f "${ROOTFS_ZST}" ]; then
-    echo "Notice: ${ROOTFS_ZST} not found. Running build_rootfs.sh first..."
+ROOTFS_XZ="${OUTPUT_DIR}/rootfs.cpio.xz"
+if [ ! -f "${ROOTFS_XZ}" ] && [ -f "${PORT_DIR}/buildroot/output/images/rootfs.cpio" ]; then
+    echo "Compressing single-pass rootfs.cpio.xz from buildroot/output/images/rootfs.cpio..."
+    xz --check=crc32 --arm --lzma2=preset=9e,dict=8MiB -T0 -c \
+        "${PORT_DIR}/buildroot/output/images/rootfs.cpio" > "${ROOTFS_XZ}"
+fi
+if [ ! -f "${ROOTFS_XZ}" ]; then
+    echo "Notice: ${ROOTFS_XZ} not found. Running build_rootfs.sh first..."
     "${BUILD_DIR}/docker/scripts/build_rootfs.sh"
 fi
 
@@ -32,8 +38,11 @@ if [ -d "${PORT_DIR}" ]; then
     echo "Building kernel via vita-linux-port orchestration..."
     cd "${PORT_DIR}"
     
-    # Ensure rootfs.cpio.zst is in place
-    cp "${ROOTFS_ZST}" "${PORT_DIR}/linux_vita/rootfs.cpio.zst"
+    # Ensure rootfs.cpio.xz (and .zst if present) are in place
+    cp "${ROOTFS_XZ}" "${PORT_DIR}/linux_vita/rootfs.cpio.xz"
+    if [ -f "${ROOTFS_ZST}" ]; then
+        cp "${ROOTFS_ZST}" "${PORT_DIR}/linux_vita/rootfs.cpio.zst"
+    fi
     
     # Apply tracked kernel defconfig if present in repository
     if [ -f "${BUILD_DIR}/configs/kernel/vita_defconfig" ]; then
@@ -103,6 +112,7 @@ if [ -d "${PORT_DIR}" ]; then
     "${PORT_DIR}/linux_vita/scripts/config" --file "${PORT_DIR}/linux_vita/.config" --enable CONFIG_DRM
     "${PORT_DIR}/linux_vita/scripts/config" --file "${PORT_DIR}/linux_vita/.config" --enable CONFIG_DRM_FBDEV_EMULATION
     "${PORT_DIR}/linux_vita/scripts/config" --file "${PORT_DIR}/linux_vita/.config" --enable CONFIG_DRM_VITA
+    "${PORT_DIR}/linux_vita/scripts/config" --file "${PORT_DIR}/linux_vita/.config" --enable CONFIG_RD_XZ
     make -C "${PORT_DIR}/linux_vita" ARCH=arm CROSS_COMPILE="${CROSS_COMPILE}" olddefconfig
     
     echo "Compiling zImage and DTBs..."

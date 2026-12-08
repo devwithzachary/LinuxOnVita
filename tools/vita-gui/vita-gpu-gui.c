@@ -351,6 +351,34 @@ static void launch_demo_video(GpuState *st)
 	}
 }
 
+static void launch_3d_game(GpuState *st)
+{
+	const char *bin = NULL;
+
+	if (access("/usr/bin/vita-quake", X_OK) == 0)
+		bin = "/usr/bin/vita-quake";
+	else if (access("/usr/bin/vita-gpu", X_OK) == 0)
+		bin = "/usr/bin/vita-gpu";
+
+	if (!bin) {
+		snprintf(st->status_msg, sizeof(st->status_msg),
+			 "Quake launcher not found at /usr/bin/vita-quake");
+		return;
+	}
+	snprintf(st->status_msg, sizeof(st->status_msg),
+		 "Launching Quake 1 (QuakeSpasm + LibreQuake on SGX543MP4+)...");
+
+	pid_t pid = fork();
+	if (pid == 0) {
+		setsid();
+		if (strcmp(bin, "/usr/bin/vita-gpu") == 0)
+			execl(bin, "vita-gpu", "game", (char *)NULL);
+		else
+			execl(bin, "vita-quake", (char *)NULL);
+		_exit(127);
+	}
+}
+
 static void draw_metric_row(X11Window *w, int y, const char *title,
 			    double cpu_val, double gpu_val, const char *unit)
 {
@@ -435,12 +463,14 @@ static void render(X11Window *w, const GpuState *st)
 	x11_fill_rect(w, 0, WIN_H - 50, WIN_W, 50, COL_HEADER);
 	x11_fill_rect(w, 0, WIN_H - 50, WIN_W, 1, COL_BORDER);
 
-	x11_draw_button(w, 16, WIN_H - 41, 200, 32,
+	x11_draw_button(w, 14, WIN_H - 41, 178, 32,
 			st->running_bench ? "BENCHMARKING..." : "RUN BENCHMARK",
 			COL_BLUE, COL_CYAN, COL_TEXT, 1);
-	x11_draw_button(w, 228, WIN_H - 41, 200, 32,
+	x11_draw_button(w, 200, WIN_H - 41, 178, 32,
 			"PLAY DEMO VIDEO", COL_CARD_SEL, COL_GREEN, COL_GREEN, 1);
-	x11_draw_button(w, WIN_W - 116, WIN_H - 41, 100, 32,
+	x11_draw_button(w, 386, WIN_H - 41, 178, 32,
+			"PLAY QUAKE 3D", COL_CARD_SEL, COL_CYAN, COL_CYAN, 1);
+	x11_draw_button(w, 572, WIN_H - 41, 94, 32,
 			"CLOSE", COL_CARD, COL_BORDER, COL_TEXT, 1);
 
 	x11_present(w);
@@ -498,9 +528,12 @@ int main(void)
 			} else if (ev.ch == 'v' || ev.ch == 'p') {
 				launch_demo_video(&st);
 				render(w, &st);
+			} else if (ev.ch == 'g') {
+				launch_3d_game(&st);
+				render(w, &st);
 			}
 		} else if (ev.type == X11_EV_MOUSE_DOWN && ev.button == 1) {
-			if (x11_pt_in_rect(ev.x, ev.y, 16, WIN_H - 41, 200, 32)) {
+			if (x11_pt_in_rect(ev.x, ev.y, 14, WIN_H - 41, 178, 32)) {
 				st.running_bench = 1;
 				snprintf(st.status_msg, sizeof(st.status_msg),
 					 "Running CPU vs SGX543+IFTU benchmark...");
@@ -509,10 +542,13 @@ int main(void)
 					      w->screen_h ? w->screen_h : 544);
 				st.running_bench = 0;
 				render(w, &st);
-			} else if (x11_pt_in_rect(ev.x, ev.y, 228, WIN_H - 41, 200, 32)) {
+			} else if (x11_pt_in_rect(ev.x, ev.y, 200, WIN_H - 41, 178, 32)) {
 				launch_demo_video(&st);
 				render(w, &st);
-			} else if (x11_pt_in_rect(ev.x, ev.y, WIN_W - 116, WIN_H - 41, 100, 32)) {
+			} else if (x11_pt_in_rect(ev.x, ev.y, 386, WIN_H - 41, 178, 32)) {
+				launch_3d_game(&st);
+				render(w, &st);
+			} else if (x11_pt_in_rect(ev.x, ev.y, 572, WIN_H - 41, 94, 32)) {
 				running = 0;
 			}
 		}

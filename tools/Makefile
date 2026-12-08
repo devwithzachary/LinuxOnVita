@@ -2,7 +2,7 @@ CROSS_COMPILE ?= arm-linux-gnueabihf-
 CC = $(CROSS_COMPILE)gcc
 CFLAGS ?= -O2 -Wall -Wextra -std=gnu99 -static
 
-TARGETS = fbkeyboard/fbkeyboard vita-input-mapper/vita-input-mapper fbdoom/fbdoom vita-tun/vita-tun vita-powerd/vita-powerd vita-webui/vita-webui-server vita-gui/vita-wifi-gui vita-gui/vita-cpu-gui vita-gui/vita-reboot-gui vita-gui/vita-welcome-gui vita-gui/vita-gpu-gui vita-drm-test/vita-drm-test
+TARGETS = fbkeyboard/fbkeyboard vita-input-mapper/vita-input-mapper fbdoom/fbdoom vita-tun/vita-tun vita-powerd/vita-powerd vita-webui/vita-webui-server vita-gui/vita-wifi-gui vita-gui/vita-cpu-gui vita-gui/vita-reboot-gui vita-gui/vita-welcome-gui vita-gui/vita-gpu-gui vita-drm-test/vita-drm-test vita-gles/vita-gl-test
 
 .PHONY: all clean fbdoom/fbdoom
 
@@ -39,11 +39,14 @@ vita-gui/vita-gpu-gui: vita-gui/vita-gpu-gui.c vita-gui/x11_mini.c ../app/debugS
 	$(CC) $(CFLAGS) -o $@ vita-gui/vita-gpu-gui.c vita-gui/x11_mini.c ../app/debugScreenFont.c
 
 vita-drm-test/vita-drm-test: vita-drm-test/vita-drm-test.c
-	$(CC) $(CFLAGS) -o $@ $<
+	$(CC) $(CFLAGS) -o $@ $< -lm
+
+vita-gles/vita-gl-test: vita-gles/vita-gl-test.c vita-gles/vita_egl.c vita-gles/vita_gles2.c vita-gles/vita_glsl_usse.c vita-gles/vita_glsl_usse.h vita-gles/vita_gbm.c vita-gles/vita_gl_internal.h
+	$(CC) -march=armv7-a -mfpu=neon -mno-unaligned-access -O2 -Wall -Wextra -std=gnu99 -Wno-unused-parameter -D_FILE_OFFSET_BITS=64 -DVITA_GL_NO_X11_DLOPEN -o $@ vita-gles/vita-gl-test.c vita-gles/vita_egl.c vita-gles/vita_gles2.c vita-gles/vita_glsl_usse.c vita-gles/vita_gbm.c -lm
 
 fbdoom/fbdoom:
 	$(MAKE) -C fbdoom CROSS_COMPILE=$(CROSS_COMPILE) NOSDL=1
 
 clean:
-	rm -f fbkeyboard/fbkeyboard vita-input-mapper/vita-input-mapper vita-tun/vita-tun vita-powerd/vita-powerd vita-webui/vita-webui-server vita-gui/vita-gui vita-gui/vita-wifi-gui vita-gui/vita-cpu-gui vita-gui/vita-reboot-gui vita-gui/vita-welcome-gui vita-gui/vita-gpu-gui vita-drm-test/vita-drm-test
+	rm -f fbkeyboard/fbkeyboard vita-input-mapper/vita-input-mapper vita-tun/vita-tun vita-powerd/vita-powerd vita-webui/vita-webui-server vita-gui/vita-gui vita-gui/vita-wifi-gui vita-gui/vita-cpu-gui vita-gui/vita-reboot-gui vita-gui/vita-welcome-gui vita-gui/vita-gpu-gui vita-drm-test/vita-drm-test vita-gles/vita-gl-test
 	$(MAKE) -C fbdoom clean || true

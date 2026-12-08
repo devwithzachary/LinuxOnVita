@@ -335,9 +335,9 @@ if [ ! -f "${TARGET}/bin/sh" ]; then
     echo ""
 fi
 
-# Ensure APK repositories point to v3.24 with both main and community enabled
+# Ensure APK repositories point to v3.24 with main, community, and pinned @testing enabled
 mkdir -p "${TARGET}/etc/apk"
-printf 'http://dl-cdn.alpinelinux.org/alpine/v3.24/main\nhttp://dl-cdn.alpinelinux.org/alpine/v3.24/community\n' > "${TARGET}/etc/apk/repositories"
+printf 'http://dl-cdn.alpinelinux.org/alpine/v3.24/main\nhttp://dl-cdn.alpinelinux.org/alpine/v3.24/community\n@testing http://dl-cdn.alpinelinux.org/alpine/edge/testing\n' > "${TARGET}/etc/apk/repositories"
 
 # Sync DNS resolution
 [ -f /etc/resolv.conf ] && cp /etc/resolv.conf "${TARGET}/etc/resolv.conf" 2>/dev/null || true
@@ -439,6 +439,10 @@ deploy_desktop_helpers() {
     [ -f /usr/bin/vita-gpu-gui ] && cp /usr/bin/vita-gpu-gui "${TARGET}/usr/bin/vita-gpu-gui" 2>/dev/null || true
     [ -f /usr/bin/vita-drm-test ] && cp /usr/bin/vita-drm-test "${TARGET}/usr/bin/vita-drm-test" 2>/dev/null || true
     [ -f /usr/bin/vita-gpu ] && cp /usr/bin/vita-gpu "${TARGET}/usr/bin/vita-gpu" 2>/dev/null || true
+    [ -f /usr/bin/vita-quake ] && cp /usr/bin/vita-quake "${TARGET}/usr/bin/vita-quake" 2>/dev/null || true
+    rm -f "${TARGET}/usr/local/bin/vita-3d-game" \
+          "${TARGET}/usr/share/applications/vita-3d-game.desktop" \
+          "${TARGET}/root/Desktop/vita-3d-game.desktop" 2>/dev/null || true
     if [ -f /usr/share/alpine/vita-gpu-demo.mp4 ]; then
         mkdir -p "${TARGET}/root/Videos" "${TARGET}/usr/share/alpine"
         cp /usr/share/alpine/vita-gpu-demo.mp4 "${TARGET}/root/Videos/vita-gpu-demo.mp4" 2>/dev/null || true
@@ -446,8 +450,41 @@ deploy_desktop_helpers() {
     fi
     if [ -f /usr/share/alpine/vita_drv.so ]; then
         mkdir -p "${TARGET}/usr/lib/xorg/modules/drivers"
-        cp /usr/share/alpine/vita_drv.so "${TARGET}/usr/lib/xorg/modules/drivers/vita_drv.so"
+        cp -f /usr/share/alpine/vita_drv.so "${TARGET}/usr/lib/xorg/modules/drivers/vita_drv.so"
         chmod 0755 "${TARGET}/usr/lib/xorg/modules/drivers/vita_drv.so"
+    fi
+    if [ -f /usr/share/alpine/libGLESv2.so.2 ] && [ -f /usr/share/alpine/libEGL.so.1 ]; then
+        mkdir -p "${TARGET}/usr/local/lib" "${TARGET}/usr/local/bin" "${TARGET}/usr/share/glvnd/egl_vendor.d"
+        for so in libgbm.so.1 libGLESv2.so.2 libEGL.so.1 libGL.so.1 libGLESv1_CM.so.1; do
+            if [ -f "/usr/share/alpine/${so}" ]; then
+                cp -f "/usr/share/alpine/${so}" "${TARGET}/usr/local/lib/${so}"
+                chmod 0755 "${TARGET}/usr/local/lib/${so}"
+            fi
+        done
+        ln -sf libgbm.so.1       "${TARGET}/usr/local/lib/libgbm.so"
+        ln -sf libGLESv2.so.2    "${TARGET}/usr/local/lib/libGLESv2.so"
+        ln -sf libEGL.so.1       "${TARGET}/usr/local/lib/libEGL.so"
+        ln -sf libGL.so.1        "${TARGET}/usr/local/lib/libGL.so"
+        ln -sf libGLESv1_CM.so.1 "${TARGET}/usr/local/lib/libGLESv1_CM.so"
+        printf '/lib:/usr/local/lib:/usr/lib\n' > "${TARGET}/etc/ld-musl-armhf.path"
+        mkdir -p "${TARGET}/etc/profile.d"
+        cat << 'PROF_EOF' > "${TARGET}/etc/profile.d/vita-gpu.sh"
+export SDL_JOYSTICK_DISABLE_UDEV=1
+export SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1
+PROF_EOF
+        chmod 0644 "${TARGET}/etc/profile.d/vita-gpu.sh"
+        cat << 'VND_EOF' > "${TARGET}/usr/share/glvnd/egl_vendor.d/10_vita.json"
+{
+    "file_format_version" : "1.0.0",
+    "ICD" : {
+        "library_path" : "/usr/local/lib/libEGL.so.1"
+    }
+}
+VND_EOF
+        if [ -f /usr/share/alpine/vita-gl-test ]; then
+            cp -f /usr/share/alpine/vita-gl-test "${TARGET}/usr/local/bin/vita-gl-test"
+            chmod 0755 "${TARGET}/usr/local/bin/vita-gl-test"
+        fi
     fi
     chmod +x "${TARGET}/usr/bin/vita-"* 2>/dev/null || true
     chmod +x "${TARGET}/usr/bin/vita-desktop-welcome" \
@@ -635,6 +672,35 @@ Icon=utilities-system-monitor
 Terminal=false
 Categories=System;Monitor;
 EOF
+
+    QUAKE_ICON="applications-games"
+    if [ -f "${TARGET}/usr/share/pixmaps/quake.png" ]; then
+        QUAKE_ICON="/usr/share/pixmaps/quake.png"
+    fi
+
+    cat << EOF > "${TARGET}/usr/share/applications/quake.desktop"
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Quake (3D OpenGL)
+Comment=QuakeSpasm + LibreQuake 3D FPS on SGX543MP4+ GPU
+Exec=/usr/bin/vita-quake
+Icon=${QUAKE_ICON}
+Terminal=false
+Categories=Game;ActionGame;
+EOF
+
+    cat << 'EOF' > "${TARGET}/usr/share/applications/vita-gl-gears.desktop"
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=3D Gears (OpenGL ES 2.0)
+Comment=Interactive 3D Spinning Gears Window on SGX543MP4+ GPU
+Exec=/usr/bin/vita-gpu gears
+Icon=applications-graphics
+Terminal=false
+Categories=Graphics;3DGraphics;
+EOF
 }
 
 # Configure X11 KMS + SGX543 PTLA 2D EXA + IFTU Xv & Input Devices
@@ -649,6 +715,10 @@ Section "ServerFlags"
     Option "AutoAddDevices" "true"
     Option "AutoEnableDevices" "true"
     Option "DontVTSwitch" "true"
+EndSection
+
+Section "Extensions"
+    Option "Composite" "Disable"
 EndSection
 
 Section "OutputClass"
@@ -724,6 +794,10 @@ Section "ServerFlags"
     Option "AutoAddDevices" "true"
     Option "AutoEnableDevices" "true"
     Option "DontVTSwitch" "true"
+EndSection
+
+Section "Extensions"
+    Option "Composite" "Disable"
 EndSection
 
 Section "Device"
@@ -824,7 +898,9 @@ TaskBarShowShowDesktopButton=1
 TaskBarShowTray=1
 TrayIconSize=16
 
-# Vita Controller Shortcuts
+# Vita Controller Shortcuts & Auto-Focus
+FocusOnMap=1
+FocusOnAppRaise=1
 KeySysMenu="Super_L"
 KeySysWindowList="Alt+Tab"
 KeySysDialog="Alt+F2"
@@ -878,6 +954,8 @@ prog "Bluetooth Manager" "preferences-system-bluetooth" /usr/bin/vita-bluetooth 
 prog "CPU Power & Frequency" "utilities-system-monitor" /usr/bin/vita-cpu gui
 prog "On-Screen Keyboard" "input-keyboard" /usr/bin/toggle-keyboard
 prog "File Manager" "system-file-manager" pcmanfm
+prog "Quake (3D OpenGL)" "applications-games" /usr/bin/vita-quake
+prog "3D Gears (GLES2)" "applications-graphics" /usr/bin/vita-gpu gears
 prog "GPU Video Demo" "multimedia-video-player" /usr/bin/vita-gpu demo
 prog "Media Player (mpv)" "multimedia-video-player" mpv --player-operation-mode=pseudo-gui
 prog "Web Browser" "web-browser" badwolf
@@ -886,6 +964,14 @@ prog "GPU Benchmark" "utilities-system-monitor" /usr/bin/vita-gpu gui
 prog "Activity Monitor" "utilities-system-monitor" /usr/bin/taskmanager
 prog "Terminal" "utilities-terminal" sakura
 separator
+menu "3D Games & GPU Demos" "applications-games" {
+    prog "Quake 1 (Windowed 3D OpenGL)" "applications-games" /usr/bin/vita-quake
+    prog "Quake 1 (Fullscreen 960x544)" "applications-games" /usr/bin/vita-quake --fullscreen
+    prog "3D Gears Window (OpenGL ES 2.0)" "applications-graphics" /usr/bin/vita-gpu gears
+    prog "Full GLES2 + YUV420P Benchmark" "utilities-terminal" sakura -e /bin/sh -c "/usr/bin/vita-gpu gl; echo; read -p 'Press Enter to close...' _"
+    prog "GPU 2D & Video Benchmark" "utilities-system-monitor" /usr/bin/vita-gpu gui
+    prog "GPU Video Demo (mpv Xv)" "multimedia-video-player" /usr/bin/vita-gpu demo
+}
 menu "CPU Power & Frequency" "utilities-system-monitor" {
     prog "CPU Profile Selector (GUI)" "utilities-system-monitor" /usr/bin/vita-cpu gui
     separator
@@ -1182,6 +1268,35 @@ Terminal=false
 Categories=AudioVideo;Video;Player;
 EOF
 
+    QUAKE_ICON="applications-games"
+    if [ -f "${TARGET}/usr/share/pixmaps/quake.png" ]; then
+        QUAKE_ICON="/usr/share/pixmaps/quake.png"
+    fi
+
+    cat << EOF > "${TARGET}/root/Desktop/quake.desktop"
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Quake (3D OpenGL)
+Comment=QuakeSpasm + LibreQuake 3D FPS on SGX543MP4+ GPU
+Exec=/usr/bin/vita-quake
+Icon=${QUAKE_ICON}
+Terminal=false
+Categories=Game;ActionGame;
+EOF
+
+    cat << 'EOF' > "${TARGET}/root/Desktop/vita-gl-gears.desktop"
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=3D Gears (GLES2)
+Comment=Windowed 3D OpenGL ES 2.0 Spinning Gears on SGX543MP4+
+Exec=/usr/bin/vita-gpu gears
+Icon=applications-graphics
+Terminal=false
+Categories=Graphics;3DGraphics;
+EOF
+
     cat << 'EOF' > "${TARGET}/root/Desktop/vita-gpu.desktop"
 [Desktop Entry]
 Version=1.0
@@ -1224,7 +1339,10 @@ export LC_ALL="${LC_ALL:-C.UTF-8}"
 export ICEWM_PRIVCFG=/root/.icewm
 export XDG_CONFIG_HOME=/root/.config
 export XDG_DATA_HOME=/root/.local/share
+mkdir -p /run/user/0 2>/dev/null && chmod 0700 /run/user/0 2>/dev/null || true
+export XDG_RUNTIME_DIR=/run/user/0
 export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
+[ -f /etc/profile.d/02-vita-3d.sh ] && . /etc/profile.d/02-vita-3d.sh
 
 cd /root
 
@@ -1269,6 +1387,27 @@ export SHELL="${SHELL:-/bin/sh}"
 export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
 EOF
     chmod 644 "${TARGET}/etc/profile.d/01-glycin.sh"
+    cat << 'EOF' > "${TARGET}/etc/profile.d/02-vita-3d.sh"
+export SDL_JOYSTICK_DISABLE_UDEV=1
+export SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1
+if [ -z "${SDL_JOYSTICK_DEVICE:-}" ] && [ -r /proc/bus/input/devices ]; then
+    _vita_evdev="$(awk '
+        /^N: Name=.*Buttons/ { found=1 }
+        found && /^H: Handlers=/ {
+            for (i = 1; i <= NF; i++) {
+                if ($i ~ /^event[0-9]+$/) {
+                    print "/dev/input/" $i
+                    exit
+                }
+            }
+            found=0
+        }
+    ' /proc/bus/input/devices 2>/dev/null)"
+    [ -n "${_vita_evdev}" ] && [ -e "${_vita_evdev}" ] && export SDL_JOYSTICK_DEVICE="${_vita_evdev}"
+    unset _vita_evdev
+fi
+EOF
+    chmod 644 "${TARGET}/etc/profile.d/02-vita-3d.sh"
     grep -qs "SHELL=" "${TARGET}/etc/environment" 2>/dev/null || echo "SHELL=/bin/sh" >> "${TARGET}/etc/environment"
     grep -qs "GLYCIN_DISABLE_SANDBOX" "${TARGET}/etc/environment" 2>/dev/null || echo "GLYCIN_DISABLE_SANDBOX=i-know-the-risks" >> "${TARGET}/etc/environment"
 
@@ -1364,7 +1503,10 @@ if [ $NEEDS_SETUP -eq 1 ]; then
             gtk-update-icon-cache \
             wpa_supplicant \
             mpv \
-            xvinfo
+            xvinfo \
+            curl \
+            unzip \
+            quakespasm@testing
     "
 
     # Generate D-Bus machine ID
@@ -1404,6 +1546,16 @@ if ! chroot "${TARGET}" sh -c "command -v mpv >/dev/null 2>&1 && command -v xvin
     if ip -4 route show 2>/dev/null | grep -q default; then
         echo "[alpine-desktop] Installing mpv and xvinfo for hardware-accelerated video..."
         chroot "${TARGET}" apk add --no-cache mpv xvinfo || true
+    fi
+fi
+
+# Ensure Quake 1 (Alpine quakespasm + LibreQuake 3D campaign) is installed when online
+if ! chroot "${TARGET}" sh -c "command -v quakespasm >/dev/null 2>&1 && [ -s /usr/share/games/quake/id1/pak0.pak ]"; then
+    if ip -4 route show 2>/dev/null | grep -q default; then
+        echo "[alpine-desktop] Installing Quake 1 (Alpine quakespasm + LibreQuake 3D demo)..."
+        chroot "${TARGET}" /usr/bin/vita-quake --install-only || true
+        printf '/lib:/usr/local/lib:/usr/lib\n' > "${TARGET}/etc/ld-musl-armhf.path"
+        configure_icewm
     fi
 fi
 
