@@ -323,10 +323,11 @@ if [ ! -f "${TARGET}/bin/sh" ]; then
 
     # Set up DNS resolv.conf
     mkdir -p "${TARGET}/etc"
-    cp /etc/resolv.conf "${TARGET}/etc/resolv.conf" 2>/dev/null || {
-        echo "nameserver 1.1.1.1" > "${TARGET}/etc/resolv.conf"
-        echo "nameserver 8.8.8.8" >> "${TARGET}/etc/resolv.conf"
-    }
+    if grep -qs '^nameserver[[:space:]]' /etc/resolv.conf 2>/dev/null; then
+        cat /etc/resolv.conf > "${TARGET}/etc/resolv.conf" 2>/dev/null || true
+    elif ! grep -qs '^nameserver[[:space:]]' "${TARGET}/etc/resolv.conf" 2>/dev/null; then
+        printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "${TARGET}/etc/resolv.conf" 2>/dev/null || true
+    fi
 
     # Set up APK repositories (Alpine 3.24)
     if [ ! -s "${TARGET}/etc/apk/repositories" ]; then
@@ -348,7 +349,11 @@ if [ -f "${TARGET}/etc/apk/repositories" ]; then
 fi
 
 # Always sync active host DNS into chroot
-[ -f /etc/resolv.conf ] && cp /etc/resolv.conf "${TARGET}/etc/resolv.conf" 2>/dev/null || true
+if grep -qs '^nameserver[[:space:]]' /etc/resolv.conf 2>/dev/null; then
+    cat /etc/resolv.conf > "${TARGET}/etc/resolv.conf" 2>/dev/null || true
+elif ! grep -qs '^nameserver[[:space:]]' "${TARGET}/etc/resolv.conf" 2>/dev/null; then
+    printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "${TARGET}/etc/resolv.conf" 2>/dev/null || true
+fi
 
 # Ensure mountpoint subdirectories exist
 mkdir -p "${TARGET}/proc" "${TARGET}/sys" "${TARGET}/dev" "${TARGET}/dev/pts" "${TARGET}/dev/shm"
@@ -362,6 +367,8 @@ mountpoint -q "${TARGET}/dev/shm" || mount -t tmpfs tmpfs "${TARGET}/dev/shm" -o
 
 # Clean up all bind mounts - always runs on exit, Ctrl+C, or kill
 cleanup_chroot() {
+    killall -15 sshd 2>/dev/null || true
+    usleep 150000 2>/dev/null || true
     umount "${TARGET}/dev/shm" 2>/dev/null || true
     umount "${TARGET}/dev/pts" 2>/dev/null || true
     umount "${TARGET}/dev"     2>/dev/null || true
@@ -448,8 +455,11 @@ if [ -f /usr/share/alpine/libGLESv2.so.2 ] && [ -f /usr/share/alpine/libEGL.so.1
     printf '/lib:/usr/local/lib:/usr/lib\n' > "${TARGET}/etc/ld-musl-armhf.path" 2>/dev/null || true
     mkdir -p "${TARGET}/etc/profile.d" 2>/dev/null || true
     cat << 'PROF_EOF' > "${TARGET}/etc/profile.d/vita-gpu.sh"
+export LD_LIBRARY_PATH="/usr/local/lib:/usr/lib:/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export SDL_JOYSTICK_DISABLE_UDEV=1
 export SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1
+export SDL_VIDEO_GL_DRIVER=/usr/local/lib/libGL.so.1
+export SDL_VIDEO_EGL_DRIVER=/usr/local/lib/libEGL.so.1
 PROF_EOF
     chmod 0644 "${TARGET}/etc/profile.d/vita-gpu.sh" 2>/dev/null || true
     if [ -f /usr/share/alpine/vita-gl-test ]; then
@@ -459,6 +469,40 @@ PROF_EOF
 fi
 
 if [ -z "${EXEC_CMD:-}" ]; then
+    if [ $USE_RAM -eq 0 ] && [ -x "${TARGET}/usr/sbin/sshd" ]; then
+        mkdir -p "${TARGET}/etc/ssh/sshd_config.d" "${TARGET}/var/empty" "${TARGET}/run"
+        chmod 755 "${TARGET}/etc/ssh" "${TARGET}/var/empty" 2>/dev/null || true
+        for kdir in /mnt/ux0/linux/ssh /mnt/ur0/linux/ssh; do
+            if [ -s "${kdir}/ssh_host_ed25519_key" ] || [ -s "${kdir}/ssh_host_rsa_key" ] || [ -s "${kdir}/ssh_host_ecdsa_key" ]; then
+                cp -f "${kdir}"/ssh_host_*_key* "${TARGET}/etc/ssh/" 2>/dev/null || true
+                break
+            fi
+        done
+        chroot "${TARGET}" /usr/bin/ssh-keygen -A >/dev/null 2>&1 || true
+        for kdir in /mnt/ux0/linux/ssh /mnt/ur0/linux/ssh; do
+            kbase=$(dirname "$kdir")
+            if [ -d "$kbase" ] && [ -w "$kbase" ]; then
+                mkdir -p "$kdir" 2>/dev/null || true
+                if [ ! -s "${kdir}/ssh_host_ed25519_key" ] && [ -s "${TARGET}/etc/ssh/ssh_host_ed25519_key" ]; then
+                    cp -f "${TARGET}/etc/ssh"/ssh_host_*_key* "${kdir}/" 2>/dev/null || true
+                fi
+                break
+            fi
+        done
+        chown 0:0 "${TARGET}/etc/ssh"/ssh_host_* 2>/dev/null || true
+        chmod 600 "${TARGET}/etc/ssh"/ssh_host_*_key 2>/dev/null || true
+        chmod 644 "${TARGET}/etc/ssh"/ssh_host_*_key.pub 2>/dev/null || true
+        cat << 'SSH_EOF' > "${TARGET}/etc/ssh/sshd_config.d/10-linuxonvita.conf"
+PasswordAuthentication yes
+PubkeyAuthentication yes
+PermitRootLogin yes
+SSH_EOF
+        if [ -f "${TARGET}/etc/ssh/sshd_config" ] && ! grep -qs 'sshd_config\.d' "${TARGET}/etc/ssh/sshd_config" 2>/dev/null; then
+            printf '\nInclude /etc/ssh/sshd_config.d/*.conf\n' >> "${TARGET}/etc/ssh/sshd_config"
+        fi
+        pidof sshd >/dev/null 2>&1 || chroot "${TARGET}" /usr/sbin/sshd 2>/dev/null || true
+    fi
+
     echo "========================================================="
     echo " Welcome to Alpine Linux Userland (chroot)              "
     echo "========================================================="

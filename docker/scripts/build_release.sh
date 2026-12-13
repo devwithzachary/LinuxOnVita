@@ -86,31 +86,24 @@ LinuxOnVita ${VERSION} - Installation Instructions
    using VitaShell (via USB or FTP mode).
 
 2. In VitaShell, navigate to 'LinuxOnVita.vpk', press CROSS (X) to install,
-   and confirm prompts (including extended permissions).
+   and confirm all prompts (including extended permissions).
 
-3. Return to the LiveArea home screen, tap the 'LinuxOnVita' bubble, and open it.
+3. Return to the LiveArea home screen and open the 'LinuxOnVita' bubble.
 
-4. In the LinuxOnVita app:
-   - The app displays active mounted storage partitions (ux0: and ur0:) with
-     recommendation badges.
-   - Tap 'ux0:' (RECOMMENDED SD2VITA) or 'ur0:' (RECOMMENDED INTERNAL), or
-     tap '[+] SHOW ALL STORAGE DRIVES' to target secondary partitions.
-   - Tap '[ BOOT LINUX ]' (or press CROSS X) to install the bundled Linux boot files.
+4. Follow the 4-step guided installer in the LinuxOnVita app:
+   - Hardware Check: verifies your PS Vita or PSTV model.
+   - Storage Selection: choose ux0: (SD2Vita) or ur0: (internal storage).
+   - Install: copies the Linux 6.12 kernel, Device Tree blobs, and loaders.
+   - Finish: tap 'Boot Linux Now' (or press CROSS X) to launch Linux.
 
-5. Tap '[ BOOT LINUX ]' (or press CROSS X) to boot into Linux!
-
-6. (Optional) Connect to Wi-Fi on-device:
-   Tap the screen to toggle the virtual keyboard and run 'vita-wifi scan' to connect
-   directly from your handheld. Network credentials are saved permanently to your card!
+5. On your first boot into Linux, the graphical setup wizard will guide you
+   through configuring Alpine Linux (Desktop or CLI mode), Wi-Fi, your user
+   account, and swap/zRAM memory settings.
 
 UPDATING FROM AN EARLIER VERSION:
-If you are upgrading an existing LinuxOnVita installation:
-After installing the new 'LinuxOnVita.vpk' and launching the app, tap '[ REINSTALL ]'
-(or press TRIANGLE) inside the app to reinstall/update the Linux files
-(kernel zImage, Device Tree blobs, and baremetal loaders) on your storage drive.
-Simply pressing CROSS (X) would continue booting older files already on the drive.
-To boot with step-by-step diagnostic logging and hardware checks, tap '[ DEBUG BOOT ]'
-(or press SQUARE).
+After installing the new 'LinuxOnVita.vpk' and opening the app, run the
+installer flow to update the Linux boot files (zImage, Device Tree blobs,
+and baremetal loaders) on your storage drive before booting.
 
 STORAGE NOTE:
 An official Sony memory card is NOT required. LinuxOnVita pre-stages the Linux

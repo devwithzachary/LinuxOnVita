@@ -341,10 +341,11 @@ if [ ! -f "${TARGET}/bin/sh" ]; then
     zcat "${TARBALL}" | tar -x -C "${TARGET}"
 
     mkdir -p "${TARGET}/etc"
-    cp /etc/resolv.conf "${TARGET}/etc/resolv.conf" 2>/dev/null || {
-        echo "nameserver 1.1.1.1" > "${TARGET}/etc/resolv.conf"
-        echo "nameserver 8.8.8.8" >> "${TARGET}/etc/resolv.conf"
-    }
+    if grep -qs '^nameserver[[:space:]]' /etc/resolv.conf 2>/dev/null; then
+        cat /etc/resolv.conf > "${TARGET}/etc/resolv.conf" 2>/dev/null || true
+    elif ! grep -qs '^nameserver[[:space:]]' "${TARGET}/etc/resolv.conf" 2>/dev/null; then
+        printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "${TARGET}/etc/resolv.conf" 2>/dev/null || true
+    fi
 
     # Set up APK repositories (Alpine 3.24)
     if [ ! -s "${TARGET}/etc/apk/repositories" ]; then
@@ -361,7 +362,11 @@ mkdir -p "${TARGET}/etc/apk"
 printf 'http://dl-cdn.alpinelinux.org/alpine/v3.24/main\nhttp://dl-cdn.alpinelinux.org/alpine/v3.24/community\n@testing http://dl-cdn.alpinelinux.org/alpine/edge/testing\n' > "${TARGET}/etc/apk/repositories"
 
 # Sync DNS resolution
-[ -f /etc/resolv.conf ] && cp /etc/resolv.conf "${TARGET}/etc/resolv.conf" 2>/dev/null || true
+if grep -qs '^nameserver[[:space:]]' /etc/resolv.conf 2>/dev/null; then
+    cat /etc/resolv.conf > "${TARGET}/etc/resolv.conf" 2>/dev/null || true
+elif ! grep -qs '^nameserver[[:space:]]' "${TARGET}/etc/resolv.conf" 2>/dev/null; then
+    printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "${TARGET}/etc/resolv.conf" 2>/dev/null || true
+fi
 
 # Bind system pseudo-filesystems
 mkdir -p "${TARGET}/proc" "${TARGET}/sys" "${TARGET}/dev" "${TARGET}/dev/pts" "${TARGET}/dev/shm" "${TARGET}/run" "${TARGET}/tmp"
@@ -407,7 +412,9 @@ cleanup_chroot() {
         /usr/bin/fbkeyboard > /tmp/fbkeyboard.log 2>&1 &
     fi
 
-    # Stop container udevd if running
+    # Stop container udevd and sshd if running
+    killall -15 sshd 2>/dev/null || true
+    usleep 150000 2>/dev/null || true
     chroot "${TARGET}" killall udevd 2>/dev/null || true
 
     # Unmount bind mounts
@@ -495,8 +502,11 @@ deploy_desktop_helpers() {
         printf '/lib:/usr/local/lib:/usr/lib\n' > "${TARGET}/etc/ld-musl-armhf.path"
         mkdir -p "${TARGET}/etc/profile.d"
         cat << 'PROF_EOF' > "${TARGET}/etc/profile.d/vita-gpu.sh"
+export LD_LIBRARY_PATH="/usr/local/lib:/usr/lib:/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export SDL_JOYSTICK_DISABLE_UDEV=1
 export SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1
+export SDL_VIDEO_GL_DRIVER=/usr/local/lib/libGL.so.1
+export SDL_VIDEO_EGL_DRIVER=/usr/local/lib/libEGL.so.1
 PROF_EOF
         chmod 0644 "${TARGET}/etc/profile.d/vita-gpu.sh"
         cat << 'VND_EOF' > "${TARGET}/usr/share/glvnd/egl_vendor.d/10_vita.json"
@@ -1165,8 +1175,8 @@ configure_xfce() {
 
     rm -f "${TARGET}/etc/sudoers.d/vita-tools"
     cat << 'EOF' > "${TARGET}/etc/sudoers.d/zz-vita-tools"
-Defaults env_keep += "DISPLAY XAUTHORITY"
-%wheel ALL=(ALL:ALL) NOPASSWD: /usr/bin/vita-reboot, /usr/bin/vita-wifi, /usr/bin/vita-bluetooth, /usr/bin/vita-cpu, /usr/bin/vita-storage, /usr/bin/vita-gpu, /usr/bin/vita-swap
+Defaults env_keep += "DISPLAY XAUTHORITY SSH_CONNECTION SSH_TTY"
+%wheel ALL=(ALL:ALL) NOPASSWD: /usr/bin/vita-reboot, /usr/bin/reboot, /sbin/reboot, /usr/bin/poweroff, /sbin/poweroff, /usr/bin/vita-wifi, /usr/bin/vita-bluetooth, /usr/bin/vita-cpu, /usr/bin/vita-storage, /usr/bin/vita-gpu, /usr/bin/vita-swap
 EOF
     chmod 0440 "${TARGET}/etc/sudoers.d/zz-vita-tools" 2>/dev/null || true
     if [ -f "${TARGET}/etc/sudoers" ] && ! grep -Eq '^[@#]includedir[[:space:]]+/etc/sudoers\.d' "${TARGET}/etc/sudoers" 2>/dev/null; then
@@ -1212,6 +1222,7 @@ export XDG_DATA_HOME="${HOME}/.local/share"
 export XDG_CACHE_HOME="${HOME}/.cache"
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
+[ -f /etc/profile.d/vita-gpu.sh ] && . /etc/profile.d/vita-gpu.sh
 [ -f /etc/profile.d/02-vita-3d.sh ] && . /etc/profile.d/02-vita-3d.sh
 
 cd "${HOME}" || cd /
@@ -1244,7 +1255,7 @@ export GTK_THEME=Vita-Cobalt-MD3
 export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
 
 chmod 1777 /tmp /dev/shm 2>/dev/null || true
-chmod 0666 /dev/dri/* /dev/fb0 /dev/snd/* 2>/dev/null || true
+chmod 0666 /dev/input/event* /dev/dri/* /dev/fb0 /dev/snd/* 2>/dev/null || true
 dbus-uuidgen --ensure 2>/dev/null || true
 
 RUN_USER="${VITA_DESKTOP_USER:-}"
@@ -1325,7 +1336,7 @@ EOF
         fi
         [ -x /usr/bin/bwrap ] && chmod 0755 /usr/bin/bwrap 2>/dev/null || true
     "
-    printf '2.0-xfce4-r7\n' > "${TARGET}/etc/vita-desktop-version"
+    printf '2.0-xfce4-r8\n' > "${TARGET}/etc/vita-desktop-version"
 }
 
 # Check if desktop environment is installed
@@ -1417,6 +1428,7 @@ if [ $NEEDS_SETUP -eq 1 ]; then
             xvinfo \
             curl \
             unzip \
+            openssh \
             quakespasm@testing
     "
 
@@ -1445,7 +1457,7 @@ fi
 
 # Only refresh configs and optional checks on first setup or version upgrade
 DESK_VER="$(cat "${TARGET}/etc/vita-desktop-version" 2>/dev/null || true)"
-if [ $CONFIGURE_ONLY -eq 1 ] || [ $NEEDS_SETUP -eq 1 ] || [ $FORCE_SETUP -eq 1 ] || [ "${DESK_VER}" != "2.0-xfce4-r7" ]; then
+if [ $CONFIGURE_ONLY -eq 1 ] || [ $NEEDS_SETUP -eq 1 ] || [ $FORCE_SETUP -eq 1 ] || [ "${DESK_VER}" != "2.0-xfce4-r8" ]; then
     configure_xorg
     deploy_desktop_helpers
     configure_xfce
@@ -1542,14 +1554,74 @@ if pidof vita-input-mapper >/dev/null 2>&1; then
     usleep 100000 2>/dev/null || true
 fi
 /usr/bin/vita-input-mapper --desktop >/tmp/vita-input-mapper.log 2>&1 &
-usleep 150000 2>/dev/null || true
+W_INP=0
+while [ "$W_INP" -lt 10 ]; do
+    grep -q "Vita Desktop Virtual Controller" /proc/bus/input/devices 2>/dev/null && break
+    usleep 100000 2>/dev/null || sleep 1
+    W_INP=$((W_INP + 1))
+done
+chmod 0666 /dev/input/event* 2>/dev/null || true
 
-# Start udev daemon inside container asynchronously without blocking on udevadm settle
+# Start udev daemon inside container and wait briefly for input device nodes
 if [ -x "${TARGET}/sbin/udevd" ]; then
     mkdir -p "${TARGET}/run/udev"
     chroot "${TARGET}" /sbin/udevd --daemon 2>/dev/null || true
-    chroot "${TARGET}" /bin/udevadm trigger --action=add >/dev/null 2>&1 &
+    chroot "${TARGET}" /bin/udevadm trigger --subsystem-match=input --action=add >/dev/null 2>&1 || true
+    chroot "${TARGET}" /bin/udevadm settle --timeout=2 >/dev/null 2>&1 || true
 fi
+
+# Start native Alpine OpenSSH server with persisted host keys
+start_alpine_sshd() {
+    [ -x "${TARGET}/usr/sbin/sshd" ] || return 0
+    mkdir -p "${TARGET}/etc/ssh/sshd_config.d" "${TARGET}/var/empty" "${TARGET}/run"
+    chmod 755 "${TARGET}/etc/ssh" "${TARGET}/var/empty" 2>/dev/null || true
+
+    local restored=0
+    for kdir in /mnt/ux0/linux/ssh /mnt/ur0/linux/ssh; do
+        if [ -s "${kdir}/ssh_host_ed25519_key" ] || [ -s "${kdir}/ssh_host_rsa_key" ] || [ -s "${kdir}/ssh_host_ecdsa_key" ]; then
+            cp -f "${kdir}"/ssh_host_*_key* "${TARGET}/etc/ssh/" 2>/dev/null || true
+            restored=1
+            break
+        fi
+    done
+
+    chroot "${TARGET}" /usr/bin/ssh-keygen -A >/dev/null 2>&1 || true
+    chown 0:0 "${TARGET}/etc/ssh"/ssh_host_* 2>/dev/null || true
+    chmod 600 "${TARGET}/etc/ssh"/ssh_host_*_key 2>/dev/null || true
+    chmod 644 "${TARGET}/etc/ssh"/ssh_host_*_key.pub 2>/dev/null || true
+
+    if [ "$restored" -eq 0 ]; then
+        for part in ux0 ur0; do
+            if grep -qs " /mnt/${part} " /proc/mounts; then
+                local was_ro=0
+                if command -v vita-storage >/dev/null 2>&1 && vita-storage is-ro "$part" 2>/dev/null; then
+                    vita-storage rw "$part" -q >/dev/null 2>&1 && was_ro=1 || true
+                fi
+                mkdir -p "/mnt/${part}/linux/ssh" 2>/dev/null || true
+                if cp -f "${TARGET}/etc/ssh"/ssh_host_*_key* "/mnt/${part}/linux/ssh/" 2>/dev/null; then
+                    sync
+                    [ "$was_ro" -eq 1 ] && vita-storage ro "$part" -q >/dev/null 2>&1 || true
+                    break
+                fi
+                [ "$was_ro" -eq 1 ] && vita-storage ro "$part" -q >/dev/null 2>&1 || true
+            fi
+        done
+    fi
+
+    cat << 'SSH_EOF' > "${TARGET}/etc/ssh/sshd_config.d/10-linuxonvita.conf"
+PasswordAuthentication yes
+PubkeyAuthentication yes
+PermitRootLogin yes
+SSH_EOF
+    if [ -f "${TARGET}/etc/ssh/sshd_config" ] && ! grep -qs 'sshd_config\.d' "${TARGET}/etc/ssh/sshd_config" 2>/dev/null; then
+        printf '\nInclude /etc/ssh/sshd_config.d/*.conf\n' >> "${TARGET}/etc/ssh/sshd_config"
+    fi
+
+    if ! pidof sshd >/dev/null 2>&1; then
+        chroot "${TARGET}" /usr/sbin/sshd 2>/dev/null || true
+    fi
+}
+start_alpine_sshd
 
 # Stop boot splash right before Xorg takes over the framebuffer
 killall vita-splash 2>/dev/null || true

@@ -282,6 +282,9 @@ static int buttons_used_by_game(dev_t buttons_rdev, pid_t self_pid) {
 
     if (strcmp(comm, "Xorg") == 0 || strcmp(comm, "X") == 0 ||
         strcmp(comm, "vita-powerd") == 0 ||
+        strcmp(comm, "vita-splash") == 0 ||
+        strcmp(comm, "fbkeyboard") == 0 ||
+        strcmp(comm, "vita-installer") == 0 ||
         strcmp(comm, "vita-input-mapp") == 0 ||
         strcmp(comm, "udevd") == 0 || strcmp(comm, "mdev") == 0 ||
         strcmp(comm, "systemd-udevd") == 0)

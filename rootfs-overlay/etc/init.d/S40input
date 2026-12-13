@@ -24,6 +24,8 @@ start)
         echo "vita-input-mapper started."
     fi
 
+    chmod 0666 /dev/input/event* 2>/dev/null || true
+
     if [ -x /usr/bin/fbkeyboard ]; then
         START_FBKB=0
         for cfg in /mnt/ux0/linux/boot.conf /mnt/ur0/linux/boot.conf; do

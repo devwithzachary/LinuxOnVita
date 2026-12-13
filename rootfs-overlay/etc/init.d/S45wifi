@@ -99,23 +99,28 @@ start)
                 done
 
                 if [ -n "$IP" ]; then
+                    if ! grep -qs '^nameserver[[:space:]]' /etc/resolv.conf 2>/dev/null; then
+                        printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' >> /etc/resolv.conf 2>/dev/null || true
+                    fi
+                    if [ -d /mnt/alpine/etc ] && grep -qs '^nameserver[[:space:]]' /etc/resolv.conf 2>/dev/null; then
+                        cat /etc/resolv.conf > /mnt/alpine/etc/resolv.conf 2>/dev/null || true
+                    fi
+                    SSH_USER="vita"
+                    for bconf in /mnt/ux0/linux/boot.conf /mnt/ur0/linux/boot.conf; do
+                        if [ -f "$bconf" ]; then
+                            u=$(sed -n 's/^DEFAULT_USER=//p' "$bconf" | head -n1)
+                            [ -n "$u" ] && SSH_USER="$u" && break
+                        fi
+                    done
                     BANNER="
 ==================================================
   Wi-Fi Connected! IP Address: $IP
-  SSH Ready: ssh root@$IP
+  SSH Ready: ssh ${SSH_USER}@$IP
 =================================================="
                     echo "$BANNER"
                     echo "$BANNER" > /dev/tty1 2>/dev/null || true
                     echo "$BANNER" > /dev/kmsg 2>/dev/null || true
                     logger -t wifi "$IFACE connected with IP $IP"
-                    # Ensure SSH daemon is active
-                    if ! pidof sshd >/dev/null 2>&1; then
-                        if [ -x /etc/init.d/S50sshd ]; then
-                            /etc/init.d/S50sshd start >/dev/null 2>&1 || true
-                        elif [ -x /usr/sbin/sshd ]; then
-                            /usr/sbin/sshd 2>/dev/null || true
-                        fi
-                    fi
                 else
                     echo "[WiFi] $IFACE associated. Waiting for background DHCP..."
                 fi

@@ -239,7 +239,11 @@ fi
 
 emit_progress 32 base "Configuring hostname, DNS, and repositories..."
 mkdir -p "${MOUNT_POINT}/etc/apk" "${MOUNT_POINT}/proc" "${MOUNT_POINT}/sys" "${MOUNT_POINT}/dev/pts" "${MOUNT_POINT}/run" "${MOUNT_POINT}/mnt/ux0" "${MOUNT_POINT}/mnt/ur0"
-cp -f /etc/resolv.conf "${MOUNT_POINT}/etc/resolv.conf" 2>/dev/null || printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "${MOUNT_POINT}/etc/resolv.conf"
+if grep -qs '^nameserver[[:space:]]' /etc/resolv.conf 2>/dev/null; then
+    cat /etc/resolv.conf > "${MOUNT_POINT}/etc/resolv.conf" 2>/dev/null || true
+else
+    printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "${MOUNT_POINT}/etc/resolv.conf" 2>/dev/null || true
+fi
 cat << 'EOF' > "${MOUNT_POINT}/etc/apk/repositories"
 http://dl-cdn.alpinelinux.org/alpine/v3.24/main
 http://dl-cdn.alpinelinux.org/alpine/v3.24/community

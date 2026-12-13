@@ -3,6 +3,40 @@
 All notable changes to LinuxOnVita are documented here.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) conventions.
 
+## [v2.0.0-BETA-1] - 2026-12-13
+
+### What's New
+- Added a 4-step Material Design 3 guided installer inside the Vita launcher app for checking hardware, choosing storage, installing boot files, and launching Linux.
+- Added a first-launch graphical setup wizard in Linux that walks through storage setup, desktop or command-line boot mode, Wi-Fi connection, user account creation, and swap configuration.
+- Added direct Alpine Linux boot so the console starts straight into your persistent Alpine desktop or command line instead of landing in the temporary recovery shell.
+- Added a Material Design 3 boot splash screen with live startup status.
+- Added configurable compressed RAM (zRAM) and swapfile setup during installation with recommended defaults and custom sizing options.
+- Moved SSH natively into the Alpine Linux system so remote connections log directly into your configured user account with full package manager and sudo access.
+
+### What's Changed
+- Replaced the IceWM desktop with a lightweight XFCE4 desktop using a custom Material Design 3 theme and improved touch and gamepad navigation.
+- Sped up first-time Alpine setup with single-pass package installation, faster boot image compression, and tuned disk and memory settings for everyday responsiveness.
+- Configured the system to log directly into your regular user account on boot instead of root.
+- Updated the Vita launcher app and package metadata to v2.0.0-BETA-1.
+
+### What's Fixed
+- Fixed the system clock running too fast at higher CPU speeds so timers, logs, and clocks stay accurate across all CPU frequency profiles.
+- Fixed an issue where exiting Quake could leave joystick mouse control unresponsive, and restored twin-stick controls when running as a regular user.
+- Fixed joystick mouse control occasionally failing to activate right after boot.
+- Fixed safe rebooting back to VitaOS freezing over SSH or failing to launch from the desktop shortcut.
+- Fixed DNS resolution sometimes starting empty inside Alpine Linux when Wi-Fi connects after boot.
+- Fixed a crash in the Bluetooth manager when scanning for nearby devices.
+- Fixed missing OpenGL ES 2.0 symbols and library loading order that prevented some Qt6 and 3D applications from starting.
+- Fixed desktop icon rendering, application menu sizing, and window titlebar buttons under non-root accounts.
+
+### Not Yet Done
+- Native on-board audio for Vita speakers, headphones, microphone, and PlayStation TV HDMI.
+- Hardware battery level telemetry, charging status reporting, and thermal sensors.
+- True deep sleep (suspend-to-RAM) on short Power button press.
+- Replacing remaining custom Wi-Fi and Bluetooth utilities with standard upstream Linux desktop tools.
+- Remaining 3D GPU compatibility items such as hardware stencil support, alpha-test discard, and uncommon desktop OpenGL 1.x features.
+- Removing legacy bundled test apps from the boot image and moving optional extras like the Web Management Portal into selectable Alpine packages.
+
 ## [v1.8.0] - 2026-12-07
 
 ### What's New

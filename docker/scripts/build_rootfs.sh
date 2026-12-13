@@ -91,6 +91,7 @@ if [ -d "${TOOLS_DIR}" ]; then
         "${TOOLS_DIR}/vita-gles/build_vita_gles.sh" "${ROOTFS_OVERLAY}/usr/share/alpine"
     fi
     chmod +x "${ROOTFS_OVERLAY}/usr/bin/vita-gpu" 2>/dev/null || true
+    chmod +x "${ROOTFS_OVERLAY}/usr/share/udhcpc/default.script.d/"* 2>/dev/null || true
     echo "Tools compiled and staged to ${ROOTFS_OVERLAY}/usr/bin/"
 fi
 
@@ -194,6 +195,20 @@ rm -f "${PORT_DIR}/buildroot-vita/board/vita/overlay/usr/bin/vita-battery"
 rm -f "${PORT_DIR}/buildroot-vita/board/vita/overlay/usr/bin/poweroff"
 rm -f "${PORT_DIR}/buildroot-vita/board/vita/overlay/usr/bin/halt"
 rm -rf "${PORT_DIR}/buildroot-vita/board/vita/overlay/sbin"
+rm -f "${PORT_DIR}/buildroot-vita/board/vita/overlay/etc/init.d/S50sshd"
+rm -f "${PORT_DIR}/buildroot-vita/board/vita/overlay/etc/ssh/sshd_config"
+rm -f "${PORT_DIR}/buildroot-vita/board/vita/overlay/etc/profile.d/00-alpine-ssh.sh"
+rm -f "${PORT_DIR}/buildroot-vita/board/vita/overlay/usr/bin/vita-alpine-shell"
+rm -f "${PORT_DIR}/buildroot/output/target/etc/init.d/S50sshd"
+rm -f "${PORT_DIR}/buildroot/output/target/etc/ssh/sshd_config"
+rm -f "${PORT_DIR}/buildroot/output/target/etc/profile.d/00-alpine-ssh.sh"
+rm -f "${PORT_DIR}/buildroot/output/target/usr/bin/vita-alpine-shell"
+rm -f "${PORT_DIR}/buildroot/output/target/usr/sbin/sshd"
+rm -f "${PORT_DIR}/buildroot/output/target/usr/bin/ssh" \
+      "${PORT_DIR}/buildroot/output/target/usr/bin/ssh-"* \
+      "${PORT_DIR}/buildroot/output/target/usr/bin/scp" \
+      "${PORT_DIR}/buildroot/output/target/usr/bin/sftp" \
+      "${PORT_DIR}/buildroot/output/target/usr/libexec/sftp-server"
 cp -r "${ROOTFS_OVERLAY}/." "${PORT_DIR}/buildroot-vita/board/vita/overlay/"
 
 # 5. Build rootfs via Buildroot

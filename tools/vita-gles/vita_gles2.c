@@ -3899,6 +3899,41 @@ VITA_GL_EXPORT void glTexSubImage2D(GLenum target, GLint level, GLint xoffset,
                     (uint32_t)width, (uint32_t)height, format, type, pixels);
 }
 
+VITA_GL_EXPORT void glCompressedTexImage2D(GLenum target, GLint level,
+                                           GLenum internalformat, GLsizei width,
+                                           GLsizei height, GLint border,
+                                           GLsizei imageSize,
+                                           const GLvoid *data) {
+  (void)target;
+  (void)level;
+  (void)internalformat;
+  (void)width;
+  (void)height;
+  (void)border;
+  (void)imageSize;
+  (void)data;
+  if (g_ctx)
+    g_ctx->last_error = GL_INVALID_ENUM;
+}
+
+VITA_GL_EXPORT void glCompressedTexSubImage2D(GLenum target, GLint level,
+                                              GLint xoffset, GLint yoffset,
+                                              GLsizei width, GLsizei height,
+                                              GLenum format, GLsizei imageSize,
+                                              const GLvoid *data) {
+  (void)target;
+  (void)level;
+  (void)xoffset;
+  (void)yoffset;
+  (void)width;
+  (void)height;
+  (void)format;
+  (void)imageSize;
+  (void)data;
+  if (g_ctx)
+    g_ctx->last_error = GL_INVALID_ENUM;
+}
+
 VITA_GL_EXPORT void glReadPixels(GLint x, GLint y, GLsizei width,
                                  GLsizei height, GLenum format, GLenum type,
                                  GLvoid *pixels);
@@ -4119,6 +4154,28 @@ VITA_GL_EXPORT void glGetShaderInfoLog(GLuint shader, GLsizei bufSize,
     infoLog[0] = '\0';
 }
 
+VITA_GL_EXPORT void glGetShaderSource(GLuint shader, GLsizei bufSize,
+                                      GLsizei *length, GLchar *source) {
+  const char *src = "";
+  size_t slen = 0;
+
+  if (g_ctx && shader > 0U && shader < VITA_GL_MAX_SHADERS &&
+      g_ctx->shaders[shader].used && g_ctx->shaders[shader].source) {
+    src = g_ctx->shaders[shader].source;
+    slen = strlen(src);
+  }
+  if (source && bufSize > 0) {
+    size_t copy_len = slen < (size_t)(bufSize - 1) ? slen : (size_t)(bufSize - 1);
+    if (copy_len > 0)
+      memcpy(source, src, copy_len);
+    source[copy_len] = '\0';
+    if (length)
+      *length = (GLsizei)copy_len;
+  } else if (length) {
+    *length = 0;
+  }
+}
+
 VITA_GL_EXPORT void glReleaseShaderCompiler(void) {}
 VITA_GL_EXPORT void glShaderBinary(GLsizei n, const GLuint *s, GLenum f,
                                    const GLvoid *b, GLsizei l) {
@@ -4183,6 +4240,21 @@ VITA_GL_EXPORT void glAttachShader(GLuint program, GLuint shader) {
 VITA_GL_EXPORT void glDetachShader(GLuint program, GLuint shader) {
   (void)program;
   (void)shader;
+}
+
+VITA_GL_EXPORT void glGetAttachedShaders(GLuint program, GLsizei maxCount,
+                                         GLsizei *count, GLuint *shaders) {
+  GLsizei n = 0;
+
+  if (g_ctx && program > 0U && program < VITA_GL_MAX_PROGRAMS &&
+      g_ctx->programs[program].used && maxCount > 0 && shaders) {
+    if (g_ctx->programs[program].vs_id && n < maxCount)
+      shaders[n++] = g_ctx->programs[program].vs_id;
+    if (g_ctx->programs[program].fs_id && n < maxCount)
+      shaders[n++] = g_ctx->programs[program].fs_id;
+  }
+  if (count)
+    *count = n;
 }
 
 VITA_GL_EXPORT void glBindAttribLocation(GLuint program, GLuint index,
@@ -5012,6 +5084,8 @@ static const struct vita_gl_proc_entry g_gl_procs[] = {
     PROC_ENTRY(glClearStencil),
     PROC_ENTRY(glColorMask),
     PROC_ENTRY(glCompileShader),
+    PROC_ENTRY(glCompressedTexImage2D),
+    PROC_ENTRY(glCompressedTexSubImage2D),
     PROC_ENTRY(glCopyTexImage2D),
     PROC_ENTRY(glCopyTexSubImage2D),
     PROC_ENTRY(glCreateProgram),
@@ -5046,6 +5120,7 @@ static const struct vita_gl_proc_entry g_gl_procs[] = {
     PROC_ENTRY(glGenTextures),
     PROC_ENTRY(glGetActiveAttrib),
     PROC_ENTRY(glGetActiveUniform),
+    PROC_ENTRY(glGetAttachedShaders),
     PROC_ENTRY(glGetAttribLocation),
     PROC_ENTRY(glGetBooleanv),
     PROC_ENTRY(glGetBufferParameteriv),
@@ -5059,6 +5134,7 @@ static const struct vita_gl_proc_entry g_gl_procs[] = {
     PROC_ENTRY(glGetShaderInfoLog),
     PROC_ENTRY(glGetShaderiv),
     PROC_ENTRY(glGetShaderPrecisionFormat),
+    PROC_ENTRY(glGetShaderSource),
     PROC_ENTRY(glGetString),
     PROC_ENTRY(glGetTexParameterfv),
     PROC_ENTRY(glGetTexParameteriv),

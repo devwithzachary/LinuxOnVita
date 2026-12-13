@@ -239,6 +239,9 @@ flowchart LR
   * **Stage 2 - Linux `vita-venezia-vdec` Stateful `v4l2_m2m` Driver (`/dev/video0`):**
     * Implement the standard Linux `V4L2_PIX_FMT_H264` to `V4L2_PIX_FMT_NV12` Memory-to-Memory stateful video decoder API exporting zero-copy CDRAM `DRM_PRIME` DMA-BUFs directly into IFTU Plane B or SGX543 `EGLImage` textures.
     * Unlocks native `-hwaccel v4l2m2m` in **FFmpeg**, **Moonlight** (`960x544p60` on handheld and `720p60`/`1080p60` on PSTV with minimal CPU load), and **`mpv --hwdec=v4l2m2m`**.
+  * **Stage 3 - Moonlight Game Streaming (`moonlight-qt`) Integration:**
+    * Package a turnkey Moonlight launcher/profile once `vita-venezia-vdec` (`h264_v4l2m2m`) hardware H.264 decoding and native on-board ALSA audio are active, targeting Vita-native `960x544p60` streaming without CPU decode bottlenecks.
+    * Include known Alpine Qt6/SDL3 runtime workarounds (`QT_QUICK_BACKEND=software` for QML UI rendering, `SDL_RENDER_DRIVER=opengles2` and `SDL_VIDEO_FORCE_EGL=1` to avoid Alpine `sdl3`/`sdl2-compat` `X11_SyncWindow` crashes) and tuned UDP socket receive buffers (`net.core.rmem_max` / `net.core.rmem_default`) to prevent Wi-Fi IDR keyframe packet loss.
 
 ---
 
