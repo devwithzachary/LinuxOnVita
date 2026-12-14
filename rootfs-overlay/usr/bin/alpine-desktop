@@ -347,19 +347,19 @@ if [ ! -f "${TARGET}/bin/sh" ]; then
         printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "${TARGET}/etc/resolv.conf" 2>/dev/null || true
     fi
 
-    # Set up APK repositories (Alpine 3.24)
+    # Set up APK repositories (Alpine 3.25)
     if [ ! -s "${TARGET}/etc/apk/repositories" ]; then
         REPO_BASE="http://dl-cdn.alpinelinux.org/alpine"
         mkdir -p "${TARGET}/etc/apk"
-        printf '%s/v3.24/main\n%s/v3.24/community\n' "${REPO_BASE}" "${REPO_BASE}" > "${TARGET}/etc/apk/repositories"
+        printf '%s/v3.25/main\n%s/v3.25/community\n' "${REPO_BASE}" "${REPO_BASE}" > "${TARGET}/etc/apk/repositories"
     fi
     echo "Alpine Linux rootfs initialized."
     echo ""
 fi
 
-# Ensure APK repositories point to v3.24 with main, community, and pinned @testing enabled
+# Ensure APK repositories point to v3.25 with main, community, and pinned @testing enabled
 mkdir -p "${TARGET}/etc/apk"
-printf 'http://dl-cdn.alpinelinux.org/alpine/v3.24/main\nhttp://dl-cdn.alpinelinux.org/alpine/v3.24/community\n@testing http://dl-cdn.alpinelinux.org/alpine/edge/testing\n' > "${TARGET}/etc/apk/repositories"
+printf 'http://dl-cdn.alpinelinux.org/alpine/v3.25/main\nhttp://dl-cdn.alpinelinux.org/alpine/v3.25/community\n@testing http://dl-cdn.alpinelinux.org/alpine/edge/testing\n' > "${TARGET}/etc/apk/repositories"
 
 # Sync DNS resolution
 if grep -qs '^nameserver[[:space:]]' /etc/resolv.conf 2>/dev/null; then
@@ -387,7 +387,7 @@ fi
 if [ -d /var/run/wpa_supplicant ]; then
     mkdir -p "${TARGET}/run/wpa_supplicant"
     grep -qs " ${TARGET}/run/wpa_supplicant " /proc/mounts || mount --bind /var/run/wpa_supplicant "${TARGET}/run/wpa_supplicant" 2>/dev/null || true
-    if [ ! -L "${TARGET}/var/run" ]; then
+    if [ ! -x "${TARGET}/usr/sbin/NetworkManager" ] && [ ! -L "${TARGET}/var/run" ]; then
         mkdir -p "${TARGET}/var/run/wpa_supplicant"
         grep -qs " ${TARGET}/var/run/wpa_supplicant " /proc/mounts || mount --bind /var/run/wpa_supplicant "${TARGET}/var/run/wpa_supplicant" 2>/dev/null || true
     fi
@@ -412,8 +412,9 @@ cleanup_chroot() {
         /usr/bin/fbkeyboard > /tmp/fbkeyboard.log 2>&1 &
     fi
 
-    # Stop container udevd and sshd if running
+    # Stop container udevd, sshd, and Alpine NetworkManager/BlueZ services if running
     killall -15 sshd 2>/dev/null || true
+    [ -x /usr/bin/vita-alpine-services ] && /usr/bin/vita-alpine-services stop "${TARGET}" 2>/dev/null || true
     usleep 150000 2>/dev/null || true
     chroot "${TARGET}" killall udevd 2>/dev/null || true
 
@@ -678,14 +679,15 @@ Terminal=false
 Categories=Settings;System;
 EOF
 
-    cat << 'EOF' > "${TARGET}/usr/share/applications/vita-wifi.desktop"
+    rm -f "${TARGET}/usr/share/applications/vita-wifi.desktop"
+    cat << 'EOF' > "${TARGET}/usr/share/applications/vita-nmtui.desktop"
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Wi-Fi Manager
-Comment=Scan, connect, and manage PlayStation Vita Wi-Fi networks
-Exec=sudo /usr/bin/vita-wifi gui
-Icon=preferences-system-network
+Name=Wi-Fi Networks
+Comment=Manage Wi-Fi and network connections via NetworkManager
+Exec=xfce4-terminal --title="Wi-Fi Networks" -e nmtui
+Icon=network-wireless
 Terminal=false
 Categories=Settings;System;Network;
 EOF
@@ -1019,7 +1021,7 @@ EOF
 EOF
 
     cat << 'EOF' > "${cfg_root}/panel/whiskermenu-1.rc"
-favorites=xfce4-terminal.desktop,thunar.desktop,keyboard.desktop,vita-wifi.desktop,vita-bluetooth.desktop,vita-gpu.desktop
+favorites=xfce4-terminal.desktop,thunar.desktop,keyboard.desktop,vita-nmtui.desktop,blueman-manager.desktop,vita-gpu.desktop
 button-title=Apps
 show-button-title=true
 show-button-icon=true
@@ -1090,25 +1092,26 @@ Terminal=false
 Categories=Utility;
 EOF
 
-    cat << 'EOF' > "${desk_dir}/vita-wifi.desktop"
+    rm -f "${desk_dir}/vita-wifi.desktop" "${desk_dir}/vita-bluetooth.desktop"
+    cat << 'EOF' > "${desk_dir}/network-wifi.desktop"
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Wi-Fi
-Comment=Connect to Wi-Fi networks
-Exec=sudo /usr/bin/vita-wifi gui
+Name=Wi-Fi Networks
+Comment=Manage Wi-Fi connections via NetworkManager
+Exec=xfce4-terminal --title="Wi-Fi Networks" -e nmtui
 Icon=network-wireless
 Terminal=false
 Categories=Network;Settings;
 EOF
 
-    cat << 'EOF' > "${desk_dir}/vita-bluetooth.desktop"
+    cat << 'EOF' > "${desk_dir}/bluetooth.desktop"
 [Desktop Entry]
 Version=1.0
 Type=Application
 Name=Bluetooth
 Comment=Pair and connect Bluetooth devices
-Exec=sudo /usr/bin/vita-bluetooth gui
+Exec=blueman-manager
 Icon=bluetooth
 Terminal=false
 Categories=Network;Settings;
@@ -1336,7 +1339,7 @@ EOF
         fi
         [ -x /usr/bin/bwrap ] && chmod 0755 /usr/bin/bwrap 2>/dev/null || true
     "
-    printf '2.0-xfce4-r8\n' > "${TARGET}/etc/vita-desktop-version"
+    printf '2.0-xfce4-r9\n' > "${TARGET}/etc/vita-desktop-version"
 }
 
 # Check if desktop environment is installed
@@ -1424,6 +1427,14 @@ if [ $NEEDS_SETUP -eq 1 ]; then
             gdk-pixbuf \
             gtk-update-icon-cache \
             wpa_supplicant \
+            networkmanager \
+            networkmanager-wifi \
+            networkmanager-tui \
+            networkmanager-cli \
+            network-manager-applet \
+            gnome-keyring \
+            bluez \
+            blueman \
             mpv \
             xvinfo \
             curl \
@@ -1457,7 +1468,20 @@ fi
 
 # Only refresh configs and optional checks on first setup or version upgrade
 DESK_VER="$(cat "${TARGET}/etc/vita-desktop-version" 2>/dev/null || true)"
-if [ $CONFIGURE_ONLY -eq 1 ] || [ $NEEDS_SETUP -eq 1 ] || [ $FORCE_SETUP -eq 1 ] || [ "${DESK_VER}" != "2.0-xfce4-r8" ]; then
+if [ $CONFIGURE_ONLY -eq 1 ] || [ $NEEDS_SETUP -eq 1 ] || [ $FORCE_SETUP -eq 1 ] || [ "${DESK_VER}" != "2.0-xfce4-r9" ]; then
+    if [ $CONFIGURE_ONLY -eq 0 ] && ip -4 route show 2>/dev/null | grep -q default; then
+        if [ -f "${TARGET}/etc/alpine-release" ] && ! grep -qs '^3\.25\.' "${TARGET}/etc/alpine-release" 2>/dev/null; then
+            echo "[alpine-desktop] Upgrading Alpine Linux container to 3.25..."
+            chroot "${TARGET}" /bin/sh -c "apk update && apk upgrade --available" || true
+        fi
+        if ! chroot "${TARGET}" sh -c "command -v NetworkManager >/dev/null 2>&1 && command -v nm-applet >/dev/null 2>&1 && command -v blueman-manager >/dev/null 2>&1 && command -v gnome-keyring-daemon >/dev/null 2>&1"; then
+            echo "[alpine-desktop] Installing NetworkManager, Blueman, and keyring packages..."
+            chroot "${TARGET}" apk add --no-cache \
+                dbus wpa_supplicant networkmanager networkmanager-wifi networkmanager-tui networkmanager-cli \
+                network-manager-applet gnome-keyring bluez blueman || true
+        fi
+    fi
+
     configure_xorg
     deploy_desktop_helpers
     configure_xfce
@@ -1569,6 +1593,9 @@ if [ -x "${TARGET}/sbin/udevd" ]; then
     chroot "${TARGET}" /bin/udevadm trigger --subsystem-match=input --action=add >/dev/null 2>&1 || true
     chroot "${TARGET}" /bin/udevadm settle --timeout=2 >/dev/null 2>&1 || true
 fi
+
+# Hand off Wi-Fi and Bluetooth daemons into Alpine (NetworkManager + BlueZ)
+[ -x /usr/bin/vita-alpine-services ] && /usr/bin/vita-alpine-services start "${TARGET}" 2>/dev/null || true
 
 # Start native Alpine OpenSSH server with persisted host keys
 start_alpine_sshd() {

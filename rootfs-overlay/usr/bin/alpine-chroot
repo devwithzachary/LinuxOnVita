@@ -329,20 +329,20 @@ if [ ! -f "${TARGET}/bin/sh" ]; then
         printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "${TARGET}/etc/resolv.conf" 2>/dev/null || true
     fi
 
-    # Set up APK repositories (Alpine 3.24)
+    # Set up APK repositories (Alpine 3.25)
     if [ ! -s "${TARGET}/etc/apk/repositories" ]; then
         REPO_BASE="http://dl-cdn.alpinelinux.org/alpine"
         mkdir -p "${TARGET}/etc/apk"
-        printf '%s/v3.24/main\n%s/v3.24/community\n' "${REPO_BASE}" "${REPO_BASE}" > "${TARGET}/etc/apk/repositories"
+        printf '%s/v3.25/main\n%s/v3.25/community\n' "${REPO_BASE}" "${REPO_BASE}" > "${TARGET}/etc/apk/repositories"
     fi
 
     echo "Alpine Linux rootfs initialized successfully."
     echo ""
 fi
 
-# Ensure APK repositories point to v3.24 (upgrading any older v3.20 configs)
+# Ensure APK repositories point to v3.25 (upgrading any older configs)
 if [ -f "${TARGET}/etc/apk/repositories" ]; then
-    sed -i 's/v3\.[0-9]*/v3.24/g' "${TARGET}/etc/apk/repositories" 2>/dev/null || true
+    sed -i 's/v3\.[0-9]*/v3.25/g' "${TARGET}/etc/apk/repositories" 2>/dev/null || true
     if ! grep -qs '@testing ' "${TARGET}/etc/apk/repositories" 2>/dev/null; then
         printf '@testing http://dl-cdn.alpinelinux.org/alpine/edge/testing\n' >> "${TARGET}/etc/apk/repositories" 2>/dev/null || true
     fi
@@ -356,7 +356,7 @@ elif ! grep -qs '^nameserver[[:space:]]' "${TARGET}/etc/resolv.conf" 2>/dev/null
 fi
 
 # Ensure mountpoint subdirectories exist
-mkdir -p "${TARGET}/proc" "${TARGET}/sys" "${TARGET}/dev" "${TARGET}/dev/pts" "${TARGET}/dev/shm"
+mkdir -p "${TARGET}/proc" "${TARGET}/sys" "${TARGET}/dev" "${TARGET}/dev/pts" "${TARGET}/dev/shm" "${TARGET}/run"
 
 # Bind system pseudo-filesystems
 mountpoint -q "${TARGET}/proc" || mount -t proc proc "${TARGET}/proc"
@@ -364,11 +364,14 @@ mountpoint -q "${TARGET}/sys"  || mount -t sysfs sysfs "${TARGET}/sys"
 mountpoint -q "${TARGET}/dev"  || mount --bind /dev "${TARGET}/dev"
 mountpoint -q "${TARGET}/dev/pts" || mount -t devpts devpts "${TARGET}/dev/pts" -o mode=0620,gid=5,ptmxmode=0666 2>/dev/null || true
 mountpoint -q "${TARGET}/dev/shm" || mount -t tmpfs tmpfs "${TARGET}/dev/shm" -o mode=1777 2>/dev/null || true
+mountpoint -q "${TARGET}/run" || mount -t tmpfs tmpfs "${TARGET}/run" -o mode=0755 2>/dev/null || true
 
 # Clean up all bind mounts - always runs on exit, Ctrl+C, or kill
 cleanup_chroot() {
     killall -15 sshd 2>/dev/null || true
+    [ -x /usr/bin/vita-alpine-services ] && /usr/bin/vita-alpine-services stop "${TARGET}" 2>/dev/null || true
     usleep 150000 2>/dev/null || true
+    umount "${TARGET}/run"     2>/dev/null || true
     umount "${TARGET}/dev/shm" 2>/dev/null || true
     umount "${TARGET}/dev/pts" 2>/dev/null || true
     umount "${TARGET}/dev"     2>/dev/null || true
@@ -469,6 +472,9 @@ PROF_EOF
 fi
 
 if [ -z "${EXEC_CMD:-}" ]; then
+    if [ $USE_RAM -eq 0 ]; then
+        [ -x /usr/bin/vita-alpine-services ] && /usr/bin/vita-alpine-services start "${TARGET}" 2>/dev/null || true
+    fi
     if [ $USE_RAM -eq 0 ] && [ -x "${TARGET}/usr/sbin/sshd" ]; then
         mkdir -p "${TARGET}/etc/ssh/sshd_config.d" "${TARGET}/var/empty" "${TARGET}/run"
         chmod 755 "${TARGET}/etc/ssh" "${TARGET}/var/empty" 2>/dev/null || true

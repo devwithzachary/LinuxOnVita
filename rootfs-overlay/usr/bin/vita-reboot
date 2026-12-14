@@ -98,7 +98,7 @@ usleep 200000 2>/dev/null || sleep 1
 # Detach final sshd shutdown and hardware reboot so SSH client disconnect cannot abort it
 if command -v setsid >/dev/null 2>&1; then
     setsid /bin/sh -c '
-        killall -15 sshd 2>/dev/null || true
+        killall -15 sshd NetworkManager bluetoothd wpa_supplicant dbus-daemon 2>/dev/null || true
         usleep 300000 2>/dev/null || sleep 1
         if [ -x /bin/busybox ]; then
             exec /bin/busybox reboot -f

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build script for vita-gles (libgbm.so.1, libGLESv2.so.2, libEGL.so.1, libGL.so.1,
-# and dynamic vita-gl-test) targeting Alpine Linux 3.24 ARMv7 (musl hard-float).
+# and dynamic vita-gl-test) targeting Alpine Linux 3.25 ARMv7 (musl hard-float).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -8,7 +8,7 @@ REPO_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 SDK_DIR="${REPO_DIR}/sources/alpine-xorg-sdk"
 OUT_DIR="${1:-${REPO_DIR}/rootfs-overlay/usr/share/alpine}"
 
-if [ ! -f "${SDK_DIR}/usr/lib/libc.so" ]; then
+if [ ! -f "${SDK_DIR}/usr/lib/libc.so" ] || [ "$(cat "${SDK_DIR}/.sdk-version" 2>/dev/null || true)" != "v3.25" ]; then
     "${REPO_DIR}/tools/xf86-video-vita/build_vita_drv.sh" "${OUT_DIR}/vita_drv.so"
 fi
 
@@ -38,7 +38,7 @@ COMMON_LDFLAGS=(
     -L"${SDK_DIR}/usr/lib"
 )
 
-echo "=== Compiling vita-gles (GBM + GLES2 + EGL + GL1) for Alpine 3.24 ARMv7 ==="
+echo "=== Compiling vita-gles (GBM + GLES2 + EGL + GL1) for Alpine 3.25 ARMv7 ==="
 
 # 1. libgbm.so.1
 "${CC_BIN}" "${COMMON_CFLAGS[@]}" -shared \

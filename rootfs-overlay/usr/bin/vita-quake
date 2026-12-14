@@ -50,7 +50,7 @@ done
 ensure_testing_repo() {
     mkdir -p /etc/apk
     if [ ! -f /etc/apk/repositories ]; then
-        printf 'http://dl-cdn.alpinelinux.org/alpine/v3.24/main\nhttp://dl-cdn.alpinelinux.org/alpine/v3.24/community\n' > /etc/apk/repositories
+        printf 'http://dl-cdn.alpinelinux.org/alpine/v3.25/main\nhttp://dl-cdn.alpinelinux.org/alpine/v3.25/community\n' > /etc/apk/repositories
     fi
     if ! grep -qs '@testing ' /etc/apk/repositories 2>/dev/null; then
         printf '@testing http://dl-cdn.alpinelinux.org/alpine/edge/testing\n' >> /etc/apk/repositories

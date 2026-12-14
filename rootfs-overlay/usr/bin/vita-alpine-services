@@ -1,0 +1,241 @@
+#!/bin/sh
+# vita-alpine-services: Hand off Wi-Fi (NetworkManager) and Bluetooth (BlueZ)
+# from the Buildroot initramfs into the mounted Alpine Linux container.
+
+ACTION="${1:-}"
+TARGET="${2:-/mnt/alpine}"
+
+make_uuid() {
+    if [ -r /proc/sys/kernel/random/uuid ]; then
+        cat /proc/sys/kernel/random/uuid 2>/dev/null
+        return 0
+    fi
+    _h=$(printf '%s' "$1" | md5sum | awk '{print $1}')
+    printf '%s-%s-4%s-8%s-%s\n' \
+        "$(printf '%s' "$_h" | cut -c1-8)" \
+        "$(printf '%s' "$_h" | cut -c9-12)" \
+        "$(printf '%s' "$_h" | cut -c14-16)" \
+        "$(printf '%s' "$_h" | cut -c18-20)" \
+        "$(printf '%s' "$_h" | cut -c21-32)"
+}
+
+import_wpa_to_nm() {
+    _nm_dir="${TARGET}/etc/NetworkManager/system-connections"
+    mkdir -p "${_nm_dir}"
+    chmod 0700 "${_nm_dir}" 2>/dev/null || true
+
+    for wconf in /mnt/ux0/linux/wpa_supplicant.conf /mnt/ur0/linux/wpa_supplicant.conf /etc/wpa_supplicant.conf; do
+        [ -f "$wconf" ] || continue
+        grep -q "network=" "$wconf" 2>/dev/null || continue
+        grep -Eq "YourWiFiNetworkName|YourWiFiSSID|YourNetworkName" "$wconf" 2>/dev/null && continue
+
+        # Parse simple network={ ssid="..." psk="..." } blocks
+        awk '
+            /network[[:space:]]*=/ { in_blk=1; ssid=""; psk=""; key_mgmt=""; next }
+            in_blk && /\}/ {
+                if (ssid != "") printf "%s\t%s\t%s\n", ssid, psk, key_mgmt
+                in_blk=0; next
+            }
+            in_blk {
+                if ($0 ~ /^[[:space:]]*ssid=/) {
+                    v=$0; sub(/^[[:space:]]*ssid=/, "", v); gsub(/^"|"$/, "", v); ssid=v
+                } else if ($0 ~ /^[[:space:]]*psk=/) {
+                    v=$0; sub(/^[[:space:]]*psk=/, "", v); gsub(/^"|"$/, "", v); psk=v
+                } else if ($0 ~ /^[[:space:]]*key_mgmt=/) {
+                    v=$0; sub(/^[[:space:]]*key_mgmt=/, "", v); key_mgmt=v
+                }
+            }
+        ' "$wconf" | while IFS='	' read -r _ssid _psk _km; do
+            [ -n "$_ssid" ] || continue
+            case "$_ssid" in
+                YourWiFiNetworkName|YourWiFiSSID|YourNetworkName) continue ;;
+            esac
+            if grep -qsF "ssid=${_ssid}" "${_nm_dir}/"*.nmconnection 2>/dev/null; then
+                continue
+            fi
+
+            _safe=$(printf '%s' "$_ssid" | tr -c 'A-Za-z0-9._-' '_' | sed 's/^_//;s/_$//')
+            [ -z "$_safe" ] && _safe="vita-wifi"
+            _conn="${_nm_dir}/${_safe}.nmconnection"
+            _uuid=$(make_uuid "$_ssid")
+
+            {
+                printf '[connection]\n'
+                printf 'id=%s\n' "$_ssid"
+                printf 'uuid=%s\n' "$_uuid"
+                printf 'type=wifi\n'
+                printf 'autoconnect=true\n\n'
+                printf '[wifi]\n'
+                printf 'mode=infrastructure\n'
+                printf 'ssid=%s\n\n' "$_ssid"
+                if [ -n "$_psk" ] && [ "$_km" != "NONE" ]; then
+                    printf '[wifi-security]\n'
+                    printf 'key-mgmt=wpa-psk\n'
+                    printf 'psk=%s\n\n' "$_psk"
+                fi
+                printf '[ipv4]\n'
+                printf 'method=auto\n\n'
+                printf '[ipv6]\n'
+                printf 'method=auto\n'
+            } > "$_conn"
+            chown 0:0 "$_conn" 2>/dev/null || true
+            chmod 0600 "$_conn" 2>/dev/null || true
+        done
+    done
+}
+
+start_services() {
+    [ -d "${TARGET}/etc" ] || return 0
+
+    HAS_NM=0
+    HAS_BT=0
+    BT_BIN=""
+
+    [ -x "${TARGET}/usr/sbin/NetworkManager" ] && HAS_NM=1
+    if [ -x "${TARGET}/usr/libexec/bluetooth/bluetoothd" ]; then
+        HAS_BT=1
+        BT_BIN="/usr/libexec/bluetooth/bluetoothd"
+    elif [ -x "${TARGET}/usr/lib/bluetooth/bluetoothd" ]; then
+        HAS_BT=1
+        BT_BIN="/usr/lib/bluetooth/bluetoothd"
+    fi
+
+    if [ "$HAS_NM" -eq 0 ] && [ "$HAS_BT" -eq 0 ]; then
+        return 0
+    fi
+
+    if [ "$HAS_NM" -eq 1 ]; then
+        mkdir -p "${TARGET}/etc/NetworkManager/conf.d" "${TARGET}/etc/NetworkManager/system-connections" "${TARGET}/var/lib/NetworkManager"
+        chmod 0700 "${TARGET}/etc/NetworkManager/system-connections" 2>/dev/null || true
+        cat << 'NM_EOF' > "${TARGET}/etc/NetworkManager/conf.d/10-linuxonvita.conf"
+[main]
+auth-polkit=false
+dhcp=internal
+dns=default
+
+[connection]
+wifi.powersave=2
+
+[device]
+wifi.backend=wpa_supplicant
+wifi.scan-rand-mac-address=no
+NM_EOF
+        import_wpa_to_nm
+    fi
+
+    mkdir -p "${TARGET}/etc/dbus-1/system.d"
+    cat << 'DBUS_EOF' > "${TARGET}/etc/dbus-1/system.d/90-linuxonvita-nm-bt.conf"
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <policy group="wheel">
+    <allow send_destination="org.freedesktop.NetworkManager"/>
+    <allow send_destination="org.bluez"/>
+    <allow send_destination="org.blueman.Mechanism"/>
+  </policy>
+  <policy group="plugdev">
+    <allow send_destination="org.freedesktop.NetworkManager"/>
+    <allow send_destination="org.bluez"/>
+    <allow send_destination="org.blueman.Mechanism"/>
+  </policy>
+</busconfig>
+DBUS_EOF
+
+    if [ -f "${TARGET}/etc/passwd" ] && [ -f "${TARGET}/etc/group" ]; then
+        awk -F: '$3 >= 1000 && $3 < 65000 && $1 != "nobody" {print $1}' "${TARGET}/etc/passwd" 2>/dev/null | while read -r _u; do
+            for _g in plugdev netdev video input audio; do
+                if grep -q "^${_g}:" "${TARGET}/etc/group" 2>/dev/null; then
+                    chroot "${TARGET}" addgroup "$_u" "$_g" >/dev/null 2>&1 || true
+                fi
+            done
+        done
+    fi
+
+    if [ "$HAS_BT" -eq 1 ]; then
+        mkdir -p "${TARGET}/etc/bluetooth" "${TARGET}/var/lib/bluetooth"
+        [ -f /etc/bluetooth/main.conf ] && cp -f /etc/bluetooth/main.conf "${TARGET}/etc/bluetooth/main.conf" 2>/dev/null || true
+        [ -f /etc/bluetooth/input.conf ] && cp -f /etc/bluetooth/input.conf "${TARGET}/etc/bluetooth/input.conf" 2>/dev/null || true
+    fi
+
+    if [ "$HAS_NM" -eq 1 ]; then
+        touch /var/run/alpine-nm-active
+        /etc/init.d/S45wifi stop >/dev/null 2>&1 || true
+        umount "${TARGET}/run/wpa_supplicant" 2>/dev/null || true
+        umount "${TARGET}/var/run/wpa_supplicant" 2>/dev/null || true
+    fi
+    if [ "$HAS_BT" -eq 1 ]; then
+        touch /var/run/alpine-bt-active
+        /etc/init.d/S40bluetoothd stop >/dev/null 2>&1 || true
+    fi
+
+    for rfk in /sys/class/rfkill/rfkill*; do
+        [ -f "$rfk/soft" ] && echo 0 > "$rfk/soft" 2>/dev/null || true
+    done
+
+    mkdir -p "${TARGET}/run/dbus" "${TARGET}/run/NetworkManager" "${TARGET}/run/wpa_supplicant"
+    chroot "${TARGET}" dbus-uuidgen --ensure 2>/dev/null || true
+
+    if [ ! -S "${TARGET}/run/dbus/system_bus_socket" ]; then
+        rm -f "${TARGET}/run/dbus/pid" 2>/dev/null || true
+        chroot "${TARGET}" /usr/bin/dbus-daemon --system --fork >/dev/null 2>&1 || true
+        _w=0
+        while [ "$_w" -lt 20 ]; do
+            [ -S "${TARGET}/run/dbus/system_bus_socket" ] && break
+            usleep 100000 2>/dev/null || sleep 1
+            _w=$((_w + 1))
+        done
+    fi
+
+    if [ "$HAS_NM" -eq 1 ]; then
+        if [ -x "${TARGET}/sbin/wpa_supplicant" ]; then
+            chroot "${TARGET}" /sbin/wpa_supplicant -B -u -s -O /run/wpa_supplicant >/dev/null 2>&1 || true
+        elif [ -x "${TARGET}/usr/sbin/wpa_supplicant" ]; then
+            chroot "${TARGET}" /usr/sbin/wpa_supplicant -B -u -s -O /run/wpa_supplicant >/dev/null 2>&1 || true
+        fi
+        usleep 250000 2>/dev/null || sleep 1
+        if ! pidof NetworkManager >/dev/null 2>&1; then
+            chroot "${TARGET}" /bin/sh -c '/usr/sbin/NetworkManager --no-daemon >/tmp/nm.log 2>&1 &'
+        fi
+    fi
+
+    if [ "$HAS_BT" -eq 1 ]; then
+        if ! pidof bluetoothd >/dev/null 2>&1; then
+            chroot "${TARGET}" /bin/sh -c "${BT_BIN} -n -f /etc/bluetooth/main.conf -C -E >/tmp/bluetoothd.log 2>&1 &"
+        fi
+        (
+            _b=0
+            while [ "$_b" -lt 12 ]; do
+                if [ -d /sys/class/bluetooth/hci0 ]; then
+                    usleep 300000 2>/dev/null || sleep 1
+                    chroot "${TARGET}" /usr/bin/bluetoothctl power on >/dev/null 2>&1 || true
+                    chroot "${TARGET}" /usr/bin/bluetoothctl pairable on >/dev/null 2>&1 || true
+                    chroot "${TARGET}" /usr/bin/bluetoothctl discoverable on >/dev/null 2>&1 || true
+                    break
+                fi
+                usleep 500000 2>/dev/null || sleep 1
+                _b=$((_b + 1))
+            done
+        ) &
+    fi
+}
+
+stop_services() {
+    killall -15 NetworkManager bluetoothd wpa_supplicant dbus-daemon 2>/dev/null || true
+    usleep 200000 2>/dev/null || true
+    killall -9 NetworkManager bluetoothd 2>/dev/null || true
+    rm -f /var/run/alpine-nm-active /var/run/alpine-bt-active \
+        "${TARGET}/run/dbus/pid" "${TARGET}/run/dbus/system_bus_socket" 2>/dev/null || true
+}
+
+case "$ACTION" in
+    start)
+        start_services
+        ;;
+    stop)
+        stop_services
+        ;;
+    *)
+        echo "Usage: $0 {start|stop} [target_dir]" >&2
+        exit 1
+        ;;
+esac

@@ -35,7 +35,7 @@ GUIDE_TEXT="=======================================================
 =======================================================
 
 System Overview:
-* OS: Alpine Linux v3.24 (ARMv7 Cortex-A9)
+* OS: Alpine Linux v3.25 (ARMv7 Cortex-A9)
 * Desktop: Minimal XFCE4 on vita-drm KMS + SGX543 PTLA 2D EXA
 * Video: Hardware IFTU Plane B YUV420/NV12 scaling overlay (mpv)
 * Display: 960x544 at 96 DPI (1280x720 on PlayStation TV)
@@ -59,14 +59,14 @@ System Overview:
 -------------------------------------------------------
  PRE-INSTALLED APPLICATIONS
 -------------------------------------------------------
-* Badwolf Web Browser: Modern WebKitGTK browser with HTML5/CSS3/JS
-* PCManFM            : Lightweight tabbed file & desktop manager
-* Xfce Task Manager  : Live CPU/RAM utilization & process monitor
-* Mousepad           : Text editor with syntax highlighting & tabs
-* Sakura Terminal    : Multi-tabbed terminal emulator
-* Matchbox Keyboard  : Touch virtual on-screen keyboard
-* Feh Image Viewer   : Lightweight image & photo viewer
-* Reboot to VitaOS   : Desktop icon to cleanly reboot back to VitaOS LiveArea
+* Wi-Fi & Network  : NetworkManager (nm-applet tray / nmtui)
+* Bluetooth        : Bluetooth Manager (blueman-manager / bluetoothctl)
+* File Manager     : Thunar (files & desktop icons)
+* Text Editor      : Mousepad
+* Image Viewer     : Ristretto
+* Terminal         : XFCE Terminal
+* On-Screen Kbd    : Matchbox touch virtual keyboard
+* Reboot to VitaOS : Desktop icon to cleanly reboot back to VitaOS LiveArea
 
 -------------------------------------------------------
  SOFTWARE & PACKAGE MANAGEMENT (APK CLI)

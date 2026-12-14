@@ -91,6 +91,7 @@ if [ -d "${TOOLS_DIR}" ]; then
         "${TOOLS_DIR}/vita-gles/build_vita_gles.sh" "${ROOTFS_OVERLAY}/usr/share/alpine"
     fi
     chmod +x "${ROOTFS_OVERLAY}/usr/bin/vita-gpu" 2>/dev/null || true
+    chmod +x "${ROOTFS_OVERLAY}/usr/bin/vita-alpine-services" 2>/dev/null || true
     chmod +x "${ROOTFS_OVERLAY}/usr/share/udhcpc/default.script.d/"* 2>/dev/null || true
     echo "Tools compiled and staged to ${ROOTFS_OVERLAY}/usr/bin/"
 fi
@@ -116,12 +117,16 @@ if [ ! -f "${REG_DB}" ]; then
 fi
 
 # Ensure Alpine Linux mini-rootfs is present in overlay
+ALPINE_VER="3.25.0"
+ALPINE_BRANCH="v3.25"
 ALPINE_TAR="${ROOTFS_OVERLAY}/usr/share/alpine/alpine-minirootfs-armv7.tar.gz"
-if [ ! -f "${ALPINE_TAR}" ]; then
-    echo "Downloading Alpine Linux ARMv7 mini-rootfs..."
+ALPINE_STAMP="${ROOTFS_OVERLAY}/usr/share/alpine/.alpine-version"
+if [ ! -f "${ALPINE_TAR}" ] || [ "$(cat "${ALPINE_STAMP}" 2>/dev/null || true)" != "${ALPINE_VER}" ]; then
+    echo "Downloading Alpine Linux ${ALPINE_VER} ARMv7 mini-rootfs..."
     mkdir -p "${ROOTFS_OVERLAY}/usr/share/alpine"
     curl -fsSL -o "${ALPINE_TAR}" \
-        https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/armv7/alpine-minirootfs-3.24.2-armv7.tar.gz
+        "https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/releases/armv7/alpine-minirootfs-${ALPINE_VER}-armv7.tar.gz"
+    printf '%s\n' "${ALPINE_VER}" > "${ALPINE_STAMP}"
 fi
 
 # 2. Clone or update vita-linux-port (shallow submodules to avoid OOM memory limits)
