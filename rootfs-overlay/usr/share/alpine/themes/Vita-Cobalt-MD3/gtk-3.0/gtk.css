@@ -212,6 +212,16 @@ switch slider {
   color: #D7E2FF;
 }
 
+#whiskermenu-window button {
+  padding: 3px 10px;
+  min-height: 24px;
+}
+
+#whiskermenu-window scrollbar slider {
+  min-width: 8px;
+  min-height: 8px;
+}
+
 tooltip {
   background-color: #282A30;
   color: #E2E2E9;

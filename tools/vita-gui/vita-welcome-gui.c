@@ -66,9 +66,9 @@ static void render(X11Window *w, int show_welcome) {
     /* Intro card */
     x11_fill_round_rect(w, 16, 58, WIN_W - 32, 64, 6, COL_CARD);
     x11_draw_rect(w, 16, 58, WIN_W - 32, 64, COL_BORDER);
-    x11_draw_text(w, 28, 68, "Alpine Linux + IceWM GPU Desktop", COL_TEXT, 2);
-    x11_draw_text(w, 28, 92, "SGX543 PTLA 2D EXA + IFTU Video Overlay  |  Linux 6.12", COL_TEXT_DIM, 1);
-    x11_draw_text(w, 28, 105, "Hardware 2D desktop, mpv Xv video & native Vita tools", COL_GREEN, 1);
+    x11_draw_text(w, 28, 68, "Alpine Linux + XFCE4 GPU Desktop", COL_TEXT, 2);
+    x11_draw_text(w, 28, 92, "SGX543MP4+ 2D/3D GPU + IFTU Overlay  |  Linux 6.12", COL_TEXT_DIM, 1);
+    x11_draw_text(w, 28, 105, "Alpine 3.25 XFCE4 desktop, OpenGL ES 2.0 & Vita tools", COL_GREEN, 1);
 
     /* Controls & shortcuts card */
     x11_fill_round_rect(w, 16, 132, WIN_W - 32, 128, 6, COL_CARD);
@@ -84,7 +84,7 @@ static void render(X11Window *w, int show_welcome) {
     /* Useful commands card */
     x11_fill_round_rect(w, 16, 270, WIN_W - 32, 52, 6, COL_CARD);
     x11_draw_rect(w, 16, 270, WIN_W - 32, 52, COL_BORDER);
-    x11_draw_text(w, 28, 280, "CLI TOOLS:  vita-wifi  |  vita-cpu  |  vita-help", COL_AMBER, 1);
+    x11_draw_text(w, 28, 280, "CLI TOOLS:  nmtui  |  bluetoothctl  |  vita-cpu", COL_AMBER, 1);
     x11_draw_text(w, 28, 298, "REBOOT:     Click Reboot icon or run vita-reboot", COL_TEXT_DIM, 1);
 
     /* Footer: checkbox + buttons */

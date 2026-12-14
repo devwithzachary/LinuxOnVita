@@ -23,12 +23,14 @@ load_boot_conf() {
 }
 
 ensure_cli_keyboard() {
+    killall fbkeyboard 2>/dev/null || true
+    usleep 100000 2>/dev/null || true
+    dd if=/dev/zero of=/dev/fb0 bs=4096 count=510 2>/dev/null || true
+    printf '\033[?25h\033[1;24r\033[2J\033[1;1H' > /dev/tty1 2>/dev/null || true
+    stty rows 24 cols 120 < /dev/tty1 2>/dev/null || true
     if command -v fbkeyboard >/dev/null 2>&1; then
-        if pidof fbkeyboard >/dev/null 2>&1; then
-            killall -CONT fbkeyboard 2>/dev/null || true
-        else
-            /usr/bin/fbkeyboard > /tmp/fbkeyboard.log 2>&1 &
-        fi
+        /usr/bin/fbkeyboard > /tmp/fbkeyboard.log 2>&1 &
+        usleep 150000 2>/dev/null || true
     fi
 }
 
@@ -126,6 +128,7 @@ if [ "$(tty 2>/dev/null)" = "/dev/tty1" ]; then
         done
     else
         stop_splash
+        ensure_cli_keyboard
     fi
 fi
 

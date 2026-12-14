@@ -351,7 +351,7 @@ if [ $ONLINE -eq 1 ]; then
             if [ "${MODE}" = "desktop" ]; then
                 case "$b" in
                     games)     PKGS="supertux luanti mesa-demos sdl2" ;;
-                    emulators) PKGS="retroarch dosbox-staging moonlight-qt" ;;
+                    emulators) PKGS="retroarch dosbox-staging" ;;
                     browsers)  PKGS="badwolf dillo" ;;
                     ide)       PKGS="geany git gcc g++ make cmake python3 musl-dev" ;;
                     creative)  PKGS="gimp mpv ffmpeg" ;;
@@ -371,8 +371,18 @@ if [ $ONLINE -eq 1 ]; then
         done
     fi
 
+    check_free_mb() {
+        df -m "${MOUNT_POINT}" 2>/dev/null | awk 'NR==2 {print $4}'
+    }
+
     if [ -n "${EXTRA_PKGS_LIST}" ]; then
-        ALL_PKGS="${ALL_PKGS} ${EXTRA_PKGS_LIST}"
+        FREE_MB="$(check_free_mb || true)"
+        if [ -n "${FREE_MB}" ] && [ "${FREE_MB}" -lt 150 ] 2>/dev/null; then
+            echo "Warning: low free space (${FREE_MB} MB) in alpine.img; skipping optional extras." >&2
+            EXTRA_PKGS_LIST=""
+        else
+            ALL_PKGS="${ALL_PKGS} ${EXTRA_PKGS_LIST}"
+        fi
     fi
 
     emit_progress 68 packages "Installing Alpine system and selected software (single pass)..."
@@ -384,6 +394,11 @@ if [ $ONLINE -eq 1 ]; then
         if [ -n "${EXTRA_PKGS_LIST}" ]; then
             emit_progress 80 extras "Installing optional software individually..."
             for pkg in ${EXTRA_PKGS_LIST}; do
+                FREE_MB="$(check_free_mb || true)"
+                if [ -n "${FREE_MB}" ] && [ "${FREE_MB}" -lt 150 ] 2>/dev/null; then
+                    echo "Warning: low free space (${FREE_MB} MB); skipping remaining optional packages." >&2
+                    break
+                fi
                 chroot "${MOUNT_POINT}" apk add --no-cache "$pkg" || true
             done
         fi

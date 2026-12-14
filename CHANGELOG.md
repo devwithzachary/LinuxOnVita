@@ -3,6 +3,33 @@
 All notable changes to LinuxOnVita are documented here.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) conventions.
 
+## [v2.0.0-BETA-2] - 2026-12-14
+
+### What's New
+- Added native system tray controls for Wi-Fi and Bluetooth in the desktop panel so you can scan, connect, and manage networks and paired devices directly from the desktop.
+- Added automatic image space validation during first-time setup to warn you when your selected optional extras will not fit inside the chosen storage image size.
+- Added automatic in-place upgrade support so existing Beta 1 installations update to Alpine Linux 3.25 and the new networking and Bluetooth tools on first boot.
+
+### What's Changed
+- Upgraded the Alpine Linux base system from 3.24 to 3.25.
+- Replaced the custom Wi-Fi and Bluetooth desktop utilities with standard Linux network and Bluetooth managers, while automatically importing saved Wi-Fi networks on boot.
+- Updated the Vita launcher app and package metadata to v2.0.0-BETA-2.
+
+### What's Fixed
+- Fixed the On-Screen Keyboard desktop shortcut failing to open.
+- Fixed the touch keyboard not appearing when using Alpine command-line mode.
+- Fixed window titlebars showing striped bars instead of minimize, maximize, and close buttons.
+- Fixed the application menu scrollbar overlapping category names.
+- Fixed the Desktop Welcome Guide still referencing the previous desktop environment.
+
+### Not Yet Done
+- Native on-board audio for Vita speakers, headphones, microphone, and PlayStation TV HDMI.
+- Hardware battery level telemetry, charging status reporting, and thermal sensors.
+- True deep sleep (suspend-to-RAM) on short Power button press.
+- Remaining 3D graphics compatibility items such as hardware stencil support, alpha-test discard, and uncommon desktop OpenGL 1.x features.
+- Removing legacy bundled test apps from the boot image and moving optional extras like the Web Management Portal into selectable Alpine packages.
+- Dedicated PlayStation TV hardware bring-up, HDMI audio, and TV display scaling polish.
+
 ## [v2.0.0-BETA-1] - 2026-12-13
 
 ### What's New

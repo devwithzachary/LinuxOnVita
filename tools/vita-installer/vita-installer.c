@@ -1402,12 +1402,12 @@ static void render_install_progress(const char *install_msg, const char *install
 
 static int run_installer_wizard(void) {
   static const ExtraBundle desktop_bundles[6] = {
-    {"games",     "3D & Handheld Games",      "supertux, luanti, mesa-demos, sdl2",    280},
-    {"emulators", "Emulation & Streaming",    "retroarch, dosbox-staging, moonlight-qt", 640},
-    {"browsers",  "Web Browsers",             "badwolf, dillo",                        140},
-    {"ide",       "IDE & Dev Suite",          "geany, git, gcc, g++, cmake, python3",  230},
-    {"creative",  "Creative & Media",         "gimp, mpv, ffmpeg",                     105},
-    {"remote",    "Remote & System Monitor",  "remmina, htop, btop, fastfetch, ncdu",   35}
+    {"games",     "3D & Handheld Games",      "supertux, luanti, mesa-demos, sdl2",    350},
+    {"emulators", "Emulation",                "retroarch, dosbox-staging",             350},
+    {"browsers",  "Web Browsers",             "badwolf, dillo",                        320},
+    {"ide",       "IDE & Dev Suite",          "geany, git, gcc, g++, cmake, python3",  420},
+    {"creative",  "Creative & Media",         "gimp, mpv, ffmpeg",                     320},
+    {"remote",    "Remote & System Monitor",  "remmina, htop, btop, fastfetch, ncdu",  120}
   };
   static const ExtraBundle cli_bundles[6] = {
     {"dev",     "Developer Toolchain",    "git, gcc, g++, make, python3, musl-dev", 170},
@@ -1986,26 +1986,51 @@ static int run_installer_wizard(void) {
                   is_on ? MD3_DARK_PRIMARY : MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
       }
 
-      int container_mb = (!stor[stor_sel].has_img || migrate_mode == MIGRATE_FRESH)
-                         ? ((size_idx >= 0 && size_idx < 4) ? size_opts[size_idx] : 2048)
-                         : 0;
-      int base_mb = mode_desktop ? 550 : 120;
-      int tight = (container_mb > 0 && (base_mb + total_est_mb) > (container_mb - 128));
-      char est_summary[64];
-      if (sel_count == 0) {
-        snprintf(est_summary, sizeof(est_summary), "No extra bundles selected");
-      } else if (total_est_mb >= 1024) {
-        snprintf(est_summary, sizeof(est_summary), "Selected (%d): ~%.2f GB%s",
-                 sel_count, (double)total_est_mb / 1024.0, tight ? " (tight!)" : "");
+      int is_fresh = (!stor[stor_sel].has_img || migrate_mode == MIGRATE_FRESH);
+      int avail_mb = is_fresh
+                     ? ((size_idx >= 0 && size_idx < 4) ? size_opts[size_idx] : 2048)
+                     : (int)stor[stor_sel].img_mb;
+      int base_mb = mode_desktop ? 850 : 180;
+      int headroom_mb = 256;
+      int need_mb = base_mb + total_est_mb + headroom_mb;
+      int too_big = (avail_mb > 0 && need_mb > avail_mb);
+      int expand_idx = -1;
+      if (too_big && is_fresh) {
+        for (int k = 0; k < 4; k++) {
+          if (size_opts[k] >= need_mb &&
+              (uint64_t)size_opts[k] + 256ULL <= stor[stor_sel].free_mb) {
+            expand_idx = k;
+            break;
+          }
+        }
+      }
+
+      char est_summary[96];
+      if (too_big) {
+        snprintf(est_summary, sizeof(est_summary),
+                 "Required ~%.2f GB exceeds %.1f GB image!",
+                 (double)need_mb / 1024.0, (double)avail_mb / 1024.0);
+      } else if (sel_count == 0) {
+        snprintf(est_summary, sizeof(est_summary),
+                 "No extra bundles selected (%.1f GB image)", (double)avail_mb / 1024.0);
       } else {
-        snprintf(est_summary, sizeof(est_summary), "Selected (%d): ~%d MB%s",
-                 sel_count, total_est_mb, tight ? " (tight!)" : "");
+        snprintf(est_summary, sizeof(est_summary),
+                 "Est. total: ~%.2f GB / %.1f GB image",
+                 (double)need_mb / 1024.0, (double)avail_mb / 1024.0);
       }
       draw_text_centered(SCREEN_W / 2, 464, est_summary,
-                         sel_count == 0 ? MD3_DARK_ON_SURFACE_VARIANT : (tight ? MD3_DARK_WARNING : MD3_DARK_PRIMARY),
+                         too_big ? MD3_DARK_ERROR : (sel_count == 0 ? MD3_DARK_ON_SURFACE_VARIANT : MD3_DARK_PRIMARY),
                          MD3_FONT_LABEL_LG);
 
-      if (!wifi_conn) {
+      if (too_big && expand_idx >= 0) {
+        char hint[80];
+        snprintf(hint, sizeof(hint), "Press X to expand image to %d GB, or uncheck bundles",
+                 size_opts[expand_idx] / 1024);
+        draw_text_centered(SCREEN_W / 2, 490, hint, MD3_DARK_WARNING, MD3_FONT_LABEL_SM);
+      } else if (too_big) {
+        draw_text_centered(SCREEN_W / 2, 490, "Uncheck some bundles or free SD card space to continue",
+                           MD3_DARK_ERROR, MD3_FONT_LABEL_SM);
+      } else if (!wifi_conn) {
         draw_text_centered(SCREEN_W / 2, 490, "Offline: extras require Wi-Fi",
                            MD3_DARK_WARNING, MD3_FONT_LABEL_SM);
       } else {
@@ -2014,7 +2039,15 @@ static int run_installer_wizard(void) {
       }
 
       draw_button(&r_prev, "Back", "Account & system", "O", BTN_STYLE_TONAL, 0);
-      draw_button(&r_next, "Start Install", "Provision Alpine Linux", "X", BTN_STYLE_FILLED_PRIMARY, 0);
+      if (too_big && expand_idx >= 0) {
+        char exp_lbl[24];
+        snprintf(exp_lbl, sizeof(exp_lbl), "Expand to %d GB", size_opts[expand_idx] / 1024);
+        draw_button(&r_next, exp_lbl, "Resize image to fit", "X", BTN_STYLE_FILLED_WARNING, 0);
+      } else if (too_big) {
+        draw_button(&r_next, "Not Enough Space", "Uncheck bundles first", NULL, BTN_STYLE_TONAL, 0);
+      } else {
+        draw_button(&r_next, "Start Install", "Provision Alpine Linux", "X", BTN_STYLE_FILLED_PRIMARY, 0);
+      }
     } else if (step == 7 && install_done) {
       draw_wizard_chrome(7, install_ok ? "Ready to Launch" : "Installation Error");
       UiRect r_ban = {24, 136, 912, 86};
@@ -2254,12 +2287,36 @@ static int run_installer_wizard(void) {
       if ((tap && hit_test(&r_prev, tx, ty)) || btn == INP_CIRCLE) {
         step = 5;
       } else if ((tap && hit_test(&r_next, tx, ty)) || btn == INP_CROSS || btn == INP_START) {
-        install_started = 0;
-        install_done = 0;
-        install_ok = 0;
-        install_pct = 0;
-        memset(log_lines, 0, sizeof(log_lines));
-        step = 7;
+        const ExtraBundle *bundles = mode_desktop ? desktop_bundles : cli_bundles;
+        int total_est_mb = 0;
+        for (int i = 0; i < 6; i++) {
+          if (extra_sel[i]) total_est_mb += bundles[i].est_mb;
+        }
+        int is_fresh = (!stor[stor_sel].has_img || migrate_mode == MIGRATE_FRESH);
+        int avail_mb = is_fresh
+                       ? ((size_idx >= 0 && size_idx < 4) ? size_opts[size_idx] : 2048)
+                       : (int)stor[stor_sel].img_mb;
+        int base_mb = mode_desktop ? 850 : 180;
+        int need_mb = base_mb + total_est_mb + 256;
+        int too_big = (avail_mb > 0 && need_mb > avail_mb);
+        if (too_big) {
+          if (is_fresh) {
+            for (int k = 0; k < 4; k++) {
+              if (size_opts[k] >= need_mb &&
+                  (uint64_t)size_opts[k] + 256ULL <= stor[stor_sel].free_mb) {
+                size_idx = k;
+                break;
+              }
+            }
+          }
+        } else {
+          install_started = 0;
+          install_done = 0;
+          install_ok = 0;
+          install_pct = 0;
+          memset(log_lines, 0, sizeof(log_lines));
+          step = 7;
+        }
       } else if (btn == INP_SQUARE) {
         extra_sel[extra_cursor] = !extra_sel[extra_cursor];
       } else if (btn == INP_LEFT || btn == INP_RIGHT) {

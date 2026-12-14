@@ -24,7 +24,7 @@ import_wpa_to_nm() {
     mkdir -p "${_nm_dir}"
     chmod 0700 "${_nm_dir}" 2>/dev/null || true
 
-    for wconf in /mnt/ux0/linux/wpa_supplicant.conf /mnt/ur0/linux/wpa_supplicant.conf /etc/wpa_supplicant.conf; do
+    for wconf in /mnt/ux0/linux/wpa_supplicant.conf /mnt/ux0/wpa_supplicant.conf /mnt/ur0/linux/wpa_supplicant.conf /mnt/ur0/wpa_supplicant.conf /etc/wpa_supplicant.conf; do
         [ -f "$wconf" ] || continue
         grep -q "network=" "$wconf" 2>/dev/null || continue
         grep -Eq "YourWiFiNetworkName|YourWiFiSSID|YourNetworkName" "$wconf" 2>/dev/null && continue
@@ -37,12 +37,13 @@ import_wpa_to_nm() {
                 in_blk=0; next
             }
             in_blk {
+                gsub(/\r/, "", $0)
                 if ($0 ~ /^[[:space:]]*ssid=/) {
-                    v=$0; sub(/^[[:space:]]*ssid=/, "", v); gsub(/^"|"$/, "", v); ssid=v
+                    v=$0; sub(/^[[:space:]]*ssid=[[:space:]]*/, "", v); sub(/[[:space:]]*$/, "", v); gsub(/^"|"$/, "", v); ssid=v
                 } else if ($0 ~ /^[[:space:]]*psk=/) {
-                    v=$0; sub(/^[[:space:]]*psk=/, "", v); gsub(/^"|"$/, "", v); psk=v
+                    v=$0; sub(/^[[:space:]]*psk=[[:space:]]*/, "", v); sub(/[[:space:]]*$/, "", v); gsub(/^"|"$/, "", v); psk=v
                 } else if ($0 ~ /^[[:space:]]*key_mgmt=/) {
-                    v=$0; sub(/^[[:space:]]*key_mgmt=/, "", v); key_mgmt=v
+                    v=$0; sub(/^[[:space:]]*key_mgmt=[[:space:]]*/, "", v); sub(/[[:space:]]*$/, "", v); key_mgmt=v
                 }
             }
         ' "$wconf" | while IFS='	' read -r _ssid _psk _km; do
@@ -64,7 +65,9 @@ import_wpa_to_nm() {
                 printf 'id=%s\n' "$_ssid"
                 printf 'uuid=%s\n' "$_uuid"
                 printf 'type=wifi\n'
-                printf 'autoconnect=true\n\n'
+                printf 'autoconnect=true\n'
+                printf 'autoconnect-priority=10\n'
+                printf 'permissions=\n\n'
                 printf '[wifi]\n'
                 printf 'mode=infrastructure\n'
                 printf 'ssid=%s\n\n' "$_ssid"
@@ -91,7 +94,14 @@ start_services() {
     HAS_BT=0
     BT_BIN=""
 
-    [ -x "${TARGET}/usr/sbin/NetworkManager" ] && HAS_NM=1
+    if [ -x "${TARGET}/usr/sbin/NetworkManager" ]; then
+        for _wp in "${TARGET}"/usr/lib/NetworkManager/*/libnm-device-plugin-wifi.so; do
+            if [ -f "$_wp" ]; then
+                HAS_NM=1
+                break
+            fi
+        done
+    fi
     if [ -x "${TARGET}/usr/libexec/bluetooth/bluetoothd" ]; then
         HAS_BT=1
         BT_BIN="/usr/libexec/bluetooth/bluetoothd"
@@ -109,9 +119,16 @@ start_services() {
         chmod 0700 "${TARGET}/etc/NetworkManager/system-connections" 2>/dev/null || true
         cat << 'NM_EOF' > "${TARGET}/etc/NetworkManager/conf.d/10-linuxonvita.conf"
 [main]
+plugins=keyfile
 auth-polkit=false
 dhcp=internal
 dns=default
+
+[ifupdown]
+managed=true
+
+[keyfile]
+unmanaged-devices=none
 
 [connection]
 wifi.powersave=2
@@ -119,6 +136,7 @@ wifi.powersave=2
 [device]
 wifi.backend=wpa_supplicant
 wifi.scan-rand-mac-address=no
+managed=true
 NM_EOF
         import_wpa_to_nm
     fi
@@ -186,6 +204,14 @@ DBUS_EOF
         done
     fi
 
+    if [ -x "${TARGET}/sbin/udevd" ]; then
+        mkdir -p "${TARGET}/run/udev"
+        pidof udevd >/dev/null 2>&1 || chroot "${TARGET}" /sbin/udevd --daemon 2>/dev/null || true
+        chroot "${TARGET}" /bin/udevadm trigger --subsystem-match=net --action=add >/dev/null 2>&1 || true
+        chroot "${TARGET}" /bin/udevadm trigger --subsystem-match=bluetooth --action=add >/dev/null 2>&1 || true
+        chroot "${TARGET}" /bin/udevadm settle --timeout=3 >/dev/null 2>&1 || true
+    fi
+
     if [ "$HAS_NM" -eq 1 ]; then
         if [ -x "${TARGET}/sbin/wpa_supplicant" ]; then
             chroot "${TARGET}" /sbin/wpa_supplicant -B -u -s -O /run/wpa_supplicant >/dev/null 2>&1 || true
@@ -196,6 +222,22 @@ DBUS_EOF
         if ! pidof NetworkManager >/dev/null 2>&1; then
             chroot "${TARGET}" /bin/sh -c '/usr/sbin/NetworkManager --no-daemon >/tmp/nm.log 2>&1 &'
         fi
+        (
+            _n=0
+            while [ "$_n" -lt 16 ]; do
+                if chroot "${TARGET}" /usr/bin/nmcli general status >/dev/null 2>&1; then
+                    chroot "${TARGET}" /usr/bin/nmcli radio wifi on >/dev/null 2>&1 || true
+                    for _if in mlan0 wlan0; do
+                        if [ -d "/sys/class/net/${_if}" ]; then
+                            chroot "${TARGET}" /usr/bin/nmcli device set "$_if" managed yes >/dev/null 2>&1 || true
+                        fi
+                    done
+                    break
+                fi
+                usleep 500000 2>/dev/null || sleep 1
+                _n=$((_n + 1))
+            done
+        ) &
     fi
 
     if [ "$HAS_BT" -eq 1 ]; then

@@ -446,6 +446,7 @@ deploy_desktop_helpers() {
     # Install desktop helper scripts from base rootfs
     cp /usr/bin/vita-desktop-welcome "${TARGET}/usr/bin/vita-desktop-welcome"
     cp /usr/bin/toggle-keyboard      "${TARGET}/usr/bin/toggle-keyboard"
+    ln -sf /usr/bin/toggle-keyboard  "${TARGET}/usr/bin/vita-kbd-toggle"
     cp /usr/bin/taskmanager          "${TARGET}/usr/bin/taskmanager"
     cp /usr/bin/vita-reboot          "${TARGET}/usr/bin/vita-reboot"
     cp /usr/bin/reboot               "${TARGET}/usr/bin/reboot" 2>/dev/null || true
@@ -679,14 +680,14 @@ Terminal=false
 Categories=Settings;System;
 EOF
 
-    rm -f "${TARGET}/usr/share/applications/vita-wifi.desktop"
-    cat << 'EOF' > "${TARGET}/usr/share/applications/vita-nmtui.desktop"
+    rm -f "${TARGET}/usr/share/applications/vita-wifi.desktop" "${TARGET}/usr/share/applications/vita-nmtui.desktop"
+    cat << 'EOF' > "${TARGET}/usr/share/applications/vita-network.desktop"
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Wi-Fi Networks
-Comment=Manage Wi-Fi and network connections via NetworkManager
-Exec=xfce4-terminal --title="Wi-Fi Networks" -e nmtui
+Name=Wi-Fi & Network
+Comment=Configure Wi-Fi and network connections
+Exec=nm-connection-editor
 Icon=network-wireless
 Terminal=false
 Categories=Settings;System;Network;
@@ -952,6 +953,7 @@ EOF
       <property name="style" type="uint" value="0"/>
     </property>
     <property name="plugin-4" type="string" value="systray">
+      <property name="icon-size" type="int" value="20"/>
       <property name="square-icons" type="bool" value="true"/>
     </property>
     <property name="plugin-5" type="string" value="clock">
@@ -1021,13 +1023,13 @@ EOF
 EOF
 
     cat << 'EOF' > "${cfg_root}/panel/whiskermenu-1.rc"
-favorites=xfce4-terminal.desktop,thunar.desktop,keyboard.desktop,vita-nmtui.desktop,blueman-manager.desktop,vita-gpu.desktop
+favorites=xfce4-terminal.desktop,thunar.desktop,keyboard.desktop,vita-network.desktop,blueman-manager.desktop,vita-gpu.desktop
 button-title=Apps
 show-button-title=true
 show-button-icon=true
 button-icon=/usr/share/pixmaps/linuxonvita-apps.svg
-menu-width=580
-menu-height=440
+menu-width=640
+menu-height=460
 category-icon-size=1
 item-icon-size=2
 category-show-name=true
@@ -1046,8 +1048,38 @@ ScrollingBar=TERMINAL_SCROLLBAR_RIGHT
 MiscMenubarDefault=TRUE
 EOF
 
+    local autostart_dir="${cfg_root%/xfce4}/autostart"
+    mkdir -p "${autostart_dir}"
+    cat << 'EOF' > "${autostart_dir}/nm-applet.desktop"
+[Desktop Entry]
+Type=Application
+Name=NetworkManager Applet
+Exec=nm-applet
+Icon=network-wireless
+Terminal=false
+Hidden=false
+EOF
+    cat << 'EOF' > "${autostart_dir}/blueman.desktop"
+[Desktop Entry]
+Type=Application
+Name=Bluetooth Applet
+Exec=blueman-applet
+Icon=bluetooth
+Terminal=false
+Hidden=false
+EOF
+    cat << 'EOF' > "${autostart_dir}/gnome-keyring-secrets.desktop"
+[Desktop Entry]
+Type=Application
+Name=GNOME Keyring Secrets
+Exec=gnome-keyring-daemon --start --components=secrets
+Terminal=false
+Hidden=false
+EOF
+
     if [ -n "${owner_spec}" ]; then
         chroot "${TARGET}" chown -R "${owner_spec}" "${cfg_root#${TARGET}}" 2>/dev/null || true
+        chroot "${TARGET}" chown -R "${owner_spec}" "${autostart_dir#${TARGET}}" 2>/dev/null || true
     fi
 }
 
@@ -1086,7 +1118,7 @@ Version=1.0
 Type=Application
 Name=On-Screen Keyboard
 Comment=Toggle touch virtual keyboard
-Exec=/usr/bin/vita-kbd-toggle
+Exec=/usr/bin/toggle-keyboard
 Icon=input-keyboard
 Terminal=false
 Categories=Utility;
@@ -1097,9 +1129,9 @@ EOF
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Wi-Fi Networks
-Comment=Manage Wi-Fi connections via NetworkManager
-Exec=xfce4-terminal --title="Wi-Fi Networks" -e nmtui
+Name=Wi-Fi & Network
+Comment=Configure Wi-Fi and network connections
+Exec=nm-connection-editor
 Icon=network-wireless
 Terminal=false
 Categories=Network;Settings;
@@ -1192,6 +1224,7 @@ gtk-theme-name=Vita-Cobalt-MD3
 gtk-icon-theme-name=Papirus-Dark
 gtk-font-name=Noto Sans 10
 gtk-application-prefer-dark-theme=1
+gtk-overlay-scrolling=0
 EOF
 
     write_xfce_user_config "${TARGET}/root/.config/xfce4"
@@ -1220,6 +1253,7 @@ export DISPLAY="${DISPLAY:-:0}"
 export LANG="${LANG:-C.UTF-8}"
 export LC_ALL="${LC_ALL:-C.UTF-8}"
 export GTK_THEME=Vita-Cobalt-MD3
+export GTK_OVERLAY_SCROLLING=0
 export XDG_CONFIG_HOME="${HOME}/.config"
 export XDG_DATA_HOME="${HOME}/.local/share"
 export XDG_CACHE_HOME="${HOME}/.cache"
@@ -1255,6 +1289,7 @@ export DISPLAY="${DISPLAY:-:0}"
 export LANG="${LANG:-C.UTF-8}"
 export LC_ALL="${LC_ALL:-C.UTF-8}"
 export GTK_THEME=Vita-Cobalt-MD3
+export GTK_OVERLAY_SCROLLING=0
 export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
 
 chmod 1777 /tmp /dev/shm 2>/dev/null || true
@@ -1302,6 +1337,7 @@ EOF
     cat << 'EOF' > "${TARGET}/etc/profile.d/01-glycin.sh"
 export SHELL="${SHELL:-/bin/sh}"
 export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
+export GTK_OVERLAY_SCROLLING=0
 EOF
     chmod 644 "${TARGET}/etc/profile.d/01-glycin.sh"
     cat << 'EOF' > "${TARGET}/etc/profile.d/02-vita-3d.sh"
@@ -1327,6 +1363,7 @@ EOF
     chmod 644 "${TARGET}/etc/profile.d/02-vita-3d.sh"
     grep -qs "SHELL=" "${TARGET}/etc/environment" 2>/dev/null || echo "SHELL=/bin/sh" >> "${TARGET}/etc/environment"
     grep -qs "GLYCIN_DISABLE_SANDBOX" "${TARGET}/etc/environment" 2>/dev/null || echo "GLYCIN_DISABLE_SANDBOX=i-know-the-risks" >> "${TARGET}/etc/environment"
+    grep -qs "GTK_OVERLAY_SCROLLING" "${TARGET}/etc/environment" 2>/dev/null || echo "GTK_OVERLAY_SCROLLING=0" >> "${TARGET}/etc/environment"
 
     chroot "${TARGET}" /bin/sh -c "
         export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
@@ -1339,7 +1376,14 @@ EOF
         fi
         [ -x /usr/bin/bwrap ] && chmod 0755 /usr/bin/bwrap 2>/dev/null || true
     "
-    printf '2.0-xfce4-r9\n' > "${TARGET}/etc/vita-desktop-version"
+    if grep -qs '^3\.25\.' "${TARGET}/etc/alpine-release" 2>/dev/null && \
+       [ -x "${TARGET}/usr/bin/nm-applet" ] && \
+       [ -x "${TARGET}/usr/bin/blueman-manager" ] && \
+       ls "${TARGET}"/usr/lib/NetworkManager/*/libnm-device-plugin-wifi.so >/dev/null 2>&1; then
+        printf '2.0-xfce4-r11\n' > "${TARGET}/etc/vita-desktop-version"
+    else
+        printf '2.0-xfce4-r11-pending\n' > "${TARGET}/etc/vita-desktop-version"
+    fi
 }
 
 # Check if desktop environment is installed
@@ -1468,17 +1512,46 @@ fi
 
 # Only refresh configs and optional checks on first setup or version upgrade
 DESK_VER="$(cat "${TARGET}/etc/vita-desktop-version" 2>/dev/null || true)"
-if [ $CONFIGURE_ONLY -eq 1 ] || [ $NEEDS_SETUP -eq 1 ] || [ $FORCE_SETUP -eq 1 ] || [ "${DESK_VER}" != "2.0-xfce4-r9" ]; then
-    if [ $CONFIGURE_ONLY -eq 0 ] && ip -4 route show 2>/dev/null | grep -q default; then
+if [ $CONFIGURE_ONLY -eq 1 ] || [ $NEEDS_SETUP -eq 1 ] || [ $FORCE_SETUP -eq 1 ] || [ "${DESK_VER}" != "2.0-xfce4-r11" ]; then
+    if [ $CONFIGURE_ONLY -eq 0 ]; then
+        NEED_ONLINE_UPG=0
         if [ -f "${TARGET}/etc/alpine-release" ] && ! grep -qs '^3\.25\.' "${TARGET}/etc/alpine-release" 2>/dev/null; then
-            echo "[alpine-desktop] Upgrading Alpine Linux container to 3.25..."
-            chroot "${TARGET}" /bin/sh -c "apk update && apk upgrade --available" || true
+            NEED_ONLINE_UPG=1
         fi
-        if ! chroot "${TARGET}" sh -c "command -v NetworkManager >/dev/null 2>&1 && command -v nm-applet >/dev/null 2>&1 && command -v blueman-manager >/dev/null 2>&1 && command -v gnome-keyring-daemon >/dev/null 2>&1"; then
-            echo "[alpine-desktop] Installing NetworkManager, Blueman, and keyring packages..."
-            chroot "${TARGET}" apk add --no-cache \
-                dbus wpa_supplicant networkmanager networkmanager-wifi networkmanager-tui networkmanager-cli \
-                network-manager-applet gnome-keyring bluez blueman || true
+        if ! chroot "${TARGET}" sh -c "command -v NetworkManager >/dev/null 2>&1 && command -v nm-applet >/dev/null 2>&1 && command -v blueman-manager >/dev/null 2>&1 && command -v gnome-keyring-daemon >/dev/null 2>&1 && ls /usr/lib/NetworkManager/*/libnm-device-plugin-wifi.so >/dev/null 2>&1"; then
+            NEED_ONLINE_UPG=1
+        fi
+
+        if [ "$NEED_ONLINE_UPG" -eq 1 ]; then
+            if ! ip -4 route show 2>/dev/null | grep -q default; then
+                printf 'Waiting for Wi-Fi for system update...\n' > /run/vita-splash.msg 2>/dev/null || true
+                _w=0
+                while [ "$_w" -lt 25 ]; do
+                    ip -4 route show 2>/dev/null | grep -q default && break
+                    sleep 1
+                    _w=$((_w + 1))
+                done
+            fi
+
+            if ip -4 route show 2>/dev/null | grep -q default; then
+                if grep -qs '^nameserver[[:space:]]' /etc/resolv.conf 2>/dev/null; then
+                    cat /etc/resolv.conf > "${TARGET}/etc/resolv.conf" 2>/dev/null || true
+                elif ! grep -qs '^nameserver[[:space:]]' "${TARGET}/etc/resolv.conf" 2>/dev/null; then
+                    printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "${TARGET}/etc/resolv.conf" 2>/dev/null || true
+                fi
+
+                if [ -f "${TARGET}/etc/alpine-release" ] && ! grep -qs '^3\.25\.' "${TARGET}/etc/alpine-release" 2>/dev/null; then
+                    printf 'Upgrading Alpine Linux to 3.25...\n' > /run/vita-splash.msg 2>/dev/null || true
+                    echo "[alpine-desktop] Upgrading Alpine Linux container to 3.25..." >> /tmp/vita-desktop-upgrade.log 2>&1
+                    chroot "${TARGET}" /bin/sh -c "apk update && apk upgrade --available" >> /tmp/vita-desktop-upgrade.log 2>&1 || true
+                fi
+
+                printf 'Installing NetworkManager & Bluetooth...\n' > /run/vita-splash.msg 2>/dev/null || true
+                echo "[alpine-desktop] Installing NetworkManager, Blueman, and keyring packages..." >> /tmp/vita-desktop-upgrade.log 2>&1
+                chroot "${TARGET}" apk add --no-cache \
+                    dbus wpa_supplicant networkmanager networkmanager-wifi networkmanager-tui networkmanager-cli \
+                    network-manager-applet gnome-keyring bluez blueman >> /tmp/vita-desktop-upgrade.log 2>&1 || true
+            fi
         fi
     fi
 
@@ -1591,6 +1664,7 @@ if [ -x "${TARGET}/sbin/udevd" ]; then
     mkdir -p "${TARGET}/run/udev"
     chroot "${TARGET}" /sbin/udevd --daemon 2>/dev/null || true
     chroot "${TARGET}" /bin/udevadm trigger --subsystem-match=input --action=add >/dev/null 2>&1 || true
+    chroot "${TARGET}" /bin/udevadm trigger --subsystem-match=net --action=add >/dev/null 2>&1 || true
     chroot "${TARGET}" /bin/udevadm settle --timeout=2 >/dev/null 2>&1 || true
 fi
 
