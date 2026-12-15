@@ -344,8 +344,8 @@ if [ $ONLINE -eq 1 ]; then
     emit_progress 60 packages "Updating Alpine apk package index..."
     chroot "${MOUNT_POINT}" apk update || true
 
-    BASE_PKGS="bash sudo nano curl htop openssh dbus wpa_supplicant networkmanager networkmanager-wifi networkmanager-tui networkmanager-cli bluez alsa-utils"
-    DESKTOP_PKGS="xinit xorg-server xf86-video-fbdev xf86-input-evdev xf86-input-libinput eudev dbus-x11 xfwm4 xfce4-panel xfdesktop xfce4-session xfce4-settings xfce4-whiskermenu-plugin xfce4-terminal thunar xfce4-taskmanager mousepad ristretto matchbox-keyboard yad xprop xdotool font-noto font-dejavu papirus-icon-theme adwaita-icon-theme hicolor-icon-theme shared-mime-info librsvg gdk-pixbuf gtk-update-icon-cache network-manager-applet gnome-keyring bluez blueman pipewire pipewire-tools pipewire-pulse pipewire-alsa pipewire-spa-bluez wireplumber pavucontrol xfce4-pulseaudio-plugin xfce4-notifyd mpv xvinfo unzip quakespasm@testing"
+    BASE_PKGS="bash sudo nano curl htop openssh dbus wpa_supplicant networkmanager networkmanager-wifi networkmanager-tui networkmanager-cli bluez alsa-utils lm-sensors"
+    DESKTOP_PKGS="xinit xorg-server xf86-video-fbdev xf86-input-evdev xf86-input-libinput eudev dbus-x11 xfwm4 xfce4-panel xfdesktop xfce4-session xfce4-settings xfce4-whiskermenu-plugin xfce4-terminal thunar xfce4-taskmanager mousepad ristretto matchbox-keyboard yad xprop xdotool font-noto font-dejavu papirus-icon-theme adwaita-icon-theme hicolor-icon-theme shared-mime-info librsvg gdk-pixbuf gtk-update-icon-cache network-manager-applet gnome-keyring bluez blueman pipewire pipewire-tools pipewire-pulse pipewire-alsa pipewire-spa-bluez wireplumber pavucontrol xfce4-pulseaudio-plugin xfce4-battery-plugin xfce4-notifyd mpv xvinfo unzip quakespasm@testing"
 
     ALL_PKGS="${BASE_PKGS}"
     if [ "${MODE}" = "desktop" ]; then

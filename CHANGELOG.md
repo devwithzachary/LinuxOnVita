@@ -3,6 +3,25 @@
 All notable changes to LinuxOnVita are documented here.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) conventions.
 
+## [v2.0.0-BETA-4] - 2026-12-15
+
+### What's New
+- Added hardware battery fuel gauge monitoring with real percentage, remaining runtime, voltage, current draw, cycle count, and charging state.
+- Added a desktop taskbar battery indicator with live percentage, remaining time tooltip, and charging icon updates on handheld models.
+- Added hardware temperature sensors for the battery pack and power management controller, accessible from standard Linux sensor tools.
+- Added hardware OLED and LCD panel sleep on a short Power button press, turning off the display and PS button LED while lowering CPU, GPU, and audio power draw until woken by the Power or PS button.
+- Added system watchdog support and automatic emergency shutdown protection for critically low battery levels or excessive battery temperatures.
+- Added automatic in-place upgrade support so existing Beta 3 installations receive the battery panel indicator and sensor tools on first boot.
+
+### What's Changed
+- Updated the power daemon to ignore accidental touchscreen and analog stick bumps while asleep and wake cleanly on a short Power or PS button press.
+- Updated the Vita launcher app and package metadata to v2.0.0-BETA-4.
+
+### Not Yet Done
+- Remaining 3D graphics compatibility items including hardware stencil support, alpha-test discard, uncommon desktop OpenGL 1.x features, and the window titlebar striping glitch after exiting 3D apps or waking from sleep.
+- Removing legacy bundled test apps from the boot image and moving optional extras like the Web Management Portal into selectable Alpine packages.
+- Dedicated PlayStation TV hardware bring-up, HDMI audio, and TV display scaling polish.
+
 ## [v2.0.0-BETA-3] - 2026-12-15
 
 ### What's New

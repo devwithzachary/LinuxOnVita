@@ -897,12 +897,6 @@ write_xfce_user_config() {
     <property name="MonospaceFontName" type="string" value="DejaVu Sans Mono 10"/>
     <property name="CursorThemeSize" type="int" value="24"/>
     <property name="DecorationLayout" type="string" value="menu:minimize,maximize,close"/>
-    <property name="plugin-7" type="string" value="pulseaudio">
-      <property name="enable-keyboard-shortcuts" type="bool" value="true"/>
-      <property name="enable-wnck" type="bool" value="false"/>
-      <property name="mixer-command" type="string" value="pavucontrol"/>
-      <property name="show-notifications" type="bool" value="true"/>
-    </property>
   </property>
 </channel>
 EOF
@@ -920,17 +914,20 @@ EOF
     <property name="box_resize" type="bool" value="false"/>
     <property name="snap_to_border" type="bool" value="true"/>
     <property name="snap_to_windows" type="bool" value="true"/>
-    <property name="plugin-7" type="string" value="pulseaudio">
-      <property name="enable-keyboard-shortcuts" type="bool" value="true"/>
-      <property name="enable-wnck" type="bool" value="false"/>
-      <property name="mixer-command" type="string" value="pavucontrol"/>
-      <property name="show-notifications" type="bool" value="true"/>
-    </property>
   </property>
 </channel>
 EOF
 
-    cat << 'EOF' > "${cfg_root}/xfconf/xfce-perchannel-xml/xfce4-panel.xml"
+    local batt_id_xml=""
+    local batt_plugin_xml=""
+    if [ -d /sys/class/power_supply/vita-battery ]; then
+        batt_id_xml='        <value type="int" value="8"/>
+'
+        batt_plugin_xml='    <property name="plugin-8" type="string" value="battery"/>
+'
+    fi
+
+    cat << EOF > "${cfg_root}/xfconf/xfce-perchannel-xml/xfce4-panel.xml"
 <?xml version="1.0" encoding="UTF-8"?>
 <channel name="xfce4-panel" version="1.0">
   <property name="configver" type="int" value="2"/>
@@ -949,7 +946,7 @@ EOF
         <value type="int" value="3"/>
         <value type="int" value="4"/>
         <value type="int" value="7"/>
-        <value type="int" value="5"/>
+${batt_id_xml}        <value type="int" value="5"/>
         <value type="int" value="6"/>
       </property>
     </property>
@@ -994,9 +991,31 @@ EOF
       <property name="mixer-command" type="string" value="pavucontrol"/>
       <property name="show-notifications" type="bool" value="true"/>
     </property>
-  </property>
+${batt_plugin_xml}  </property>
 </channel>
 EOF
+
+    if [ -d /sys/class/power_supply/vita-battery ]; then
+        cat << 'EOF' > "${cfg_root}/panel/battery-8.rc"
+display_label=false
+display_icon=true
+display_power=false
+display_percentage=true
+display_bar=false
+display_time=false
+tooltip_display_percentage=true
+tooltip_display_time=true
+low_percentage=15
+critical_percentage=5
+action_on_low=0
+action_on_critical=0
+hide_when_full=0
+colorA=#80cbc4
+colorH=#a8c7fa
+colorL=#ffb74d
+colorC=#ef5350
+EOF
+    fi
 
     cat << 'EOF' > "${cfg_root}/xfconf/xfce-perchannel-xml/xfce4-desktop.xml"
 <?xml version="1.0" encoding="UTF-8"?>
@@ -1024,12 +1043,6 @@ EOF
       <property name="show-trash" type="bool" value="false"/>
       <property name="show-home" type="bool" value="true"/>
     </property>
-    <property name="plugin-7" type="string" value="pulseaudio">
-      <property name="enable-keyboard-shortcuts" type="bool" value="true"/>
-      <property name="enable-wnck" type="bool" value="false"/>
-      <property name="mixer-command" type="string" value="pavucontrol"/>
-      <property name="show-notifications" type="bool" value="true"/>
-    </property>
   </property>
 </channel>
 EOF
@@ -1042,12 +1055,6 @@ EOF
       <property name="override" type="bool" value="true"/>
       <property name="Super_L" type="string" value="xfce4-popup-whiskermenu"/>
       <property name="&lt;Primary&gt;&lt;Alt&gt;t" type="string" value="xfce4-terminal"/>
-    </property>
-    <property name="plugin-7" type="string" value="pulseaudio">
-      <property name="enable-keyboard-shortcuts" type="bool" value="true"/>
-      <property name="enable-wnck" type="bool" value="false"/>
-      <property name="mixer-command" type="string" value="pavucontrol"/>
-      <property name="show-notifications" type="bool" value="true"/>
     </property>
   </property>
 </channel>
@@ -1463,11 +1470,13 @@ EOF
        [ -x "${TARGET}/usr/bin/pavucontrol" ] && \
        [ -x "${TARGET}/usr/bin/aplay" ] && \
        [ -x "${TARGET}/usr/bin/xfce4-notifyd-config" ] && \
+       [ -x "${TARGET}/usr/bin/sensors" ] && \
        [ -f "${TARGET}/usr/lib/xfce4/panel/plugins/libpulseaudio-plugin.so" ] && \
+       [ -f "${TARGET}/usr/lib/xfce4/panel/plugins/libbattery.so" ] && \
        ls "${TARGET}"/usr/lib/NetworkManager/*/libnm-device-plugin-wifi.so >/dev/null 2>&1; then
-        printf '2.0-xfce4-r14\n' > "${TARGET}/etc/vita-desktop-version"
+        printf '2.0-xfce4-r15\n' > "${TARGET}/etc/vita-desktop-version"
     else
-        printf '2.0-xfce4-r14-pending\n' > "${TARGET}/etc/vita-desktop-version"
+        printf '2.0-xfce4-r15-pending\n' > "${TARGET}/etc/vita-desktop-version"
     fi
 }
 
@@ -1573,7 +1582,9 @@ if [ $NEEDS_SETUP -eq 1 ]; then
             wireplumber \
             pavucontrol \
             xfce4-pulseaudio-plugin \
+            xfce4-battery-plugin \
             xfce4-notifyd \
+            lm-sensors \
             mpv \
             xvinfo \
             curl \
@@ -1607,13 +1618,13 @@ fi
 
 # Only refresh configs and optional checks on first setup or version upgrade
 DESK_VER="$(cat "${TARGET}/etc/vita-desktop-version" 2>/dev/null || true)"
-if [ $CONFIGURE_ONLY -eq 1 ] || [ $NEEDS_SETUP -eq 1 ] || [ $FORCE_SETUP -eq 1 ] || [ "${DESK_VER}" != "2.0-xfce4-r14" ]; then
+if [ $CONFIGURE_ONLY -eq 1 ] || [ $NEEDS_SETUP -eq 1 ] || [ $FORCE_SETUP -eq 1 ] || [ "${DESK_VER}" != "2.0-xfce4-r15" ]; then
     if [ $CONFIGURE_ONLY -eq 0 ]; then
         NEED_ONLINE_UPG=0
         if [ -f "${TARGET}/etc/alpine-release" ] && ! grep -qs '^3\.25\.' "${TARGET}/etc/alpine-release" 2>/dev/null; then
             NEED_ONLINE_UPG=1
         fi
-        if ! chroot "${TARGET}" sh -c "command -v NetworkManager >/dev/null 2>&1 && command -v nm-applet >/dev/null 2>&1 && command -v blueman-manager >/dev/null 2>&1 && command -v gnome-keyring-daemon >/dev/null 2>&1 && command -v pipewire >/dev/null 2>&1 && command -v wireplumber >/dev/null 2>&1 && command -v pipewire-pulse >/dev/null 2>&1 && command -v pw-play >/dev/null 2>&1 && command -v pavucontrol >/dev/null 2>&1 && command -v aplay >/dev/null 2>&1 && command -v xfce4-notifyd-config >/dev/null 2>&1 && [ -f /usr/lib/xfce4/panel/plugins/libpulseaudio-plugin.so ] && ls /usr/lib/NetworkManager/*/libnm-device-plugin-wifi.so >/dev/null 2>&1"; then
+        if ! chroot "${TARGET}" sh -c "command -v NetworkManager >/dev/null 2>&1 && command -v nm-applet >/dev/null 2>&1 && command -v blueman-manager >/dev/null 2>&1 && command -v gnome-keyring-daemon >/dev/null 2>&1 && command -v pipewire >/dev/null 2>&1 && command -v wireplumber >/dev/null 2>&1 && command -v pipewire-pulse >/dev/null 2>&1 && command -v pw-play >/dev/null 2>&1 && command -v pavucontrol >/dev/null 2>&1 && command -v aplay >/dev/null 2>&1 && command -v xfce4-notifyd-config >/dev/null 2>&1 && command -v sensors >/dev/null 2>&1 && [ -f /usr/lib/xfce4/panel/plugins/libpulseaudio-plugin.so ] && [ -f /usr/lib/xfce4/panel/plugins/libbattery.so ] && ls /usr/lib/NetworkManager/*/libnm-device-plugin-wifi.so >/dev/null 2>&1"; then
             NEED_ONLINE_UPG=1
         fi
 
@@ -1641,13 +1652,13 @@ if [ $CONFIGURE_ONLY -eq 1 ] || [ $NEEDS_SETUP -eq 1 ] || [ $FORCE_SETUP -eq 1 ]
                     chroot "${TARGET}" /bin/sh -c "apk update && apk upgrade --available" >> /tmp/vita-desktop-upgrade.log 2>&1 || true
                 fi
 
-                printf 'Installing PipeWire audio & volume controls...\n' > /run/vita-splash.msg 2>/dev/null || true
-                echo "[alpine-desktop] Installing NetworkManager, Blueman, and PipeWire audio packages..." >> /tmp/vita-desktop-upgrade.log 2>&1
+                printf 'Installing power, battery & audio packages...\n' > /run/vita-splash.msg 2>/dev/null || true
+                echo "[alpine-desktop] Installing NetworkManager, Blueman, power, and PipeWire audio packages..." >> /tmp/vita-desktop-upgrade.log 2>&1
                 chroot "${TARGET}" apk add --no-cache \
                     dbus wpa_supplicant networkmanager networkmanager-wifi networkmanager-tui networkmanager-cli \
                     network-manager-applet gnome-keyring bluez blueman \
-                    alsa-utils pipewire pipewire-tools pipewire-pulse pipewire-alsa pipewire-spa-bluez \
-                    wireplumber pavucontrol xfce4-pulseaudio-plugin xfce4-notifyd >> /tmp/vita-desktop-upgrade.log 2>&1 || true
+                    alsa-utils lm-sensors pipewire pipewire-tools pipewire-pulse pipewire-alsa pipewire-spa-bluez \
+                    wireplumber pavucontrol xfce4-pulseaudio-plugin xfce4-battery-plugin xfce4-notifyd >> /tmp/vita-desktop-upgrade.log 2>&1 || true
             fi
         fi
     fi
