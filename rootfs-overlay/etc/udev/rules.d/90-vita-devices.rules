@@ -1,0 +1,3 @@
+SUBSYSTEM=="sound", GROUP="audio", MODE="0666"
+SUBSYSTEM=="input", KERNEL=="event*", GROUP="input", MODE="0666"
+SUBSYSTEM=="drm", MODE="0666"

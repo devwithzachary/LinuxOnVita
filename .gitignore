@@ -59,6 +59,11 @@ tools/vita-sgx-probe/*.mod.c
 tools/vita-sgx-probe/*.symvers
 tools/vita-sgx-probe/*.order
 tools/vita-sgx-probe/.*.cmd
+tools/vita-audio-probe/traces/
+tools/vita-audio-probe/app/build/
+tools/vita-audio-probe/kernel/*.o
+tools/vita-audio-probe/kernel/*.elf
+tools/vita-audio-probe/kernel/*.skprx
 rootfs-overlay/usr/bin/fbkeyboard
 rootfs-overlay/usr/bin/vita-input-mapper
 rootfs-overlay/usr/bin/fbdoom

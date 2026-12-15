@@ -1,0 +1,1539 @@
+diff --git a/arch/arm/boot/dts/vita.dtsi b/arch/arm/boot/dts/vita.dtsi
+index 50c8703..9569302 100644
+--- a/arch/arm/boot/dts/vita.dtsi
++++ b/arch/arm/boot/dts/vita.dtsi
+@@ -349,6 +349,23 @@
+ 			interrupts = <GIC_SPI 20 IRQ_TYPE_LEVEL_HIGH>;
+ 			status = "okay";
+ 		};
++
++		audio: audio@e0420000 {
++			compatible = "vita,audio";
++			reg = <0xe0400000 0x1000>,
++			      <0xe0420000 0x1000>,
++			      <0xe0430000 0x1000>,
++			      <0xe0440000 0x1000>,
++			      <0xe0450000 0x1000>,
++			      <0xe0490000 0x1000>,
++			      <0xe04dc000 0x1000>,
++			      <0xe3100000 0x4000>;
++			reg-names = "dmac4", "i2s0", "i2s1", "i2s2", "i2s3", "i2s7", "aclkgen", "pervasive";
++			interrupts = <GIC_SPI 88 IRQ_TYPE_LEVEL_HIGH>;
++			vita,codec-i2c = <&i2c0>;
++			vita,syscon = <&syscon>;
++			status = "okay";
++		};
+ 	};
+ 
+ 	wlan_pwrseq: wlan-pwrseq {
+diff --git a/drivers/input/joystick/vita-buttons.c b/drivers/input/joystick/vita-buttons.c
+index 55ff4fd..46831e8 100644
+--- a/drivers/input/joystick/vita-buttons.c
++++ b/drivers/input/joystick/vita-buttons.c
+@@ -47,7 +47,7 @@ static void vita_syscon_buttons_poll(struct input_dev *input)
+ 		return;
+ 
+ 	buttons = (data[4] | (data[5] << 8) | (data[6] << 16) |
+-		  (data[6] << 24)) ^ 0x4037fcf9;
++		  (data[7] << 24)) ^ 0x4037ffff;
+ 
+ 	input_report_abs(input, ABS_X, data[8]);
+ 	input_report_abs(input, ABS_Y, data[9]);
+@@ -66,11 +66,27 @@ static void vita_syscon_buttons_poll(struct input_dev *input)
+ 	input_report_key(input, BTN_SELECT, buttons & CTRL_SELECT);
+ 	input_report_key(input, BTN_START, buttons & CTRL_START);
+ 	input_report_key(input, BTN_MODE, buttons & CTRL_PSBUTTON);
++	bool hp = !!(buttons & CTRL_HEADPHONE);
++
+ 	input_report_key(input, KEY_VOLUMEUP, buttons & CTRL_VOLUP);
+ 	input_report_key(input, KEY_VOLUMEDOWN, buttons & CTRL_VOLDOWN);
+ 	input_report_key(input, KEY_POWER, buttons & CTRL_POWER);
++	input_report_switch(input, SW_HEADPHONE_INSERT, hp);
+ 
+ 	input_sync(input);
++	vita_syscon_report_headphone(hp);
++}
++
++static int vita_syscon_buttons_open(struct input_dev *input)
++{
++	struct vita_syscon_buttons *pad = input_get_drvdata(input);
++
++	if (pad && pad->syscon && pad->syscon->short_command_write) {
++		u8 analog_data = (pad->syscon->baryon_version < 0x90202) ? 1 : 3;
++		pad->syscon->short_command_write(pad->syscon, 0x180, analog_data, 2);
++	}
++
++	return 0;
+ }
+ 
+ static int vita_syscon_buttons_probe(struct platform_device *pdev)
+@@ -100,6 +116,7 @@ static int vita_syscon_buttons_probe(struct platform_device *pdev)
+ 	idev->phys = "vita_syscon_buttons";
+ 	idev->dev.parent = pad->dev;
+ 	idev->id.bustype = BUS_SPI;
++	idev->open = vita_syscon_buttons_open;
+ 
+ 	input_set_abs_params(idev, ABS_X, 0, 255, 0, 0);
+ 	input_set_abs_params(idev, ABS_Y, 0, 255, 0, 0);
+@@ -121,6 +138,12 @@ static int vita_syscon_buttons_probe(struct platform_device *pdev)
+ 	input_set_capability(idev, EV_KEY, KEY_VOLUMEUP);
+ 	input_set_capability(idev, EV_KEY, KEY_VOLUMEDOWN);
+ 	input_set_capability(idev, EV_KEY, KEY_POWER);
++	input_set_capability(idev, EV_SW, SW_HEADPHONE_INSERT);
++
++	if (syscon->short_command_write) {
++		u8 analog_data = (syscon->baryon_version < 0x90202) ? 1 : 3;
++		syscon->short_command_write(syscon, 0x180, analog_data, 2);
++	}
+ 
+ 	err = input_setup_polling(idev, vita_syscon_buttons_poll);
+ 	if (err) {
+diff --git a/drivers/mfd/vita-syscon.c b/drivers/mfd/vita-syscon.c
+index d616ccd..03a1d54 100644
+--- a/drivers/mfd/vita-syscon.c
++++ b/drivers/mfd/vita-syscon.c
+@@ -26,6 +26,12 @@ void __weak sdhci_vita_trigger_rescan(int bus_index)
+ 	pr_warn_once("vita-syscon: sdhci_vita_trigger_rescan not available\n");
+ }
+ 
++/* From sdhci-vita.c - safely quiesce all SDIF controllers before reboot */
++void __weak sdhci_vita_quiesce_all(void)
++{
++	pr_warn_once("vita-syscon: sdhci_vita_quiesce_all not available\n");
++}
++
+ /*
+  * WiFi (SD8787 "Robin") power control via Ernie syscon commands.
+  *
+@@ -45,7 +51,7 @@ void __weak sdhci_vita_trigger_rescan(int bus_index)
+ #define SYSCON_DEVICE_RESET_WLANBT	0x10
+ 
+ /*
+- * P1P40167 clockgen — accessed via I2C subsystem.
++ * P1P40167 clockgen - accessed via I2C subsystem.
+  *
+  * The clockgen is a CY27040-compatible clock generator on I2C bus 0
+  * (address 0x69).  It has 3 registers (0=revision, 1=clock control,
+@@ -61,7 +67,14 @@ void __weak sdhci_vita_trigger_rescan(int bus_index)
+ #define CLOCKGEN_I2C_ADDR_7BIT		0x69	/* 8-bit: 0xD2 */
+ #define CLOCKGEN_REG_CLOCK		1
+ #define CLOCKGEN_CMD_REG(n)		((u8)((n) - 128))  /* reg 1 -> 0x81 */
++#define CLOCKGEN_AUDIO_RATE_48K		BIT(0)
+ #define CLOCKGEN_WLANBT_BIT		BIT(3)
++#define CLOCKGEN_AUDIO_CLK_BIT		BIT(4)
++
++static struct vita_syscon *vita_syscon_global;
++static DEFINE_MUTEX(vita_clockgen_audio_mutex);
++static BLOCKING_NOTIFIER_HEAD(vita_hp_notifier_list);
++static atomic_t vita_hp_plugged = ATOMIC_INIT(0);
+ 
+ /*
+  * Read a single clockgen register using the CY27040 protocol.
+@@ -154,8 +167,77 @@ static int vita_clockgen_wlanbt_disable(struct vita_syscon *syscon)
+ 	return vita_clockgen_write_reg(syscon, CLOCKGEN_REG_CLOCK, reg_val);
+ }
+ 
++int vita_syscon_audio_clk_set(unsigned int rate, bool enable)
++{
++	struct vita_syscon *syscon = vita_syscon_global;
++	u8 reg_val;
++	int ret;
++
++	mutex_lock(&vita_clockgen_audio_mutex);
++	if (!syscon || !syscon->clockgen_i2c) {
++		mutex_unlock(&vita_clockgen_audio_mutex);
++		return -ENODEV;
++	}
++
++	ret = vita_clockgen_read_reg(syscon, CLOCKGEN_REG_CLOCK, &reg_val);
++	if (ret)
++		goto out;
++
++	if (enable) {
++		reg_val |= CLOCKGEN_AUDIO_CLK_BIT;
++		if (rate == 48000)
++			reg_val |= CLOCKGEN_AUDIO_RATE_48K;
++		else
++			reg_val &= ~CLOCKGEN_AUDIO_RATE_48K;
++	} else {
++		reg_val &= ~CLOCKGEN_AUDIO_CLK_BIT;
++	}
++
++	ret = vita_clockgen_write_reg(syscon, CLOCKGEN_REG_CLOCK, reg_val);
++	if (!ret) {
++		u8 rb = 0;
++
++		if (vita_clockgen_read_reg(syscon, CLOCKGEN_REG_CLOCK, &rb) == 0)
++			reg_val = rb;
++		dev_info(syscon->dev,
++			 "clockgen audio clk: rate=%u en=%d reg1=0x%02X\n",
++			 rate, enable, reg_val);
++	}
++out:
++	mutex_unlock(&vita_clockgen_audio_mutex);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(vita_syscon_audio_clk_set);
++
++bool vita_syscon_headphone_is_plugged(void)
++{
++	return atomic_read(&vita_hp_plugged) != 0;
++}
++EXPORT_SYMBOL_GPL(vita_syscon_headphone_is_plugged);
++
++void vita_syscon_report_headphone(bool plugged)
++{
++	int val = plugged ? 1 : 0;
++
++	if (atomic_xchg(&vita_hp_plugged, val) != val)
++		blocking_notifier_call_chain(&vita_hp_notifier_list, val, NULL);
++}
++EXPORT_SYMBOL_GPL(vita_syscon_report_headphone);
++
++int vita_syscon_headphone_register_notifier(struct notifier_block *nb)
++{
++	return blocking_notifier_chain_register(&vita_hp_notifier_list, nb);
++}
++EXPORT_SYMBOL_GPL(vita_syscon_headphone_register_notifier);
++
++int vita_syscon_headphone_unregister_notifier(struct notifier_block *nb)
++{
++	return blocking_notifier_chain_unregister(&vita_hp_notifier_list, nb);
++}
++EXPORT_SYMBOL_GPL(vita_syscon_headphone_unregister_notifier);
++
+ /*
+- * Exported WLAN power helpers — used by the pwrseq-vita-wlan driver.
++ * Exported WLAN power helpers - used by the pwrseq-vita-wlan driver.
+  * These wrap the clockgen I2C and Ernie SPI sequences so that the
+  * pwrseq driver doesn't need to know protocol details.
+  */
+@@ -169,7 +251,7 @@ static int vita_clockgen_wlanbt_disable(struct vita_syscon *syscon)
+  *   2. Power on wireless via Ernie (cmd 0x88A)
+  *   3. De-assert WLANBT reset via Ernie (cmd 0x88F)
+  *
+- * Does NOT touch SDHCI registers — the caller (pwrseq or sysfs)
++ * Does NOT touch SDHCI registers - the caller (pwrseq or sysfs)
+  * is responsible for SDHCI controller re-init.
+  *
+  * Returns 0 on success, negative errno on failure.
+@@ -541,6 +623,14 @@ static int vita_syscon_reboot_notify(struct notifier_block *nb,
+ 	    action != SYS_HALT)
+ 		return NOTIFY_DONE;
+ 
++	/*
++	 * Gracefully quiesce all SDIF controllers before cutting peripheral
++	 * power. This ensures in-flight MMC commands and clocks are halted
++	 * so cards are not subjected to sudden power loss mid-transaction.
++	 */
++	sdhci_vita_quiesce_all();
++	mdelay(15);
++
+ 	/*
+ 	 * Power off peripherals so VitaOS (on reboot) or Ernie (on poweroff)
+ 	 * finds controllers in a clean state.  Without this, the Sony memory
+@@ -657,7 +747,7 @@ static int vita_syscon_probe(struct spi_device *spi)
+ 	}
+ 	memcpy(syscon->hardware_flags, &hw_flags[SYSCON_RX_DATA], sizeof(syscon->hardware_flags));
+ 
+-	/* Look up I2C adapter for clockgen access (optional — WiFi clock
++	/* Look up I2C adapter for clockgen access (optional: WiFi clock
+ 	 * control won't work without it, but everything else still does)
+ 	 */
+ 	{
+@@ -688,12 +778,32 @@ static int vita_syscon_probe(struct spi_device *spi)
+ 		}
+ 	}
+ 
++	vita_syscon_global = syscon;
++
+ 	syscon->reboot_nb.notifier_call = vita_syscon_reboot_notify;
+-	syscon->reboot_nb.priority = 255;
++	syscon->reboot_nb.priority = 0;
+ 	ret = register_reboot_notifier(&syscon->reboot_nb);
+ 	if (ret)
+ 		dev_warn(&spi->dev, "failed to register reboot notifier: %d\n", ret);
+ 
++	/*
++	 * Power on Game Card slot (cmd 0x888) so SD2Vita adapters receive
++	 * 3.3V VCC. VitaOS powers this on demand; Linux powers it at boot.
++	 */
++	ret = vita_syscon_short_command_write(syscon, 0x888, 1, 2);
++	if (ret < 0)
++		dev_warn(&spi->dev, "failed to power on game card slot: %d\n", ret);
++	else
++		dev_info(&spi->dev, "Game Card slot power enabled (cmd 0x888)\n");
++
++	/*
++	 * Allow power rail and card internal microcontroller to settle,
++	 * then fully re-initialize SDIF1 host and trigger MMC card rescan.
++	 */
++	msleep(20);
++	sdhci_vita_reinit_host(1);
++	sdhci_vita_trigger_rescan(1);
++
+ 	return devm_mfd_add_devices(syscon->dev, PLATFORM_DEVID_NONE,
+ 				    vita_syscon_devs, ARRAY_SIZE(vita_syscon_devs),
+ 				    NULL, 0, NULL);
+diff --git a/include/linux/mfd/vita-syscon.h b/include/linux/mfd/vita-syscon.h
+index 0e8129e..381cdee 100644
+--- a/include/linux/mfd/vita-syscon.h
++++ b/include/linux/mfd/vita-syscon.h
+@@ -60,4 +60,11 @@ void sdhci_vita_trigger_rescan(int bus_index);
+ int vita_syscon_wlan_power_on(struct vita_syscon *syscon);
+ int vita_syscon_wlan_power_off(struct vita_syscon *syscon);
+ 
++/* Audio clockgen and headphone jack helpers */
++int vita_syscon_audio_clk_set(unsigned int rate, bool enable);
++bool vita_syscon_headphone_is_plugged(void);
++void vita_syscon_report_headphone(bool plugged);
++int vita_syscon_headphone_register_notifier(struct notifier_block *nb);
++int vita_syscon_headphone_unregister_notifier(struct notifier_block *nb);
++
+ #endif /*  __LINUX_MFD_VITA_SYSCON_H */
+diff --git a/sound/arm/Kconfig b/sound/arm/Kconfig
+index dea2c66..5826d2d 100644
+--- a/sound/arm/Kconfig
++++ b/sound/arm/Kconfig
+@@ -28,6 +28,16 @@ config SND_PXA2XX_AC97
+ 	  Say Y or M if you want to support any AC97 codec attached to
+ 	  the PXA2xx AC97 interface.
+ 
++config SND_VITA_AUDIO
++	tristate "PlayStation Vita native audio (WM1803E + Kermit I2S/DMAC4)"
++	depends on I2C
++	select SND_PCM
++	select SND_JACK
++	help
++	  Say Y or M to enable native ALSA playback and microphone capture on
++	  the PlayStation Vita speakers, 3.5mm headphone jack, and built-in
++	  microphone via WM1803E and Kermit I2S/DMAC4.
++
+ endif	# SND_ARM
+ 
+ config SND_PXA2XX_LIB
+diff --git a/sound/arm/Makefile b/sound/arm/Makefile
+index 899edb4..bb62151 100644
+--- a/sound/arm/Makefile
++++ b/sound/arm/Makefile
+@@ -12,3 +12,5 @@ snd-pxa2xx-lib-$(CONFIG_SND_PXA2XX_LIB_AC97)	+= pxa2xx-ac97-lib.o
+ 
+ obj-$(CONFIG_SND_PXA2XX_AC97)	+= snd-pxa2xx-ac97.o
+ snd-pxa2xx-ac97-y		:= pxa2xx-ac97.o
++
++obj-$(CONFIG_SND_VITA_AUDIO)	+= vita-audio.o
+diff --git a/sound/arm/vita-audio.c b/sound/arm/vita-audio.c
+new file mode 100644
+index 0000000..b8b6c76
+--- /dev/null
++++ b/sound/arm/vita-audio.c
+@@ -0,0 +1,1209 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * PlayStation Vita native ALSA audio driver
++ *
++ * Drives the Wolfson WM1803E/WM1804E codec over I2C0 (0x1A), P1P40167
++ * audio clockgen via vita-syscon, Pervasive audio clocks/resets, Kermit
++ * I2S3/I2S7 (TX) / I2S1 (RX) controllers, and DMAC4 cyclic DMA with
++ * automatic Syscon 3.5mm headphone jack routing.
++ */
++
++#include <linux/delay.h>
++#include <linux/dma-mapping.h>
++#include <linux/i2c.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/mfd/vita-syscon.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/notifier.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/spinlock.h>
++#include <linux/string.h>
++#include <linux/workqueue.h>
++
++#include <sound/control.h>
++#include <sound/core.h>
++#include <sound/initval.h>
++#include <sound/jack.h>
++#include <sound/pcm.h>
++#include <sound/tlv.h>
++
++#define DRIVER_NAME		"vita-audio"
++#define WM1803_I2C_ADDR		0x1A
++#define I2S1_FIFO_PHYS		0xE0430100U
++#define I2S7_FIFO_PHYS		0xE0490100U
++
++/* Pervasive register offsets relative to 0xE3100000 */
++#define PERV_MISC_AUDIO		0x0190
++#define PERV_RST_I2S(dev)	(0x10C0 + (dev) * 4)
++#define PERV_RST_ACLK(grp)	(0x10E0 + (grp) * 4)
++#define PERV_GATE_I2S(dev)	(0x20C0 + (dev) * 4)
++#define PERV_GATE_ACLK(grp)	(0x20E0 + (grp) * 4)
++#define PERV_BASECLK_AUDIO_70	0x3070
++#define PERV_BASECLK_AUDIO_210	0x3210
++
++/* DMAC4 channel offsets (ch 7 = I2S7 TX, ch 8 = I2S1 RX) */
++#define DMAC4_PB_CH		7U
++#define DMAC4_CAP_CH		8U
++#define DMAC4_OFF_ABORT		0x001CU
++#define DMAC4_OFF_DESC		0x0020U
++#define DMAC4_OFF_STATUS	0x0024U
++#define DMAC4_OFF_IRQ_STATUS	0x0028U
++#define DMAC4_OFF_MODE		0x002CU
++#define DMAC4_OFF_CUR_SRC	0x0040U
++#define DMAC4_OFF_CUR_DST	0x0044U
++#define DMAC4_OFF_REM		0x0048U
++#define DMAC4_OFF_CUR_DESC	0x004CU
++#define DMAC4_CH_REG(ch, off)	(((ch) * 0x80U) + (off))
++
++#define DMAC4_GATE0_STATUS	0x0900
++#define DMAC4_GATE0_MASK	0x0904
++#define DMAC4_GATE1_MASK	0x090C
++#define DMAC4_GATE2_MASK	0x0914
++#define DMAC4_GATE3_MASK	0x091C
++
++#define VITA_MAX_PERIODS	16U
++#define VITA_MAX_BUF_BYTES	65536U
++
++#define VITA_DMAC_BURST_TX	0x00800000U
++#define VITA_DMAC_SIZE_FLAGS_TX	0x50000000U
++#define VITA_DMAC_CTRL_PB	0x01A01000U
++
++#define VITA_DMAC_BURST_RX	0x00000080U
++#define VITA_DMAC_SIZE_FLAGS_RX	0x05000000U
++#define VITA_DMAC_CTRL_CAP	0x02039000U
++
++#define VITA_DMAC_IRQ_MASK	0x07FFFFFFU
++#define VITA_DMAC_DESC_END	0xFFFFFFFFU
++#define VITA_DMAC_DESC_VALID	1U
++
++struct vita_dmac4_desc {
++	u32 src;
++	u32 dst;
++	u32 size_flags;
++	u32 ctrl;
++	u32 res0;
++	u32 res1;
++	u32 burst;
++	u32 next;
++} __packed __aligned(32);
++
++struct vita_audio_stream {
++	struct snd_pcm_substream *substream;
++	struct vita_dmac4_desc *descs;
++	dma_addr_t desc_dma;
++	unsigned int dmac_ch;
++	bool running;
++	unsigned int num_periods;
++	unsigned int period_bytes;
++	unsigned int period_idx;
++};
++
++struct vita_audio {
++	struct device *dev;
++	struct snd_card *card;
++	struct snd_pcm *pcm;
++	struct snd_jack *hp_jack;
++
++	void __iomem *dmac4;
++	void __iomem *i2s0;
++	void __iomem *i2s1;
++	void __iomem *i2s2;
++	void __iomem *i2s3;
++	void __iomem *i2s7;
++	void __iomem *aclkgen;
++	void __iomem *pervasive;
++	int irq;
++
++	struct i2c_adapter *i2c_adap;
++
++	struct vita_dmac4_desc *descs;
++	dma_addr_t desc_dma;
++	struct vita_audio_stream pb;
++	struct vita_audio_stream cap;
++
++	spinlock_t lock;
++	struct mutex codec_lock;
++	struct work_struct hp_work;
++	struct notifier_block hp_nb;
++
++	unsigned int active_rate;
++
++	/* Codec state */
++	u8 master_vol;
++	bool master_mute;
++	bool spk_enable;
++	bool hp_enable;
++	bool auto_jack;
++	bool active_spk;
++	bool active_hp;
++
++	u8 capture_vol;
++	bool capture_mute;
++	bool capture_active;
++};
++
++static const DECLARE_TLV_DB_SCALE(vita_master_tlv, -6400, 100, 1);
++static const DECLARE_TLV_DB_SCALE(vita_capture_tlv, -2325, 75, 0);
++
++static int vita_codec_write(struct vita_audio *chip, u16 reg, u16 val)
++{
++	u8 buf[4] = {
++		(u8)(reg >> 8),
++		(u8)(reg & 0xFF),
++		(u8)(val >> 8),
++		(u8)(val & 0xFF),
++	};
++	struct i2c_msg msg = {
++		.addr = WM1803_I2C_ADDR,
++		.flags = 0,
++		.len = sizeof(buf),
++		.buf = buf,
++	};
++	int attempt, ret;
++
++	for (attempt = 0; attempt < 3; attempt++) {
++		ret = i2c_transfer(chip->i2c_adap, &msg, 1);
++		if (ret == 1)
++			return 0;
++		usleep_range(1000, 1500);
++	}
++
++	dev_err(chip->dev, "wm1803 write reg 0x%04X=0x%04X failed: %d\n",
++		reg, val, ret);
++	return ret < 0 ? ret : -EIO;
++}
++
++static int vita_codec_read(struct vita_audio *chip, u16 reg, u16 *val)
++{
++	u8 reg_buf[2] = { (u8)(reg >> 8), (u8)(reg & 0xFF) };
++	u8 rx_buf[2] = { 0, 0 };
++	struct i2c_msg msgs[2] = {
++		{
++			.addr = WM1803_I2C_ADDR,
++			.flags = 0,
++			.len = sizeof(reg_buf),
++			.buf = reg_buf,
++		},
++		{
++			.addr = WM1803_I2C_ADDR,
++			.flags = I2C_M_RD,
++			.len = sizeof(rx_buf),
++			.buf = rx_buf,
++		},
++	};
++	int ret;
++
++	ret = i2c_transfer(chip->i2c_adap, msgs, 2);
++	if (ret != 2)
++		return ret < 0 ? ret : -EIO;
++
++	*val = ((u16)rx_buf[0] << 8) | rx_buf[1];
++	return 0;
++}
++
++static void vita_codec_wait_wseq(struct vita_audio *chip)
++{
++	u16 st = 0;
++	int i;
++
++	for (i = 0; i < 150; i++) {
++		if (vita_codec_read(chip, 0x005D, &st) == 0 && (st & 0x0001) == 0)
++			break;
++		msleep(2);
++	}
++}
++
++static int vita_codec_apply_capture(struct vita_audio *chip)
++{
++	u16 pga = (u16)(chip->capture_vol & 0x3F);
++	u16 pwr1;
++	int ret;
++
++	if (chip->capture_mute)
++		pga |= 0x0080;
++
++	ret = vita_codec_write(chip, 0x0000, pga);
++	ret |= vita_codec_write(chip, 0x0001, pga | 0x0100);
++
++	pwr1 = (chip->capture_active && !chip->capture_mute) ? 0x00FE : 0x00C0;
++	ret |= vita_codec_write(chip, 0x0019, pwr1);
++
++	return ret ? -EIO : 0;
++}
++
++static int vita_codec_apply_route(struct vita_audio *chip)
++{
++	bool hp_plugged = vita_syscon_headphone_is_plugged();
++	bool want_spk, want_hp, unmuted;
++	u16 pwr1, pwr2, hw_vol;
++	int ret;
++
++	if (chip->auto_jack) {
++		want_hp = hp_plugged ? chip->hp_enable : false;
++		want_spk = !hp_plugged ? chip->spk_enable : false;
++	} else {
++		want_hp = chip->hp_enable;
++		want_spk = chip->spk_enable;
++	}
++
++	/* Mute DAC before switching output paths */
++	ret = vita_codec_write(chip, 0x0005, 0x0018);
++	if (ret)
++		return ret;
++
++	if (chip->active_hp && !want_hp) {
++		vita_codec_write(chip, 0x0045, 0x0077);
++		usleep_range(500, 700);
++		vita_codec_write(chip, 0x0045, 0x0000);
++	}
++
++	if (chip->active_spk && !want_spk) {
++		vita_codec_write(chip, 0x0009, 0x0300);
++		vita_codec_write(chip, 0x0057, 0x0020);
++		vita_codec_write(chip, 0x0031, 0x0000);
++	}
++
++	pwr1 = (chip->capture_active && !chip->capture_mute) ? 0x00FE : 0x00C0;
++	ret = vita_codec_write(chip, 0x0019, pwr1);
++	if (ret)
++		return ret;
++
++	pwr2 = want_hp ? 0x01E0 : 0x0003;
++	if (want_spk)
++		pwr2 |= 0x0198;
++
++	ret = vita_codec_write(chip, 0x001A, pwr2);
++	if (ret)
++		return ret;
++
++	vita_codec_write(chip, 0x0060, (want_spk || want_hp) ? 0x00FF : 0x0000);
++
++	if (want_spk) {
++		vita_codec_write(chip, 0x0009, 0x0300);
++		vita_codec_write(chip, 0x0057, 0x00A0);
++		vita_codec_write(chip, 0x0031, 0x00C0);
++	}
++
++	if (want_hp) {
++		vita_codec_write(chip, 0x0048, 0x0001);
++		msleep(5);
++		if (!chip->active_hp) {
++			vita_codec_write(chip, 0x0045, 0x0011);
++			usleep_range(500, 700);
++			vita_codec_write(chip, 0x0045, 0x0033);
++			vita_codec_write(chip, 0x0045, 0x0077);
++			vita_codec_write(chip, 0x0045, 0x00FF);
++		}
++	}
++
++	/* Set DAC digital 0 dB + VU, and analog output volumes with VU */
++	vita_codec_write(chip, 0x000A, 0x01C0);
++	vita_codec_write(chip, 0x000B, 0x01C0);
++
++	unmuted = !chip->master_mute && (chip->master_vol > 0);
++	hw_vol = unmuted ? (u16)(57U + min_t(unsigned int, chip->master_vol, 70U)) : 0U;
++	vita_codec_write(chip, 0x0002, hw_vol | 0x0080);
++	vita_codec_write(chip, 0x0003, hw_vol | 0x0180);
++	vita_codec_write(chip, 0x0028, hw_vol | 0x0080);
++	vita_codec_write(chip, 0x0029, hw_vol | 0x0180);
++
++	if (unmuted && (want_spk || want_hp)) {
++		ret = vita_codec_write(chip, 0x0005, 0x0010);
++		if (ret)
++			return ret;
++	}
++
++	chip->active_spk = want_spk;
++	chip->active_hp = want_hp;
++
++	if (chip->hp_jack)
++		snd_jack_report(chip->hp_jack, hp_plugged ? SND_JACK_HEADPHONE : 0);
++
++	dev_dbg(chip->dev, "route: spk=%d hp=%d auto=%d jack=%d vol=%u\n",
++		want_spk, want_hp, chip->auto_jack, hp_plugged, hw_vol);
++	return 0;
++}
++
++static int vita_codec_init(struct vita_audio *chip)
++{
++	u16 id0 = 0, id1 = 0;
++	int ret;
++
++	if (vita_codec_read(chip, 0x0000, &id0) == 0 &&
++	    vita_codec_read(chip, 0x0001, &id1) == 0) {
++		dev_dbg(chip->dev, "WM1803E ID regs 0x00=0x%04X 0x01=0x%04X\n",
++			id0, id1);
++	}
++
++	/* Core codec reset and clocking setup (SceCodec table 0x2966) */
++	ret = vita_codec_write(chip, 0x000F, 0x0000);
++	if (ret)
++		return ret;
++	msleep(20);
++
++	ret |= vita_codec_write(chip, 0x0008, 0x01E4);
++	ret |= vita_codec_write(chip, 0x0038, 0x010A);
++	ret |= vita_codec_write(chip, 0x0004, 0x0092);
++	ret |= vita_codec_write(chip, 0x0030, 0xD227);
++	ret |= vita_codec_write(chip, 0x0057, 0x0020);
++	ret |= vita_codec_write(chip, 0x1117, 0x0100);
++	ret |= vita_codec_write(chip, 0x005A, 0x00B4);
++	if (ret)
++		return -EIO;
++
++	vita_codec_wait_wseq(chip);
++
++	/* Bypass DSP2 cleanly for direct PCM DAC playback */
++	vita_codec_write(chip, 0x0300, 0x0000);
++	vita_codec_write(chip, 0x040D, 0x0004);
++	vita_codec_write(chip, 0x4005, 0x0000);
++
++	/* Second write sequencer startup (SceCodec table 0x2988) */
++	vita_codec_write(chip, 0x0044, 0x0000);
++	vita_codec_write(chip, 0x0047, 0x0000);
++	vita_codec_write(chip, 0x0009, 0x0300);
++	vita_codec_write(chip, 0x0005, 0x0008);
++	vita_codec_write(chip, 0x0045, 0x0000);
++	vita_codec_write(chip, 0x0060, 0x0000);
++	vita_codec_write(chip, 0x005A, 0x0092);
++	vita_codec_wait_wseq(chip);
++	vita_codec_write(chip, 0x0061, 0x0080);
++
++	/* Built-in microphone PGA and ADC input path (SceCodec table 0x29AE) */
++	vita_codec_write(chip, 0x0020, 0x0020);
++	vita_codec_write(chip, 0x0021, 0x0020);
++	vita_codec_write(chip, 0x0025, 0x0018);
++	vita_codec_write(chip, 0x0026, 0x0018);
++	vita_codec_write(chip, 0x0022, 0x0009);
++	vita_codec_write(chip, 0x011D, 0x0000);
++	vita_codec_write(chip, 0x0015, 0x01C0);
++	vita_codec_write(chip, 0x0016, 0x01C0);
++
++	mutex_lock(&chip->codec_lock);
++	chip->master_vol = 64;
++	chip->master_mute = false;
++	chip->spk_enable = true;
++	chip->hp_enable = true;
++	chip->auto_jack = true;
++	chip->active_spk = false;
++	chip->active_hp = false;
++	chip->capture_vol = 39;
++	chip->capture_mute = false;
++	chip->capture_active = false;
++	ret = vita_codec_apply_capture(chip);
++	if (!ret)
++		ret = vita_codec_apply_route(chip);
++	mutex_unlock(&chip->codec_lock);
++
++	return ret;
++}
++
++static void vita_pervasive_i2s_enable(struct vita_audio *chip, unsigned int dev)
++{
++	u32 val;
++
++	val = readl(chip->pervasive + PERV_RST_I2S(dev));
++	writel(val | 1U, chip->pervasive + PERV_RST_I2S(dev));
++	dmb();
++
++	val = readl(chip->pervasive + PERV_GATE_I2S(dev));
++	writel(val & ~1U, chip->pervasive + PERV_GATE_I2S(dev));
++	dmb();
++	val = readl(chip->pervasive + PERV_GATE_I2S(dev));
++	writel(val | 1U, chip->pervasive + PERV_GATE_I2S(dev));
++	dmb();
++
++	val = readl(chip->pervasive + PERV_RST_I2S(dev));
++	writel(val & ~1U, chip->pervasive + PERV_RST_I2S(dev));
++	dsb();
++}
++
++static void vita_aclkgen_set_rate(struct vita_audio *chip, unsigned int rate)
++{
++	u32 val0, val1, cur, retrig, new_en;
++
++	if (rate == 44100) {
++		val0 = 0x0029022EU;
++		val1 = 0x006A022DU;
++	} else {
++		val0 = 0x00010200U;
++		val1 = 0x00010200U;
++	}
++
++	writel(val0, chip->aclkgen + 0x08);
++	writel(val1, chip->aclkgen + 0x0C);
++	writel(val0, chip->aclkgen + 0x10);
++	writel(val1, chip->aclkgen + 0x14);
++	writel(val0, chip->aclkgen + 0x18);
++	writel(val1, chip->aclkgen + 0x1C);
++
++	cur = readl(chip->aclkgen + 0x00);
++	retrig = cur & 0x7U;
++	if (retrig)
++		writel(retrig, chip->aclkgen + 0x100);
++	new_en = cur | 0x7U;
++	if (new_en != cur)
++		writel(new_en, chip->aclkgen + 0x00);
++	(void)readl(chip->aclkgen + 0x00);
++	dsb();
++}
++
++static void vita_i2s_slave_enable(struct vita_audio *chip,
++				  void __iomem *base, unsigned int perv_dev)
++{
++	vita_pervasive_i2s_enable(chip, perv_dev);
++	writel(0x00002810, base + 0x10);
++	writel(0x00000000, base + 0xF8);
++	writel(0x00000100, base + 0x04);
++	writel(0x00000001, base + 0x18);
++	writel(0x00000001, base + 0x24);
++	writel(0x00000002, base + 0x20);
++	writel(0x00000001, base + 0x04);
++	(void)readl(base + 0x24);
++	mb();
++}
++
++static void vita_i2s_hw_init(struct vita_audio *chip)
++{
++	u32 val;
++
++	writel(0x00010000, chip->pervasive + PERV_BASECLK_AUDIO_70);
++	writel(0x00000001, chip->pervasive + PERV_BASECLK_AUDIO_210);
++	writel(0x00000001, chip->pervasive + PERV_MISC_AUDIO);
++	dmb();
++
++	val = readl(chip->pervasive + PERV_GATE_ACLK(0));
++	writel(val | 1U, chip->pervasive + PERV_GATE_ACLK(0));
++	val = readl(chip->pervasive + PERV_RST_ACLK(0));
++	writel(val & ~1U, chip->pervasive + PERV_RST_ACLK(0));
++	dsb();
++
++	vita_aclkgen_set_rate(chip, 48000);
++	chip->active_rate = 48000;
++
++	/* Initialize I2S3 (clock/master) and I2S7 (playback TX FIFO) */
++	vita_pervasive_i2s_enable(chip, 3);
++	writel(0x00002810, chip->i2s3 + 0x10);
++	writel(0x00000000, chip->i2s3 + 0xF8);
++	writel(0x00000100, chip->i2s3 + 0x04);
++	(void)readl(chip->i2s3 + 0x24);
++	mb();
++
++	vita_i2s_slave_enable(chip, chip->i2s7, 7);
++
++	/* Enable DMAC4 IRQ gate 0 */
++	writel(0x0000FFFF, chip->dmac4 + DMAC4_GATE0_MASK);
++	writel(0x00000000, chip->dmac4 + DMAC4_GATE1_MASK);
++	writel(0x00000000, chip->dmac4 + DMAC4_GATE2_MASK);
++	writel(0x00000000, chip->dmac4 + DMAC4_GATE3_MASK);
++	mb();
++}
++
++static void vita_hp_work_fn(struct work_struct *work)
++{
++	struct vita_audio *chip = container_of(work, struct vita_audio, hp_work);
++
++	mutex_lock(&chip->codec_lock);
++	vita_codec_apply_route(chip);
++	mutex_unlock(&chip->codec_lock);
++}
++
++static int vita_hp_notifier_cb(struct notifier_block *nb,
++			       unsigned long event, void *data)
++{
++	struct vita_audio *chip = container_of(nb, struct vita_audio, hp_nb);
++
++	(void)event;
++	(void)data;
++	schedule_work(&chip->hp_work);
++	return NOTIFY_OK;
++}
++
++static inline struct vita_audio_stream *vita_substream_stream(
++	struct vita_audio *chip, struct snd_pcm_substream *substream)
++{
++	return (substream->stream == SNDRV_PCM_STREAM_CAPTURE) ?
++	       &chip->cap : &chip->pb;
++}
++
++static const struct snd_pcm_hardware vita_pcm_hw = {
++	.info = SNDRV_PCM_INFO_MMAP |
++		SNDRV_PCM_INFO_MMAP_VALID |
++		SNDRV_PCM_INFO_INTERLEAVED |
++		SNDRV_PCM_INFO_BLOCK_TRANSFER,
++	.formats = SNDRV_PCM_FMTBIT_S16_LE,
++	.rates = SNDRV_PCM_RATE_44100 | SNDRV_PCM_RATE_48000,
++	.rate_min = 44100,
++	.rate_max = 48000,
++	.channels_min = 2,
++	.channels_max = 2,
++	.buffer_bytes_max = VITA_MAX_BUF_BYTES,
++	.period_bytes_min = 1024,
++	.period_bytes_max = 16384,
++	.periods_min = 2,
++	.periods_max = VITA_MAX_PERIODS,
++};
++
++static int vita_pcm_open(struct snd_pcm_substream *substream)
++{
++	struct vita_audio *chip = snd_pcm_substream_chip(substream);
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	struct vita_audio_stream *s = vita_substream_stream(chip, substream);
++
++	runtime->hw = vita_pcm_hw;
++	snd_pcm_hw_constraint_step(runtime, 0,
++				   SNDRV_PCM_HW_PARAM_PERIOD_BYTES, 128);
++	s->substream = substream;
++
++	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
++		mutex_lock(&chip->codec_lock);
++		chip->capture_active = true;
++		vita_codec_apply_capture(chip);
++		mutex_unlock(&chip->codec_lock);
++	}
++
++	return 0;
++}
++
++static int vita_pcm_close(struct snd_pcm_substream *substream)
++{
++	struct vita_audio *chip = snd_pcm_substream_chip(substream);
++	struct vita_audio_stream *s = vita_substream_stream(chip, substream);
++
++	s->substream = NULL;
++
++	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
++		mutex_lock(&chip->codec_lock);
++		chip->capture_active = false;
++		vita_codec_apply_capture(chip);
++		mutex_unlock(&chip->codec_lock);
++	}
++
++	return 0;
++}
++
++static int vita_pcm_prepare(struct snd_pcm_substream *substream)
++{
++	struct vita_audio *chip = snd_pcm_substream_chip(substream);
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	struct vita_audio_stream *s = vita_substream_stream(chip, substream);
++	bool is_cap = (substream->stream == SNDRV_PCM_STREAM_CAPTURE);
++	unsigned int period_bytes = frames_to_bytes(runtime, runtime->period_size);
++	unsigned int periods = runtime->periods;
++	unsigned int i;
++	int ret;
++
++	if (periods > VITA_MAX_PERIODS || periods < 2)
++		return -EINVAL;
++
++	if ((!chip->pb.running && !chip->cap.running) ||
++	    chip->active_rate != runtime->rate) {
++		ret = vita_syscon_audio_clk_set(runtime->rate, true);
++		if (ret)
++			return ret;
++		vita_aclkgen_set_rate(chip, runtime->rate);
++		chip->active_rate = runtime->rate;
++	}
++
++	if (is_cap)
++		vita_i2s_slave_enable(chip, chip->i2s1, 1);
++	else
++		vita_i2s_slave_enable(chip, chip->i2s7, 7);
++
++	s->num_periods = periods;
++	s->period_bytes = period_bytes;
++	s->period_idx = 0;
++
++	for (i = 0; i < periods; i++) {
++		struct vita_dmac4_desc *d = &s->descs[i];
++		unsigned int next_idx = (i + 1) % periods;
++		u32 buf_addr = (u32)(runtime->dma_addr + i * period_bytes);
++
++		if (is_cap) {
++			d->src = I2S1_FIFO_PHYS;
++			d->dst = buf_addr;
++			d->size_flags = period_bytes | VITA_DMAC_SIZE_FLAGS_RX;
++			d->ctrl = VITA_DMAC_CTRL_CAP;
++			d->burst = VITA_DMAC_BURST_RX;
++		} else {
++			d->src = buf_addr;
++			d->dst = I2S7_FIFO_PHYS;
++			d->size_flags = period_bytes | VITA_DMAC_SIZE_FLAGS_TX;
++			d->ctrl = VITA_DMAC_CTRL_PB;
++			d->burst = VITA_DMAC_BURST_TX;
++		}
++		d->res0 = 0;
++		d->res1 = 0;
++		d->next = ((u32)(s->desc_dma + next_idx * sizeof(*d))) |
++			  VITA_DMAC_DESC_VALID;
++	}
++	wmb();
++
++	return 0;
++}
++
++static void vita_dmac4_stop(struct vita_audio *chip, struct vita_audio_stream *s)
++{
++	unsigned int ch = s->dmac_ch;
++	unsigned int i;
++	int timeout;
++
++	for (i = 0; i < s->num_periods; i++)
++		s->descs[i].next = VITA_DMAC_DESC_END;
++	wmb();
++
++	writel(0, chip->dmac4 + DMAC4_CH_REG(ch, DMAC4_OFF_ABORT));
++	dsb();
++
++	for (timeout = 0; timeout < 5000; timeout++) {
++		if ((readl(chip->dmac4 + DMAC4_CH_REG(ch, DMAC4_OFF_STATUS)) & 1U) == 0)
++			break;
++		udelay(1);
++	}
++
++	writel(readl(chip->dmac4 + DMAC4_CH_REG(ch, DMAC4_OFF_IRQ_STATUS)),
++	       chip->dmac4 + DMAC4_CH_REG(ch, DMAC4_OFF_IRQ_STATUS));
++}
++
++static int vita_pcm_trigger(struct snd_pcm_substream *substream, int cmd)
++{
++	struct vita_audio *chip = snd_pcm_substream_chip(substream);
++	struct vita_audio_stream *s = vita_substream_stream(chip, substream);
++	unsigned int ch = s->dmac_ch;
++	unsigned long flags;
++	int ret = 0;
++
++	spin_lock_irqsave(&chip->lock, flags);
++
++	switch (cmd) {
++	case SNDRV_PCM_TRIGGER_START:
++	case SNDRV_PCM_TRIGGER_RESUME:
++		s->period_idx = 0;
++		s->running = true;
++		writel(readl(chip->dmac4 + DMAC4_CH_REG(ch, DMAC4_OFF_IRQ_STATUS)),
++		       chip->dmac4 + DMAC4_CH_REG(ch, DMAC4_OFF_IRQ_STATUS));
++		writel(VITA_DMAC_IRQ_MASK,
++		       chip->dmac4 + DMAC4_CH_REG(ch, DMAC4_OFF_MODE));
++		wmb();
++		writel(((u32)s->desc_dma) | VITA_DMAC_DESC_VALID,
++		       chip->dmac4 + DMAC4_CH_REG(ch, DMAC4_OFF_DESC));
++		dsb();
++		dev_dbg(chip->dev, "trigger start ch=%u periods=%u bytes=%u\n",
++			ch, s->num_periods, s->period_bytes);
++		break;
++
++	case SNDRV_PCM_TRIGGER_STOP:
++	case SNDRV_PCM_TRIGGER_SUSPEND:
++		s->running = false;
++		vita_dmac4_stop(chip, s);
++		dev_dbg(chip->dev, "trigger stop ch=%u\n", ch);
++		break;
++
++	default:
++		ret = -EINVAL;
++		break;
++	}
++
++	spin_unlock_irqrestore(&chip->lock, flags);
++	return ret;
++}
++
++static snd_pcm_uframes_t vita_pcm_pointer(struct snd_pcm_substream *substream)
++{
++	struct vita_audio *chip = snd_pcm_substream_chip(substream);
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	struct vita_audio_stream *s = vita_substream_stream(chip, substream);
++	bool is_cap = (substream->stream == SNDRV_PCM_STREAM_CAPTURE);
++	u32 base = (u32)runtime->dma_addr;
++	u32 buf_bytes = s->num_periods * s->period_bytes;
++	u32 cur;
++
++	cur = readl(chip->dmac4 + DMAC4_CH_REG(s->dmac_ch,
++		    is_cap ? DMAC4_OFF_CUR_DST : DMAC4_OFF_CUR_SRC));
++	if (buf_bytes > 0 && cur >= base && cur < base + buf_bytes)
++		return bytes_to_frames(runtime, cur - base);
++
++	return bytes_to_frames(runtime, s->period_idx * s->period_bytes);
++}
++
++static const struct snd_pcm_ops vita_pcm_ops = {
++	.open = vita_pcm_open,
++	.close = vita_pcm_close,
++	.prepare = vita_pcm_prepare,
++	.trigger = vita_pcm_trigger,
++	.pointer = vita_pcm_pointer,
++};
++
++static irqreturn_t vita_audio_irq(int irq, void *dev_id)
++{
++	struct vita_audio *chip = dev_id;
++	struct snd_pcm_substream *pb_sub = NULL, *cap_sub = NULL;
++	unsigned long flags;
++	u32 pb_st, cap_st, gate;
++
++	gate = readl(chip->dmac4 + DMAC4_GATE0_STATUS);
++	pb_st = readl(chip->dmac4 + DMAC4_CH_REG(DMAC4_PB_CH, DMAC4_OFF_IRQ_STATUS));
++	cap_st = readl(chip->dmac4 + DMAC4_CH_REG(DMAC4_CAP_CH, DMAC4_OFF_IRQ_STATUS));
++
++	if (!pb_st && !cap_st &&
++	    !(gate & (BIT(DMAC4_PB_CH) | BIT(DMAC4_CAP_CH))))
++		return IRQ_NONE;
++
++	if (pb_st) {
++		writel(pb_st, chip->dmac4 + DMAC4_CH_REG(DMAC4_PB_CH, DMAC4_OFF_IRQ_STATUS));
++		dsb();
++	}
++	if (cap_st) {
++		writel(cap_st, chip->dmac4 + DMAC4_CH_REG(DMAC4_CAP_CH, DMAC4_OFF_IRQ_STATUS));
++		dsb();
++	}
++
++	spin_lock_irqsave(&chip->lock, flags);
++	if (pb_st && chip->pb.running && chip->pb.substream && chip->pb.num_periods > 0) {
++		chip->pb.period_idx = (chip->pb.period_idx + 1) % chip->pb.num_periods;
++		pb_sub = chip->pb.substream;
++	}
++	if (cap_st && chip->cap.running && chip->cap.substream && chip->cap.num_periods > 0) {
++		chip->cap.period_idx = (chip->cap.period_idx + 1) % chip->cap.num_periods;
++		cap_sub = chip->cap.substream;
++	}
++	spin_unlock_irqrestore(&chip->lock, flags);
++
++	if (pb_sub)
++		snd_pcm_period_elapsed(pb_sub);
++	if (cap_sub)
++		snd_pcm_period_elapsed(cap_sub);
++
++	return IRQ_HANDLED;
++}
++
++/* ALSA mixer controls */
++static int vita_vol_info(struct snd_kcontrol *kcontrol,
++			 struct snd_ctl_elem_info *uinfo)
++{
++	unsigned long id = kcontrol->private_value;
++
++	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
++	uinfo->count = 1;
++	uinfo->value.integer.min = 0;
++	uinfo->value.integer.max = (id == 1) ? 63 : 70;
++	return 0;
++}
++
++static int vita_vol_get(struct snd_kcontrol *kcontrol,
++			struct snd_ctl_elem_value *ucontrol)
++{
++	struct vita_audio *chip = snd_kcontrol_chip(kcontrol);
++	unsigned long id = kcontrol->private_value;
++
++	mutex_lock(&chip->codec_lock);
++	ucontrol->value.integer.value[0] =
++		(id == 1) ? chip->capture_vol : chip->master_vol;
++	mutex_unlock(&chip->codec_lock);
++	return 0;
++}
++
++static int vita_vol_put(struct snd_kcontrol *kcontrol,
++			struct snd_ctl_elem_value *ucontrol)
++{
++	struct vita_audio *chip = snd_kcontrol_chip(kcontrol);
++	unsigned long id = kcontrol->private_value;
++	long max_val = (id == 1) ? 63 : 70;
++	long val = ucontrol->value.integer.value[0];
++	int changed = 0;
++
++	if (val < 0)
++		val = 0;
++	if (val > max_val)
++		val = max_val;
++
++	mutex_lock(&chip->codec_lock);
++	if (id == 1) {
++		if (chip->capture_vol != (u8)val) {
++			chip->capture_vol = (u8)val;
++			vita_codec_apply_capture(chip);
++			changed = 1;
++		}
++	} else {
++		if (chip->master_vol != (u8)val) {
++			chip->master_vol = (u8)val;
++			vita_codec_apply_route(chip);
++			changed = 1;
++		}
++	}
++	mutex_unlock(&chip->codec_lock);
++	return changed;
++}
++
++static int vita_sw_info(struct snd_kcontrol *kcontrol,
++			struct snd_ctl_elem_info *uinfo)
++{
++	uinfo->type = SNDRV_CTL_ELEM_TYPE_BOOLEAN;
++	uinfo->count = 1;
++	uinfo->value.integer.min = 0;
++	uinfo->value.integer.max = 1;
++	return 0;
++}
++
++static int vita_sw_get(struct snd_kcontrol *kcontrol,
++		       struct snd_ctl_elem_value *ucontrol)
++{
++	struct vita_audio *chip = snd_kcontrol_chip(kcontrol);
++	unsigned long id = kcontrol->private_value;
++	bool val = false;
++
++	mutex_lock(&chip->codec_lock);
++	switch (id) {
++	case 0:
++		val = !chip->master_mute;
++		break;
++	case 1:
++		val = chip->spk_enable;
++		break;
++	case 2:
++		val = chip->hp_enable;
++		break;
++	case 3:
++		val = chip->auto_jack;
++		break;
++	case 4:
++		val = !chip->capture_mute;
++		break;
++	}
++	ucontrol->value.integer.value[0] = val ? 1 : 0;
++	mutex_unlock(&chip->codec_lock);
++	return 0;
++}
++
++static int vita_sw_put(struct snd_kcontrol *kcontrol,
++		       struct snd_ctl_elem_value *ucontrol)
++{
++	struct vita_audio *chip = snd_kcontrol_chip(kcontrol);
++	unsigned long id = kcontrol->private_value;
++	bool val = !!ucontrol->value.integer.value[0];
++	int changed = 0;
++
++	mutex_lock(&chip->codec_lock);
++	switch (id) {
++	case 0:
++		if (chip->master_mute == val) {
++			chip->master_mute = !val;
++			changed = 1;
++		}
++		break;
++	case 1:
++		if (chip->spk_enable != val) {
++			chip->spk_enable = val;
++			changed = 1;
++		}
++		break;
++	case 2:
++		if (chip->hp_enable != val) {
++			chip->hp_enable = val;
++			changed = 1;
++		}
++		break;
++	case 3:
++		if (chip->auto_jack != val) {
++			chip->auto_jack = val;
++			changed = 1;
++		}
++		break;
++	case 4:
++		if (chip->capture_mute == val) {
++			chip->capture_mute = !val;
++			vita_codec_apply_capture(chip);
++			changed = 1;
++		}
++		break;
++	}
++	if (changed && id != 4)
++		vita_codec_apply_route(chip);
++	mutex_unlock(&chip->codec_lock);
++	return changed;
++}
++
++static const struct snd_kcontrol_new vita_audio_controls[] = {
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "Master Playback Volume",
++		.access = SNDRV_CTL_ELEM_ACCESS_READWRITE |
++			  SNDRV_CTL_ELEM_ACCESS_TLV_READ,
++		.info = vita_vol_info,
++		.get = vita_vol_get,
++		.put = vita_vol_put,
++		.private_value = 0,
++		.tlv.p = vita_master_tlv,
++	},
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "Master Playback Switch",
++		.info = vita_sw_info,
++		.get = vita_sw_get,
++		.put = vita_sw_put,
++		.private_value = 0,
++	},
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "Speaker Playback Switch",
++		.info = vita_sw_info,
++		.get = vita_sw_get,
++		.put = vita_sw_put,
++		.private_value = 1,
++	},
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "Headphone Playback Switch",
++		.info = vita_sw_info,
++		.get = vita_sw_get,
++		.put = vita_sw_put,
++		.private_value = 2,
++	},
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "Auto Jack Route",
++		.info = vita_sw_info,
++		.get = vita_sw_get,
++		.put = vita_sw_put,
++		.private_value = 3,
++	},
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "Capture Volume",
++		.access = SNDRV_CTL_ELEM_ACCESS_READWRITE |
++			  SNDRV_CTL_ELEM_ACCESS_TLV_READ,
++		.info = vita_vol_info,
++		.get = vita_vol_get,
++		.put = vita_vol_put,
++		.private_value = 1,
++		.tlv.p = vita_capture_tlv,
++	},
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "Capture Switch",
++		.info = vita_sw_info,
++		.get = vita_sw_get,
++		.put = vita_sw_put,
++		.private_value = 4,
++	},
++};
++
++static int vita_audio_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct device_node *i2c_np;
++	struct i2c_adapter *adap;
++	struct snd_card *card;
++	struct vita_audio *chip;
++	struct resource *res;
++	unsigned int i;
++	int ret;
++
++	i2c_np = of_parse_phandle(dev->of_node, "vita,codec-i2c", 0);
++	if (!i2c_np)
++		return dev_err_probe(dev, -ENODEV, "missing vita,codec-i2c\n");
++
++	adap = of_find_i2c_adapter_by_node(i2c_np);
++	of_node_put(i2c_np);
++	if (!adap)
++		return -EPROBE_DEFER;
++
++	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
++	if (ret) {
++		i2c_put_adapter(adap);
++		return ret;
++	}
++
++	ret = snd_card_new(dev, SNDRV_DEFAULT_IDX1, "VitaAudio", THIS_MODULE,
++			   sizeof(*chip), &card);
++	if (ret < 0) {
++		i2c_put_adapter(adap);
++		return ret;
++	}
++
++	chip = card->private_data;
++	chip->dev = dev;
++	chip->card = card;
++	chip->i2c_adap = adap;
++	spin_lock_init(&chip->lock);
++	mutex_init(&chip->codec_lock);
++	INIT_WORK(&chip->hp_work, vita_hp_work_fn);
++	chip->hp_nb.notifier_call = vita_hp_notifier_cb;
++
++	chip->dmac4 = devm_platform_ioremap_resource_byname(pdev, "dmac4");
++	if (IS_ERR(chip->dmac4)) {
++		ret = PTR_ERR(chip->dmac4);
++		goto err_card;
++	}
++	chip->i2s0 = devm_platform_ioremap_resource_byname(pdev, "i2s0");
++	if (IS_ERR(chip->i2s0)) {
++		ret = PTR_ERR(chip->i2s0);
++		goto err_card;
++	}
++	chip->i2s1 = devm_platform_ioremap_resource_byname(pdev, "i2s1");
++	if (IS_ERR(chip->i2s1)) {
++		ret = PTR_ERR(chip->i2s1);
++		goto err_card;
++	}
++	chip->i2s2 = devm_platform_ioremap_resource_byname(pdev, "i2s2");
++	if (IS_ERR(chip->i2s2)) {
++		ret = PTR_ERR(chip->i2s2);
++		goto err_card;
++	}
++	chip->i2s3 = devm_platform_ioremap_resource_byname(pdev, "i2s3");
++	if (IS_ERR(chip->i2s3)) {
++		ret = PTR_ERR(chip->i2s3);
++		goto err_card;
++	}
++	chip->i2s7 = devm_platform_ioremap_resource_byname(pdev, "i2s7");
++	if (IS_ERR(chip->i2s7)) {
++		ret = PTR_ERR(chip->i2s7);
++		goto err_card;
++	}
++	chip->aclkgen = devm_platform_ioremap_resource_byname(pdev, "aclkgen");
++	if (IS_ERR(chip->aclkgen)) {
++		ret = PTR_ERR(chip->aclkgen);
++		goto err_card;
++	}
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "pervasive");
++	if (!res) {
++		ret = -EINVAL;
++		goto err_card;
++	}
++	chip->pervasive = devm_ioremap(dev, res->start, resource_size(res));
++	if (!chip->pervasive) {
++		ret = -ENOMEM;
++		goto err_card;
++	}
++
++	chip->irq = platform_get_irq(pdev, 0);
++	if (chip->irq < 0) {
++		ret = chip->irq;
++		goto err_card;
++	}
++
++	chip->descs = dma_alloc_coherent(dev, PAGE_SIZE,
++					 &chip->desc_dma, GFP_KERNEL);
++	if (!chip->descs) {
++		ret = -ENOMEM;
++		goto err_card;
++	}
++
++	chip->pb.descs = chip->descs;
++	chip->pb.desc_dma = chip->desc_dma;
++	chip->pb.dmac_ch = DMAC4_PB_CH;
++
++	chip->cap.descs = chip->descs + VITA_MAX_PERIODS;
++	chip->cap.desc_dma = chip->desc_dma + VITA_MAX_PERIODS * sizeof(*chip->descs);
++	chip->cap.dmac_ch = DMAC4_CAP_CH;
++
++	/* Ensure vita-syscon clockgen and I2S clocks are active before WM1803E init */
++	ret = vita_syscon_audio_clk_set(48000, true);
++	if (ret == -ENODEV) {
++		ret = -EPROBE_DEFER;
++		goto err_dma;
++	}
++	if (ret)
++		goto err_dma;
++
++	vita_i2s_hw_init(chip);
++
++	ret = vita_codec_init(chip);
++	if (ret) {
++		dev_err(dev, "WM1803E codec init failed: %d\n", ret);
++		goto err_dma;
++	}
++
++	ret = devm_request_irq(dev, chip->irq, vita_audio_irq, IRQF_SHARED,
++			       DRIVER_NAME, chip);
++	if (ret) {
++		dev_err(dev, "failed to request IRQ %d: %d\n", chip->irq, ret);
++		goto err_dma;
++	}
++
++	strscpy(card->driver, DRIVER_NAME, sizeof(card->driver));
++	strscpy(card->shortname, "PS Vita Audio", sizeof(card->shortname));
++	strscpy(card->longname, "PlayStation Vita WM1803E + Kermit I2S",
++		sizeof(card->longname));
++
++	ret = snd_pcm_new(card, "Vita I2S", 0, 1, 1, &chip->pcm);
++	if (ret < 0)
++		goto err_dma;
++
++	chip->pcm->private_data = chip;
++	strscpy(chip->pcm->name, "Vita I2S Audio", sizeof(chip->pcm->name));
++	snd_pcm_set_ops(chip->pcm, SNDRV_PCM_STREAM_PLAYBACK, &vita_pcm_ops);
++	snd_pcm_set_ops(chip->pcm, SNDRV_PCM_STREAM_CAPTURE, &vita_pcm_ops);
++
++	snd_pcm_set_managed_buffer_all(chip->pcm, SNDRV_DMA_TYPE_DEV, dev,
++				       VITA_MAX_BUF_BYTES, VITA_MAX_BUF_BYTES);
++
++	for (i = 0; i < ARRAY_SIZE(vita_audio_controls); i++) {
++		ret = snd_ctl_add(card, snd_ctl_new1(&vita_audio_controls[i], chip));
++		if (ret < 0)
++			goto err_dma;
++	}
++
++	ret = snd_jack_new(card, "Headphone", SND_JACK_HEADPHONE,
++			   &chip->hp_jack, true, false);
++	if (ret < 0)
++		goto err_dma;
++
++	snd_jack_report(chip->hp_jack,
++			vita_syscon_headphone_is_plugged() ? SND_JACK_HEADPHONE : 0);
++
++	ret = snd_card_register(card);
++	if (ret < 0)
++		goto err_dma;
++
++	vita_syscon_headphone_register_notifier(&chip->hp_nb);
++	platform_set_drvdata(pdev, chip);
++
++	dev_info(dev, "registered VitaAudio (WM1803E + Kermit I2S7/I2S1, IRQ %d, headphone=%s)\n",
++		 chip->irq,
++		 vita_syscon_headphone_is_plugged() ? "plugged" : "unplugged");
++	return 0;
++
++err_dma:
++	dma_free_coherent(dev, PAGE_SIZE, chip->descs, chip->desc_dma);
++err_card:
++	snd_card_free(card);
++	i2c_put_adapter(adap);
++	return ret;
++}
++
++static void vita_audio_remove(struct platform_device *pdev)
++{
++	struct vita_audio *chip = platform_get_drvdata(pdev);
++
++	vita_syscon_headphone_unregister_notifier(&chip->hp_nb);
++	cancel_work_sync(&chip->hp_work);
++	vita_syscon_audio_clk_set(48000, false);
++	snd_card_free(chip->card);
++	dma_free_coherent(chip->dev, PAGE_SIZE, chip->descs, chip->desc_dma);
++	i2c_put_adapter(chip->i2c_adap);
++}
++
++static const struct of_device_id vita_audio_of_match[] = {
++	{ .compatible = "vita,audio" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, vita_audio_of_match);
++
++static struct platform_driver vita_audio_driver = {
++	.probe = vita_audio_probe,
++	.remove = vita_audio_remove,
++	.driver = {
++		.name = DRIVER_NAME,
++		.of_match_table = vita_audio_of_match,
++	},
++};
++
++module_platform_driver(vita_audio_driver);
++
++MODULE_AUTHOR("LinuxOnVita Contributors");
++MODULE_DESCRIPTION("PlayStation Vita native ALSA audio driver");
++MODULE_LICENSE("GPL");

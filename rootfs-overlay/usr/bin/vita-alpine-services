@@ -204,12 +204,30 @@ DBUS_EOF
         done
     fi
 
+    for _p in $(pidof udevd 2>/dev/null); do
+        if [ "$(readlink "/proc/${_p}/root" 2>/dev/null)" = "/" ]; then
+            kill "${_p}" 2>/dev/null || true
+        fi
+    done
+
     if [ -x "${TARGET}/sbin/udevd" ]; then
         mkdir -p "${TARGET}/run/udev"
-        pidof udevd >/dev/null 2>&1 || chroot "${TARGET}" /sbin/udevd --daemon 2>/dev/null || true
+        _c_udev=0
+        for _p in $(pidof udevd 2>/dev/null); do
+            if [ "$(readlink "/proc/${_p}/root" 2>/dev/null)" = "${TARGET}" ]; then
+                _c_udev=1
+                break
+            fi
+        done
+        if [ "$_c_udev" -eq 0 ]; then
+            chroot "${TARGET}" /sbin/udevd --daemon 2>/dev/null || true
+        fi
+        chroot "${TARGET}" /bin/udevadm trigger --subsystem-match=input --action=add >/dev/null 2>&1 || true
         chroot "${TARGET}" /bin/udevadm trigger --subsystem-match=net --action=add >/dev/null 2>&1 || true
         chroot "${TARGET}" /bin/udevadm trigger --subsystem-match=bluetooth --action=add >/dev/null 2>&1 || true
+        chroot "${TARGET}" /bin/udevadm trigger --subsystem-match=sound --action=add >/dev/null 2>&1 || true
         chroot "${TARGET}" /bin/udevadm settle --timeout=3 >/dev/null 2>&1 || true
+        chmod 0666 /dev/snd/* /dev/input/event* /dev/dri/* /dev/fb0 2>/dev/null || true
     fi
 
     if [ "$HAS_NM" -eq 1 ]; then

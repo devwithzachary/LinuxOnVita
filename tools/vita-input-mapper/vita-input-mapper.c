@@ -34,10 +34,12 @@
 #include <linux/uinput.h>
 #include <poll.h>
 #include <signal.h>
+#include <sound/asound.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
@@ -194,6 +196,34 @@ static void spawn_command(const char *cmd) {
     execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
     _exit(127);
   }
+}
+
+static void step_alsa_master_volume(int delta) {
+  int fd = open("/dev/snd/controlC0", O_RDWR);
+  if (fd < 0)
+    return;
+
+  struct snd_ctl_elem_info info;
+  memset(&info, 0, sizeof(info));
+  info.id.iface = SNDRV_CTL_ELEM_IFACE_MIXER;
+  snprintf((char *)info.id.name, sizeof(info.id.name), "Master Playback Volume");
+
+  if (ioctl(fd, SNDRV_CTL_IOCTL_ELEM_INFO, &info) == 0 &&
+      info.type == SNDRV_CTL_ELEM_TYPE_INTEGER) {
+    struct snd_ctl_elem_value val;
+    memset(&val, 0, sizeof(val));
+    val.id = info.id;
+    if (ioctl(fd, SNDRV_CTL_IOCTL_ELEM_READ, &val) == 0) {
+      long v = val.value.integer.value[0] + delta;
+      if (v < info.value.integer.min)
+        v = info.value.integer.min;
+      if (v > info.value.integer.max)
+        v = info.value.integer.max;
+      val.value.integer.value[0] = v;
+      ioctl(fd, SNDRV_CTL_IOCTL_ELEM_WRITE, &val);
+    }
+  }
+  close(fd);
 }
 
 static void toggle_fbkeyboard(void) {
@@ -417,6 +447,8 @@ int main(int argc, char **argv) {
   int hscroll_accum = 0;
   double subpixel_accum_x = 0.0;
   double subpixel_accum_y = 0.0;
+  int ps_held = 0;
+  int ps_chord_used = 0;
 
   struct pollfd pfd;
   pfd.fd = buttons_fd;
@@ -473,6 +505,8 @@ int main(int argc, char **argv) {
       hscroll_accum = 0;
       subpixel_accum_x = 0.0;
       subpixel_accum_y = 0.0;
+      ps_held = 0;
+      ps_chord_used = 0;
       last_tick_ms = monotonic_ms();
       continue;
     }
@@ -511,14 +545,40 @@ int main(int argc, char **argv) {
         } else if (ev.type == EV_KEY) {
           int press = ev.value; // 1 = press, 0 = release, 2 = repeat
 
-          if (yield_active) {
-            if (ev.code == BTN_MODE && press == 1) {
-              toggle_fbkeyboard();
-            } else if (ev.code == KEY_VOLUMEUP && press == 1) {
-              spawn_command("/usr/bin/vita-brightness up >/dev/null 2>&1");
-            } else if (ev.code == KEY_VOLUMEDOWN && press == 1) {
-              spawn_command("/usr/bin/vita-brightness down >/dev/null 2>&1");
+          if (ev.code == BTN_MODE) {
+            if (press == 1) {
+              ps_held = 1;
+              ps_chord_used = 0;
+            } else if (press == 0) {
+              if (ps_held && !ps_chord_used) {
+                toggle_fbkeyboard();
+              }
+              ps_held = 0;
+              ps_chord_used = 0;
             }
+            continue;
+          }
+
+          if (ev.code == KEY_VOLUMEUP || ev.code == KEY_VOLUMEDOWN) {
+            if (ps_held) {
+              if (press == 1 || press == 2) {
+                ps_chord_used = 1;
+                spawn_command(ev.code == KEY_VOLUMEUP
+                                  ? "/usr/bin/vita-brightness up >/dev/null 2>&1"
+                                  : "/usr/bin/vita-brightness down >/dev/null 2>&1");
+              }
+            } else if (g_mode_desktop) {
+              emit_key(uinput_fd, ev.code, press);
+            } else {
+              if (press == 1 || press == 2) {
+                step_alsa_master_volume(ev.code == KEY_VOLUMEUP ? 4 : -4);
+              }
+              emit_key(uinput_fd, ev.code, press);
+            }
+            continue;
+          }
+
+          if (yield_active) {
             continue;
           }
 
@@ -548,23 +608,6 @@ int main(int argc, char **argv) {
               break;
             case BTN_SELECT: // Select -> Escape
               emit_key(uinput_fd, KEY_ESC, press);
-              break;
-            case BTN_MODE: // PS Button -> Toggle fbkeyboard
-              if (press == 1) {
-                toggle_fbkeyboard();
-              }
-              break;
-            case KEY_VOLUMEUP: // Volume Up -> Step Display Brightness +10%
-              if (press == 1) {
-                spawn_command("/usr/bin/vita-brightness up >/dev/null 2>&1");
-              }
-              emit_key(uinput_fd, KEY_VOLUMEUP, press);
-              break;
-            case KEY_VOLUMEDOWN: // Volume Down -> Step Display Brightness -10%
-              if (press == 1) {
-                spawn_command("/usr/bin/vita-brightness down >/dev/null 2>&1");
-              }
-              emit_key(uinput_fd, KEY_VOLUMEDOWN, press);
               break;
             case BTN_DPAD_UP:
               emit_key(uinput_fd, KEY_UP, press);
@@ -610,23 +653,6 @@ int main(int argc, char **argv) {
               break;
             case BTN_SELECT: // Select -> Escape
               emit_key(uinput_fd, KEY_ESC, press);
-              break;
-            case BTN_MODE: // PS Button -> Toggle fbkeyboard
-              if (press == 1) {
-                toggle_fbkeyboard();
-              }
-              break;
-            case KEY_VOLUMEUP: // Volume Up -> Step Display Brightness +10%
-              if (press == 1) {
-                spawn_command("/usr/bin/vita-brightness up >/dev/null 2>&1");
-              }
-              emit_key(uinput_fd, KEY_VOLUMEUP, press);
-              break;
-            case KEY_VOLUMEDOWN: // Volume Down -> Step Display Brightness -10%
-              if (press == 1) {
-                spawn_command("/usr/bin/vita-brightness down >/dev/null 2>&1");
-              }
-              emit_key(uinput_fd, KEY_VOLUMEDOWN, press);
               break;
             case BTN_TL: // L Trigger -> Ctrl+C
               if (press == 1) {

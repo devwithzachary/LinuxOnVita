@@ -897,6 +897,12 @@ write_xfce_user_config() {
     <property name="MonospaceFontName" type="string" value="DejaVu Sans Mono 10"/>
     <property name="CursorThemeSize" type="int" value="24"/>
     <property name="DecorationLayout" type="string" value="menu:minimize,maximize,close"/>
+    <property name="plugin-7" type="string" value="pulseaudio">
+      <property name="enable-keyboard-shortcuts" type="bool" value="true"/>
+      <property name="enable-wnck" type="bool" value="false"/>
+      <property name="mixer-command" type="string" value="pavucontrol"/>
+      <property name="show-notifications" type="bool" value="true"/>
+    </property>
   </property>
 </channel>
 EOF
@@ -914,6 +920,12 @@ EOF
     <property name="box_resize" type="bool" value="false"/>
     <property name="snap_to_border" type="bool" value="true"/>
     <property name="snap_to_windows" type="bool" value="true"/>
+    <property name="plugin-7" type="string" value="pulseaudio">
+      <property name="enable-keyboard-shortcuts" type="bool" value="true"/>
+      <property name="enable-wnck" type="bool" value="false"/>
+      <property name="mixer-command" type="string" value="pavucontrol"/>
+      <property name="show-notifications" type="bool" value="true"/>
+    </property>
   </property>
 </channel>
 EOF
@@ -936,6 +948,7 @@ EOF
         <value type="int" value="2"/>
         <value type="int" value="3"/>
         <value type="int" value="4"/>
+        <value type="int" value="7"/>
         <value type="int" value="5"/>
         <value type="int" value="6"/>
       </property>
@@ -975,6 +988,12 @@ EOF
         <value type="string" value="+logout"/>
       </property>
     </property>
+    <property name="plugin-7" type="string" value="pulseaudio">
+      <property name="enable-keyboard-shortcuts" type="bool" value="true"/>
+      <property name="enable-wnck" type="bool" value="false"/>
+      <property name="mixer-command" type="string" value="pavucontrol"/>
+      <property name="show-notifications" type="bool" value="true"/>
+    </property>
   </property>
 </channel>
 EOF
@@ -1005,6 +1024,12 @@ EOF
       <property name="show-trash" type="bool" value="false"/>
       <property name="show-home" type="bool" value="true"/>
     </property>
+    <property name="plugin-7" type="string" value="pulseaudio">
+      <property name="enable-keyboard-shortcuts" type="bool" value="true"/>
+      <property name="enable-wnck" type="bool" value="false"/>
+      <property name="mixer-command" type="string" value="pavucontrol"/>
+      <property name="show-notifications" type="bool" value="true"/>
+    </property>
   </property>
 </channel>
 EOF
@@ -1017,6 +1042,12 @@ EOF
       <property name="override" type="bool" value="true"/>
       <property name="Super_L" type="string" value="xfce4-popup-whiskermenu"/>
       <property name="&lt;Primary&gt;&lt;Alt&gt;t" type="string" value="xfce4-terminal"/>
+    </property>
+    <property name="plugin-7" type="string" value="pulseaudio">
+      <property name="enable-keyboard-shortcuts" type="bool" value="true"/>
+      <property name="enable-wnck" type="bool" value="false"/>
+      <property name="mixer-command" type="string" value="pavucontrol"/>
+      <property name="show-notifications" type="bool" value="true"/>
     </property>
   </property>
 </channel>
@@ -1199,6 +1230,7 @@ configure_xfce() {
     if [ -d /usr/share/alpine/themes/Vita-Cobalt-MD3 ]; then
         rm -rf "${TARGET}/usr/share/themes/Vita-Cobalt-MD3"
         cp -a /usr/share/alpine/themes/Vita-Cobalt-MD3 "${TARGET}/usr/share/themes/Vita-Cobalt-MD3"
+        rm -f "${TARGET}/usr/share/themes/Vita-Cobalt-MD3/xfwm4/"*.png
     fi
     if [ -f /usr/share/alpine/backgrounds/linuxonvita-md3.svg ]; then
         cp -f /usr/share/alpine/backgrounds/linuxonvita-md3.svg "${TARGET}/usr/share/backgrounds/linuxonvita-md3.svg"
@@ -1242,6 +1274,10 @@ EOF
         write_xfce_user_config "${hdir}/.config/xfce4" "${huser}:${huser}"
         write_desktop_shortcuts "${hdir}/Desktop" "${huser}:${huser}"
         cp -f "${TARGET}/root/.config/gtk-3.0/settings.ini" "${hdir}/.config/gtk-3.0/settings.ini"
+        chroot "${TARGET}" addgroup audio >/dev/null 2>&1 || true
+        chroot "${TARGET}" addgroup video >/dev/null 2>&1 || true
+        chroot "${TARGET}" adduser "${huser}" audio >/dev/null 2>&1 || true
+        chroot "${TARGET}" adduser "${huser}" video >/dev/null 2>&1 || true
         chroot "${TARGET}" chown -R "${huser}:${huser}" "/home/${huser}" 2>/dev/null || true
     done
 
@@ -1262,6 +1298,37 @@ export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
 [ -f /etc/profile.d/vita-gpu.sh ] && . /etc/profile.d/vita-gpu.sh
 [ -f /etc/profile.d/02-vita-3d.sh ] && . /etc/profile.d/02-vita-3d.sh
 
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-launch >/dev/null 2>&1; then
+    exec dbus-launch --exit-with-session "$0" "$@"
+fi
+
+if [ -n "${XDG_RUNTIME_DIR}" ]; then
+    mkdir -p "${XDG_RUNTIME_DIR}" 2>/dev/null || true
+    chmod 0700 "${XDG_RUNTIME_DIR}" 2>/dev/null || true
+fi
+
+if command -v pipewire >/dev/null 2>&1; then
+    pipewire >/tmp/vita-pipewire.log 2>&1 &
+    _pw_w=0
+    while [ "$_pw_w" -lt 20 ]; do
+        [ -S "${XDG_RUNTIME_DIR}/pipewire-0" ] && break
+        usleep 100000 2>/dev/null || sleep 1
+        _pw_w=$((_pw_w + 1))
+    done
+    if command -v wireplumber >/dev/null 2>&1; then
+        wireplumber >/tmp/vita-wireplumber.log 2>&1 &
+    fi
+    if command -v pipewire-pulse >/dev/null 2>&1; then
+        pipewire-pulse >/tmp/vita-pipewire-pulse.log 2>&1 &
+        _pp_w=0
+        while [ "$_pp_w" -lt 20 ]; do
+            [ -S "${XDG_RUNTIME_DIR}/pulse/native" ] && break
+            usleep 100000 2>/dev/null || sleep 1
+            _pp_w=$((_pp_w + 1))
+        done
+    fi
+fi
+
 cd "${HOME}" || cd /
 
 SHOW_WELCOME=true
@@ -1270,11 +1337,7 @@ if [ "${SHOW_WELCOME}" != "false" ] && [ -x /usr/bin/vita-desktop-welcome ]; the
     /usr/bin/vita-desktop-welcome &
 fi
 
-if command -v dbus-launch >/dev/null 2>&1; then
-    exec dbus-launch --exit-with-session startxfce4
-else
-    exec startxfce4
-fi
+exec startxfce4
 EOF
     chmod 0755 "${TARGET}/usr/local/bin/vita-xfce-session"
 
@@ -1361,6 +1424,20 @@ if [ -z "${SDL_JOYSTICK_DEVICE:-}" ] && [ -r /proc/bus/input/devices ]; then
 fi
 EOF
     chmod 644 "${TARGET}/etc/profile.d/02-vita-3d.sh"
+    cat << 'EOF' > "${TARGET}/etc/profile.d/03-vita-audio.sh"
+if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$(id -u)" ]; then
+    export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+fi
+EOF
+    chmod 644 "${TARGET}/etc/profile.d/03-vita-audio.sh"
+    mkdir -p "${TARGET}/etc/udev/rules.d"
+    rm -f "${TARGET}/etc/udev/rules.d/90-vita-audio.rules"
+    cat << 'EOF' > "${TARGET}/etc/udev/rules.d/90-vita-devices.rules"
+SUBSYSTEM=="sound", GROUP="audio", MODE="0666"
+SUBSYSTEM=="input", KERNEL=="event*", GROUP="input", MODE="0666"
+SUBSYSTEM=="drm", MODE="0666"
+EOF
+    chmod 644 "${TARGET}/etc/udev/rules.d/90-vita-devices.rules"
     grep -qs "SHELL=" "${TARGET}/etc/environment" 2>/dev/null || echo "SHELL=/bin/sh" >> "${TARGET}/etc/environment"
     grep -qs "GLYCIN_DISABLE_SANDBOX" "${TARGET}/etc/environment" 2>/dev/null || echo "GLYCIN_DISABLE_SANDBOX=i-know-the-risks" >> "${TARGET}/etc/environment"
     grep -qs "GTK_OVERLAY_SCROLLING" "${TARGET}/etc/environment" 2>/dev/null || echo "GTK_OVERLAY_SCROLLING=0" >> "${TARGET}/etc/environment"
@@ -1379,10 +1456,18 @@ EOF
     if grep -qs '^3\.25\.' "${TARGET}/etc/alpine-release" 2>/dev/null && \
        [ -x "${TARGET}/usr/bin/nm-applet" ] && \
        [ -x "${TARGET}/usr/bin/blueman-manager" ] && \
+       [ -x "${TARGET}/usr/bin/pipewire" ] && \
+       [ -x "${TARGET}/usr/bin/wireplumber" ] && \
+       [ -x "${TARGET}/usr/bin/pipewire-pulse" ] && \
+       [ -x "${TARGET}/usr/bin/pw-play" ] && \
+       [ -x "${TARGET}/usr/bin/pavucontrol" ] && \
+       [ -x "${TARGET}/usr/bin/aplay" ] && \
+       [ -x "${TARGET}/usr/bin/xfce4-notifyd-config" ] && \
+       [ -f "${TARGET}/usr/lib/xfce4/panel/plugins/libpulseaudio-plugin.so" ] && \
        ls "${TARGET}"/usr/lib/NetworkManager/*/libnm-device-plugin-wifi.so >/dev/null 2>&1; then
-        printf '2.0-xfce4-r11\n' > "${TARGET}/etc/vita-desktop-version"
+        printf '2.0-xfce4-r14\n' > "${TARGET}/etc/vita-desktop-version"
     else
-        printf '2.0-xfce4-r11-pending\n' > "${TARGET}/etc/vita-desktop-version"
+        printf '2.0-xfce4-r14-pending\n' > "${TARGET}/etc/vita-desktop-version"
     fi
 }
 
@@ -1479,6 +1564,16 @@ if [ $NEEDS_SETUP -eq 1 ]; then
             gnome-keyring \
             bluez \
             blueman \
+            alsa-utils \
+            pipewire \
+            pipewire-tools \
+            pipewire-pulse \
+            pipewire-alsa \
+            pipewire-spa-bluez \
+            wireplumber \
+            pavucontrol \
+            xfce4-pulseaudio-plugin \
+            xfce4-notifyd \
             mpv \
             xvinfo \
             curl \
@@ -1512,13 +1607,13 @@ fi
 
 # Only refresh configs and optional checks on first setup or version upgrade
 DESK_VER="$(cat "${TARGET}/etc/vita-desktop-version" 2>/dev/null || true)"
-if [ $CONFIGURE_ONLY -eq 1 ] || [ $NEEDS_SETUP -eq 1 ] || [ $FORCE_SETUP -eq 1 ] || [ "${DESK_VER}" != "2.0-xfce4-r11" ]; then
+if [ $CONFIGURE_ONLY -eq 1 ] || [ $NEEDS_SETUP -eq 1 ] || [ $FORCE_SETUP -eq 1 ] || [ "${DESK_VER}" != "2.0-xfce4-r14" ]; then
     if [ $CONFIGURE_ONLY -eq 0 ]; then
         NEED_ONLINE_UPG=0
         if [ -f "${TARGET}/etc/alpine-release" ] && ! grep -qs '^3\.25\.' "${TARGET}/etc/alpine-release" 2>/dev/null; then
             NEED_ONLINE_UPG=1
         fi
-        if ! chroot "${TARGET}" sh -c "command -v NetworkManager >/dev/null 2>&1 && command -v nm-applet >/dev/null 2>&1 && command -v blueman-manager >/dev/null 2>&1 && command -v gnome-keyring-daemon >/dev/null 2>&1 && ls /usr/lib/NetworkManager/*/libnm-device-plugin-wifi.so >/dev/null 2>&1"; then
+        if ! chroot "${TARGET}" sh -c "command -v NetworkManager >/dev/null 2>&1 && command -v nm-applet >/dev/null 2>&1 && command -v blueman-manager >/dev/null 2>&1 && command -v gnome-keyring-daemon >/dev/null 2>&1 && command -v pipewire >/dev/null 2>&1 && command -v wireplumber >/dev/null 2>&1 && command -v pipewire-pulse >/dev/null 2>&1 && command -v pw-play >/dev/null 2>&1 && command -v pavucontrol >/dev/null 2>&1 && command -v aplay >/dev/null 2>&1 && command -v xfce4-notifyd-config >/dev/null 2>&1 && [ -f /usr/lib/xfce4/panel/plugins/libpulseaudio-plugin.so ] && ls /usr/lib/NetworkManager/*/libnm-device-plugin-wifi.so >/dev/null 2>&1"; then
             NEED_ONLINE_UPG=1
         fi
 
@@ -1546,11 +1641,13 @@ if [ $CONFIGURE_ONLY -eq 1 ] || [ $NEEDS_SETUP -eq 1 ] || [ $FORCE_SETUP -eq 1 ]
                     chroot "${TARGET}" /bin/sh -c "apk update && apk upgrade --available" >> /tmp/vita-desktop-upgrade.log 2>&1 || true
                 fi
 
-                printf 'Installing NetworkManager & Bluetooth...\n' > /run/vita-splash.msg 2>/dev/null || true
-                echo "[alpine-desktop] Installing NetworkManager, Blueman, and keyring packages..." >> /tmp/vita-desktop-upgrade.log 2>&1
+                printf 'Installing PipeWire audio & volume controls...\n' > /run/vita-splash.msg 2>/dev/null || true
+                echo "[alpine-desktop] Installing NetworkManager, Blueman, and PipeWire audio packages..." >> /tmp/vita-desktop-upgrade.log 2>&1
                 chroot "${TARGET}" apk add --no-cache \
                     dbus wpa_supplicant networkmanager networkmanager-wifi networkmanager-tui networkmanager-cli \
-                    network-manager-applet gnome-keyring bluez blueman >> /tmp/vita-desktop-upgrade.log 2>&1 || true
+                    network-manager-applet gnome-keyring bluez blueman \
+                    alsa-utils pipewire pipewire-tools pipewire-pulse pipewire-alsa pipewire-spa-bluez \
+                    wireplumber pavucontrol xfce4-pulseaudio-plugin xfce4-notifyd >> /tmp/vita-desktop-upgrade.log 2>&1 || true
             fi
         fi
     fi
@@ -1659,13 +1756,31 @@ while [ "$W_INP" -lt 10 ]; do
 done
 chmod 0666 /dev/input/event* 2>/dev/null || true
 
-# Start udev daemon inside container and wait briefly for input device nodes
+# Stop host udevd if running, then start container udevd cleanly
+for _p in $(pidof udevd 2>/dev/null); do
+    if [ "$(readlink "/proc/${_p}/root" 2>/dev/null)" = "/" ]; then
+        kill "${_p}" 2>/dev/null || true
+    fi
+done
+
 if [ -x "${TARGET}/sbin/udevd" ]; then
     mkdir -p "${TARGET}/run/udev"
-    chroot "${TARGET}" /sbin/udevd --daemon 2>/dev/null || true
+    _c_udev=0
+    for _p in $(pidof udevd 2>/dev/null); do
+        if [ "$(readlink "/proc/${_p}/root" 2>/dev/null)" = "${TARGET}" ]; then
+            _c_udev=1
+            break
+        fi
+    done
+    if [ "$_c_udev" -eq 0 ]; then
+        chroot "${TARGET}" /sbin/udevd --daemon 2>/dev/null || true
+    fi
     chroot "${TARGET}" /bin/udevadm trigger --subsystem-match=input --action=add >/dev/null 2>&1 || true
     chroot "${TARGET}" /bin/udevadm trigger --subsystem-match=net --action=add >/dev/null 2>&1 || true
-    chroot "${TARGET}" /bin/udevadm settle --timeout=2 >/dev/null 2>&1 || true
+    chroot "${TARGET}" /bin/udevadm trigger --subsystem-match=bluetooth --action=add >/dev/null 2>&1 || true
+    chroot "${TARGET}" /bin/udevadm trigger --subsystem-match=sound --action=add >/dev/null 2>&1 || true
+    chroot "${TARGET}" /bin/udevadm settle --timeout=3 >/dev/null 2>&1 || true
+    chmod 0666 /dev/snd/* /dev/input/event* /dev/dri/* /dev/fb0 2>/dev/null || true
 fi
 
 # Hand off Wi-Fi and Bluetooth daemons into Alpine (NetworkManager + BlueZ)

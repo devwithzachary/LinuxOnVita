@@ -3,6 +3,30 @@
 All notable changes to LinuxOnVita are documented here.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) conventions.
 
+## [v2.0.0-BETA-3] - 2026-12-15
+
+### What's New
+- Added native on-board audio playback through the PlayStation Vita built-in stereo speakers and 3.5mm headphone jack.
+- Added automatic speaker and headphone switching when plugging or unplugging 3.5mm headphones.
+- Added built-in microphone recording support alongside audio playback.
+- Added desktop audio controls with a taskbar speaker icon, volume slider, mute toggle, mixer window, and on-screen volume popups.
+- Added automatic in-place upgrade support so existing Beta 2 installations receive the audio services and volume controls on first boot.
+
+### What's Changed
+- Reassigned the physical volume buttons to control system audio volume, with on-screen volume indicators on the desktop and direct mixer control in command-line mode.
+- Moved PlayStation Vita 2000 LCD brightness control to holding the PS button while pressing Volume Up or Volume Down, while tapping the PS button continues to toggle the on-screen keyboard.
+- Updated the Vita launcher app and package metadata to v2.0.0-BETA-3.
+
+### What's Fixed
+- Fixed device permission conflicts at boot that could prevent non-root accounts from accessing audio and gamepad hardware cleanly.
+
+### Not Yet Done
+- Hardware battery level telemetry, charging status reporting, and thermal sensors.
+- True deep sleep (suspend-to-RAM) on short Power button press.
+- Remaining 3D graphics compatibility items including hardware stencil support, alpha-test discard, uncommon desktop OpenGL 1.x features, and a post-3D window titlebar visual glitch after exiting Quake.
+- Removing legacy bundled test apps from the boot image and moving optional extras like the Web Management Portal into selectable Alpine packages.
+- Dedicated PlayStation TV hardware bring-up, HDMI audio, and TV display scaling polish.
+
 ## [v2.0.0-BETA-2] - 2026-12-14
 
 ### What's New

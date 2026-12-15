@@ -16,6 +16,10 @@ for i in /etc/init.d/S??*; do
     esac
 
     case "$(basename "$i")" in
+        S50pipewire) continue ;;
+    esac
+
+    case "$(basename "$i")" in
         S00mount)      set_splash_msg "Initializing filesystems and ZRAM..." ;;
         S01splash)     set_splash_msg "Starting LinuxOnVita..." ;;
         S05vita)       set_splash_msg "Mounting PlayStation Vita storage..." ;;
