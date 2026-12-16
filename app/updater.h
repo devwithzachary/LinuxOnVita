@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* Current application release version */
-#define CURRENT_APP_VERSION "v2.0.0-BETA-5"
+#define CURRENT_APP_VERSION "v2.0.0-ALPHA19"
 
 /* GitHub Repository Release Endpoints */
 #define GITHUB_RELEASES_API "https://api.github.com/repos/devwithzachary/LinuxOnVita/releases/latest"

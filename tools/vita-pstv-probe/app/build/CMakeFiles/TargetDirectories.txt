@@ -1,0 +1,6 @@
+/build/tools/vita-pstv-probe/app/build/CMakeFiles/PstvProbe.dir
+/build/tools/vita-pstv-probe/app/build/CMakeFiles/PstvProbe-velf.dir
+/build/tools/vita-pstv-probe/app/build/CMakeFiles/PstvProbe.self-self.dir
+/build/tools/vita-pstv-probe/app/build/CMakeFiles/PstvProbe.vpk-vpk.dir
+/build/tools/vita-pstv-probe/app/build/CMakeFiles/edit_cache.dir
+/build/tools/vita-pstv-probe/app/build/CMakeFiles/rebuild_cache.dir

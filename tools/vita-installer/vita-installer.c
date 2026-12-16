@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <linux/fb.h>
 #include <linux/input.h>
+#include <linux/kd.h>
 #include <math.h>
 #include <poll.h>
 #include <signal.h>
@@ -103,8 +104,26 @@ static int fb_init(void) {
     return -1;
   }
 
+  {
+    int fast_abgr = (g_vinfo.bits_per_pixel == 32 && g_vinfo.red.offset == 0 &&
+                     g_vinfo.green.offset == 8 && g_vinfo.blue.offset == 16);
+    uint32_t r_off = g_vinfo.red.offset;
+    uint32_t g_off = g_vinfo.green.offset;
+    uint32_t b_off = g_vinfo.blue.offset;
+    uint32_t a_off = g_vinfo.transp.length ? g_vinfo.transp.offset : 24u;
+    uint32_t p = MD3_DARK_SURFACE;
+    uint32_t px = fast_abgr ? (p | 0xFF000000u) :
+                  (((p & 0xFFu) << r_off) | (((p >> 8) & 0xFFu) << g_off) |
+                   (((p >> 16) & 0xFFu) << b_off) | (0xFFu << a_off));
+    for (uint32_t y = 0; y < g_vinfo.yres; y++) {
+      uint32_t *dst = (uint32_t *)(g_fb_mem + (size_t)y * g_finfo.line_length);
+      for (uint32_t x = 0; x < g_vinfo.xres; x++) dst[x] = px;
+    }
+  }
+
   g_tty_fd = open("/dev/tty1", O_WRONLY);
   if (g_tty_fd >= 0) {
+    ioctl(g_tty_fd, KDSETMODE, KD_GRAPHICS);
     const char *hide_cur = "\033[?25l";
     if (write(g_tty_fd, hide_cur, strlen(hide_cur)) < 0) {
     }
@@ -117,6 +136,7 @@ static void fb_cleanup(void) {
     const char *show_cur = "\033[?25h";
     if (write(g_tty_fd, show_cur, strlen(show_cur)) < 0) {
     }
+    ioctl(g_tty_fd, KDSETMODE, KD_TEXT);
     close(g_tty_fd);
     g_tty_fd = -1;
   }
@@ -130,10 +150,16 @@ static void fb_cleanup(void) {
   }
 }
 
+static int g_mouse_x = SCREEN_W / 2;
+static int g_mouse_y = SCREEN_H / 2;
+static int g_mouse_visible = 0;
+
 static void fb_present(void) {
   if (!g_fb_mem) return;
   int copy_w = (int)g_vinfo.xres < SCREEN_W ? (int)g_vinfo.xres : SCREEN_W;
   int copy_h = (int)g_vinfo.yres < SCREEN_H ? (int)g_vinfo.yres : SCREEN_H;
+  int off_x = ((int)g_vinfo.xres > SCREEN_W) ? ((int)g_vinfo.xres - SCREEN_W) / 2 : 0;
+  int off_y = ((int)g_vinfo.yres > SCREEN_H) ? ((int)g_vinfo.yres - SCREEN_H) / 2 : 0;
   int fast_abgr = (g_vinfo.bits_per_pixel == 32 && g_vinfo.red.offset == 0 &&
                    g_vinfo.green.offset == 8 && g_vinfo.blue.offset == 16);
   uint32_t r_off = g_vinfo.red.offset;
@@ -142,7 +168,7 @@ static void fb_present(void) {
   uint32_t a_off = g_vinfo.transp.length ? g_vinfo.transp.offset : 24u;
 
   for (int y = 0; y < copy_h; y++) {
-    uint32_t *dst = (uint32_t *)(g_fb_mem + (size_t)y * g_finfo.line_length);
+    uint32_t *dst = (uint32_t *)(g_fb_mem + (size_t)(y + off_y) * g_finfo.line_length) + off_x;
     const uint32_t *src = &g_backbuf[y * SCREEN_W];
     if (fast_abgr) {
       memcpy(dst, src, (size_t)copy_w * 4u);
@@ -153,6 +179,42 @@ static void fb_present(void) {
         uint32_t g = (p >> 8) & 0xFFu;
         uint32_t b = (p >> 16) & 0xFFu;
         dst[x] = (r << r_off) | (g << g_off) | (b << b_off) | (0xFFu << a_off);
+      }
+    }
+  }
+
+  if (g_mouse_visible) {
+    static const char *cursor_bmp[16] = {
+      "#...........",
+      "##..........",
+      "#X#.........",
+      "#XX#........",
+      "#XXX#.......",
+      "#XXXX#......",
+      "#XXXXX#.....",
+      "#XXXXXX#....",
+      "#XXXXXXX#...",
+      "#XXXXXXXX#..",
+      "#XXXXX#####.",
+      "#XX#XX#.....",
+      "#X#.#XX#....",
+      "##..#XX#....",
+      ".....#XX#...",
+      ".....###...."
+    };
+    uint32_t blk_px = fast_abgr ? 0xFF000000u : (0xFFu << a_off);
+    uint32_t wht_px = fast_abgr ? 0xFFFFFFFFu :
+                      ((0xFFu << r_off) | (0xFFu << g_off) | (0xFFu << b_off) | (0xFFu << a_off));
+    for (int cy = 0; cy < 16; cy++) {
+      int py = off_y + g_mouse_y + cy;
+      if (py < 0 || py >= (int)g_vinfo.yres) continue;
+      uint32_t *row = (uint32_t *)(g_fb_mem + (size_t)py * g_finfo.line_length);
+      for (int cx = 0; cx < 12; cx++) {
+        char ch = cursor_bmp[cy][cx];
+        if (ch == '.') continue;
+        int px = off_x + g_mouse_x + cx;
+        if (px < 0 || px >= (int)g_vinfo.xres) continue;
+        row[px] = (ch == '#') ? blk_px : wht_px;
       }
     }
   }
@@ -528,7 +590,7 @@ static void draw_button(const UiRect *r, const char *title, const char *subtext,
   }
 
   if (focused) {
-    border = MD3_DARK_PRIMARY;
+    border = (style == BTN_STYLE_FILLED_PRIMARY) ? MD3_DARK_ON_SURFACE : MD3_DARK_PRIMARY;
     border_w = 2;
   }
 
@@ -622,62 +684,223 @@ static int hit_test(const UiRect *r, int x, int y) {
 }
 
 /* =========================================================================
- * Dual Evdev Input (Front Touchscreen + Physical Gamepad / Keyboard)
+ * Multi-Evdev Input (Touchscreens + Mouse/Trackpad + Gamepad / Keyboard)
  * ========================================================================= */
-static int g_touch_fd = -1;
-static int g_touch_max_x = 1920;
-static int g_touch_max_y = 1080;
-static int g_touch_cur_x = 0;
-static int g_touch_cur_y = 0;
-static int g_touch_down = 0;
+#define EVDEV_TEST_BIT(bit, arr) (((arr)[(bit) / 8] >> ((bit) % 8)) & 1)
 
-static int g_btn_fds[8];
+#define MAX_TOUCH_FDS 4
+typedef struct {
+  int fd;
+  int ev_idx;
+  int min_x;
+  int max_x;
+  int min_y;
+  int max_y;
+  int cur_x;
+  int cur_y;
+  int down;
+  int slot;
+} TouchDev;
+
+static TouchDev g_touches[MAX_TOUCH_FDS];
+static int g_touch_count = 0;
+
+#define MAX_BTN_FDS 24
+static int g_btn_fds[MAX_BTN_FDS];
+static int g_btn_ev_idx[MAX_BTN_FDS];
 static int g_btn_fd_count = 0;
+static int g_hat_x = 0;
+static int g_hat_y = 0;
 
-static void input_init(void) {
+static int g_osk_active = 0;
+static int g_kbd_shift = 0;
+static int g_kbd_caps = 0;
+static char g_osk_chars[32];
+static int g_osk_char_len = 0;
+static int g_osk_special = 0; /* 1=backspace, 2=submit, 3=cancel */
+
+static int event_idx_open(int idx) {
+  for (int i = 0; i < g_touch_count; i++) {
+    if (g_touches[i].ev_idx == idx) return 1;
+  }
+  for (int i = 0; i < g_btn_fd_count; i++) {
+    if (g_btn_ev_idx[i] == idx) return 1;
+  }
+  return 0;
+}
+
+static void input_rescan(void) {
   char path[64], name[128];
   for (int i = 0; i < 32; i++) {
+    if (event_idx_open(i)) continue;
     snprintf(path, sizeof(path), "/dev/input/event%d", i);
     int fd = open(path, O_RDONLY | O_NONBLOCK);
     if (fd < 0) continue;
+
     memset(name, 0, sizeof(name));
     if (ioctl(fd, EVIOCGNAME(sizeof(name)), name) < 0) {
       close(fd);
       continue;
     }
-    if (g_touch_fd < 0 &&
-        (strcasestr(name, "touchscreen") || strcasestr(name, "touch")) &&
-        !strcasestr(name, "rear") && !strcasestr(name, "back")) {
-      struct input_absinfo abs_x, abs_y;
-      if (ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &abs_x) == 0 && abs_x.maximum > 0) {
-        g_touch_max_x = abs_x.maximum + 1;
-      }
-      if (ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &abs_y) == 0 && abs_y.maximum > 0) {
-        g_touch_max_y = abs_y.maximum + 1;
-      }
-      g_touch_fd = fd;
+    if (strcasestr(name, "uinput") || strcasestr(name, "InputMapper") ||
+        strcasestr(name, "fbkeyboard")) {
+      close(fd);
       continue;
     }
-    if ((strcasestr(name, "buttons") || strcasestr(name, "vita-buttons") ||
-         strcasestr(name, "keyboard") || strcasestr(name, "gamepad")) &&
-        !strcasestr(name, "uinput") && !strcasestr(name, "InputMapper") &&
-        !strcasestr(name, "fbkeyboard") && g_btn_fd_count < 8) {
-      g_btn_fds[g_btn_fd_count++] = fd;
+
+    uint8_t evbits[(EV_MAX + 7) / 8] = {0};
+    uint8_t keybits[(KEY_MAX + 7) / 8] = {0};
+    uint8_t absbits[(ABS_MAX + 7) / 8] = {0};
+    uint8_t relbits[(REL_MAX + 7) / 8] = {0};
+    ioctl(fd, EVIOCGBIT(0, sizeof(evbits)), evbits);
+    if (EVDEV_TEST_BIT(EV_KEY, evbits))
+      ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keybits)), keybits);
+    if (EVDEV_TEST_BIT(EV_ABS, evbits))
+      ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(absbits)), absbits);
+    if (EVDEV_TEST_BIT(EV_REL, evbits))
+      ioctl(fd, EVIOCGBIT(EV_REL, sizeof(relbits)), relbits);
+
+    int is_touch = EVDEV_TEST_BIT(BTN_TOUCH, keybits) &&
+                   (EVDEV_TEST_BIT(ABS_MT_POSITION_X, absbits) ||
+                    EVDEV_TEST_BIT(ABS_X, absbits)) &&
+                   !strcasestr(name, "rear") && !strcasestr(name, "back");
+    if (is_touch && g_touch_count < MAX_TOUCH_FDS) {
+      TouchDev *t = &g_touches[g_touch_count];
+      memset(t, 0, sizeof(*t));
+      t->fd = fd;
+      t->ev_idx = i;
+      t->min_x = 0;
+      t->max_x = 1920;
+      t->min_y = 0;
+      t->max_y = 1080;
+
+      struct input_absinfo abs_x, abs_y;
+      memset(&abs_x, 0, sizeof(abs_x));
+      memset(&abs_y, 0, sizeof(abs_y));
+      if (ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &abs_x) == 0 && abs_x.maximum > abs_x.minimum) {
+        t->min_x = abs_x.minimum;
+        t->max_x = abs_x.maximum + 1;
+      } else if (ioctl(fd, EVIOCGABS(ABS_X), &abs_x) == 0 && abs_x.maximum > abs_x.minimum) {
+        t->min_x = abs_x.minimum;
+        t->max_x = abs_x.maximum + 1;
+      }
+      if (ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &abs_y) == 0 && abs_y.maximum > abs_y.minimum) {
+        t->min_y = abs_y.minimum;
+        t->max_y = abs_y.maximum + 1;
+      } else if (ioctl(fd, EVIOCGABS(ABS_Y), &abs_y) == 0 && abs_y.maximum > abs_y.minimum) {
+        t->min_y = abs_y.minimum;
+        t->max_y = abs_y.maximum + 1;
+      }
+      g_touch_count++;
+      continue;
+    }
+
+    int is_mouse = EVDEV_TEST_BIT(EV_REL, evbits) &&
+                   EVDEV_TEST_BIT(REL_X, relbits) &&
+                   EVDEV_TEST_BIT(REL_Y, relbits) &&
+                   EVDEV_TEST_BIT(BTN_LEFT, keybits);
+    int is_key_or_pad =
+        EVDEV_TEST_BIT(KEY_ENTER, keybits) || EVDEV_TEST_BIT(KEY_UP, keybits) ||
+        EVDEV_TEST_BIT(BTN_SOUTH, keybits) || EVDEV_TEST_BIT(BTN_DPAD_UP, keybits) ||
+        EVDEV_TEST_BIT(BTN_GAMEPAD, keybits) || EVDEV_TEST_BIT(BTN_TRIGGER, keybits) ||
+        strcasestr(name, "buttons") || strcasestr(name, "keyboard") ||
+        strcasestr(name, "gamepad") || strcasestr(name, "controller") ||
+        strcasestr(name, "sony") || strcasestr(name, "playstation") ||
+        strcasestr(name, "dualshock");
+    if ((is_key_or_pad || is_mouse) && g_btn_fd_count < MAX_BTN_FDS) {
+      g_btn_fds[g_btn_fd_count] = fd;
+      g_btn_ev_idx[g_btn_fd_count] = i;
+      g_btn_fd_count++;
       continue;
     }
     close(fd);
   }
 }
 
+static void input_init(void) {
+  input_rescan();
+}
+
 static void input_cleanup(void) {
-  if (g_touch_fd >= 0) {
-    close(g_touch_fd);
-    g_touch_fd = -1;
+  for (int i = 0; i < g_touch_count; i++) {
+    close(g_touches[i].fd);
   }
+  g_touch_count = 0;
   for (int i = 0; i < g_btn_fd_count; i++) {
     close(g_btn_fds[i]);
+    g_btn_ev_idx[i] = -1;
   }
   g_btn_fd_count = 0;
+}
+
+static char map_evdev_ascii(uint16_t code, int shift, int caps) {
+  int upper = (shift ^ caps) ? 1 : 0;
+  switch (code) {
+  case KEY_A: return upper ? 'A' : 'a';
+  case KEY_B: return upper ? 'B' : 'b';
+  case KEY_C: return upper ? 'C' : 'c';
+  case KEY_D: return upper ? 'D' : 'd';
+  case KEY_E: return upper ? 'E' : 'e';
+  case KEY_F: return upper ? 'F' : 'f';
+  case KEY_G: return upper ? 'G' : 'g';
+  case KEY_H: return upper ? 'H' : 'h';
+  case KEY_I: return upper ? 'I' : 'i';
+  case KEY_J: return upper ? 'J' : 'j';
+  case KEY_K: return upper ? 'K' : 'k';
+  case KEY_L: return upper ? 'L' : 'l';
+  case KEY_M: return upper ? 'M' : 'm';
+  case KEY_N: return upper ? 'N' : 'n';
+  case KEY_O: return upper ? 'O' : 'o';
+  case KEY_P: return upper ? 'P' : 'p';
+  case KEY_Q: return upper ? 'Q' : 'q';
+  case KEY_R: return upper ? 'R' : 'r';
+  case KEY_S: return upper ? 'S' : 's';
+  case KEY_T: return upper ? 'T' : 't';
+  case KEY_U: return upper ? 'U' : 'u';
+  case KEY_V: return upper ? 'V' : 'v';
+  case KEY_W: return upper ? 'W' : 'w';
+  case KEY_X: return upper ? 'X' : 'x';
+  case KEY_Y: return upper ? 'Y' : 'y';
+  case KEY_Z: return upper ? 'Z' : 'z';
+  case KEY_1: return shift ? '!' : '1';
+  case KEY_2: return shift ? '@' : '2';
+  case KEY_3: return shift ? '#' : '3';
+  case KEY_4: return shift ? '$' : '4';
+  case KEY_5: return shift ? '%' : '5';
+  case KEY_6: return shift ? '^' : '6';
+  case KEY_7: return shift ? '&' : '7';
+  case KEY_8: return shift ? '*' : '8';
+  case KEY_9: return shift ? '(' : '9';
+  case KEY_0: return shift ? ')' : '0';
+  case KEY_SPACE:      return ' ';
+  case KEY_MINUS:      return shift ? '_' : '-';
+  case KEY_EQUAL:      return shift ? '+' : '=';
+  case KEY_LEFTBRACE:  return shift ? '{' : '[';
+  case KEY_RIGHTBRACE: return shift ? '}' : ']';
+  case KEY_BACKSLASH:  return shift ? '|' : '\\';
+  case KEY_SEMICOLON:  return shift ? ':' : ';';
+  case KEY_APOSTROPHE: return shift ? '"' : '\'';
+  case KEY_GRAVE:      return shift ? '~' : '`';
+  case KEY_COMMA:      return shift ? '<' : ',';
+  case KEY_DOT:        return shift ? '>' : '.';
+  case KEY_SLASH:      return shift ? '?' : '/';
+  case KEY_KP0:        return '0';
+  case KEY_KP1:        return '1';
+  case KEY_KP2:        return '2';
+  case KEY_KP3:        return '3';
+  case KEY_KP4:        return '4';
+  case KEY_KP5:        return '5';
+  case KEY_KP6:        return '6';
+  case KEY_KP7:        return '7';
+  case KEY_KP8:        return '8';
+  case KEY_KP9:        return '9';
+  case KEY_KPDOT:      return '.';
+  case KEY_KPMINUS:    return '-';
+  case KEY_KPPLUS:     return '+';
+  case KEY_KPSLASH:    return '/';
+  case KEY_KPASTERISK: return '*';
+  default:             return 0;
+  }
 }
 
 static UiButton map_key_event(uint16_t code) {
@@ -691,7 +914,9 @@ static UiButton map_key_event(uint16_t code) {
   case BTN_DPAD_RIGHT:
   case KEY_RIGHT:    return INP_RIGHT;
   case BTN_SOUTH:
-  case KEY_ENTER:    return INP_CROSS;
+  case KEY_ENTER:
+  case KEY_KPENTER:
+  case KEY_SPACE:    return INP_CROSS;
   case BTN_EAST:
   case KEY_ESC:
   case KEY_BACKSPACE: return INP_CIRCLE;
@@ -704,17 +929,25 @@ static UiButton map_key_event(uint16_t code) {
 }
 
 static void poll_input(int timeout_ms, int *out_tap, int *out_tx, int *out_ty, UiButton *out_btn) {
+  static int scan_ticks = 0;
   *out_tap = 0;
   *out_tx = 0;
   *out_ty = 0;
   *out_btn = INP_NONE;
+  g_osk_char_len = 0;
+  g_osk_special = 0;
 
-  struct pollfd pfds[9];
+  if (++scan_ticks >= 15) {
+    scan_ticks = 0;
+    input_rescan();
+  }
+
+  struct pollfd pfds[MAX_TOUCH_FDS + MAX_BTN_FDS];
   int nfds = 0;
-  int touch_idx = -1;
-  if (g_touch_fd >= 0) {
-    touch_idx = nfds;
-    pfds[nfds].fd = g_touch_fd;
+  int touch_pfd_idx[MAX_TOUCH_FDS];
+  for (int i = 0; i < g_touch_count; i++) {
+    touch_pfd_idx[i] = nfds;
+    pfds[nfds].fd = g_touches[i].fd;
     pfds[nfds].events = POLLIN;
     nfds++;
   }
@@ -732,45 +965,151 @@ static void poll_input(int timeout_ms, int *out_tap, int *out_tx, int *out_ty, U
   int ret = poll(pfds, (nfds_t)nfds, timeout_ms);
   if (ret <= 0) return;
 
-  if (touch_idx >= 0 && (pfds[touch_idx].revents & POLLIN)) {
+  int fb_w = (g_vinfo.xres > 0) ? (int)g_vinfo.xres : SCREEN_W;
+  int fb_h = (g_vinfo.yres > 0) ? (int)g_vinfo.yres : SCREEN_H;
+  int off_x = (fb_w > SCREEN_W) ? (fb_w - SCREEN_W) / 2 : 0;
+  int off_y = (fb_h > SCREEN_H) ? (fb_h - SCREEN_H) / 2 : 0;
+
+  for (int i = g_touch_count - 1; i >= 0; i--) {
+    int pfd_i = touch_pfd_idx[i];
+    if (pfds[pfd_i].revents & (POLLERR | POLLHUP)) {
+      close(g_touches[i].fd);
+      g_touches[i] = g_touches[g_touch_count - 1];
+      g_touch_count--;
+      continue;
+    }
+    if (!(pfds[pfd_i].revents & POLLIN)) continue;
+
+    TouchDev *t = &g_touches[i];
     struct input_event ev;
-    int was_down = g_touch_down;
-    while (read(g_touch_fd, &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {
+    int was_down = t->down;
+    int span_x = (t->max_x > t->min_x) ? (t->max_x - t->min_x) : 1;
+    int span_y = (t->max_y > t->min_y) ? (t->max_y - t->min_y) : 1;
+    ssize_t rd;
+    while ((rd = read(t->fd, &ev, sizeof(ev))) == (ssize_t)sizeof(ev)) {
       if (ev.type == EV_ABS) {
-        if (ev.code == ABS_MT_POSITION_X || ev.code == ABS_X) {
-          g_touch_cur_x = (ev.value * SCREEN_W) / g_touch_max_x;
-          if (g_touch_cur_x < 0) g_touch_cur_x = 0;
-          if (g_touch_cur_x >= SCREEN_W) g_touch_cur_x = SCREEN_W - 1;
-        } else if (ev.code == ABS_MT_POSITION_Y || ev.code == ABS_Y) {
-          g_touch_cur_y = (ev.value * SCREEN_H) / g_touch_max_y;
-          if (g_touch_cur_y < 0) g_touch_cur_y = 0;
-          if (g_touch_cur_y >= SCREEN_H) g_touch_cur_y = SCREEN_H - 1;
-        } else if (ev.code == ABS_MT_TRACKING_ID) {
-          g_touch_down = (ev.value >= 0);
+        if (ev.code == ABS_MT_SLOT) {
+          t->slot = ev.value;
+        } else if ((ev.code == ABS_MT_POSITION_X && t->slot == 0) || ev.code == ABS_X) {
+          int sx = ((ev.value - t->min_x) * fb_w) / span_x;
+          t->cur_x = sx - off_x;
+          if (t->cur_x < 0) t->cur_x = 0;
+          if (t->cur_x >= SCREEN_W) t->cur_x = SCREEN_W - 1;
+        } else if ((ev.code == ABS_MT_POSITION_Y && t->slot == 0) || ev.code == ABS_Y) {
+          int sy = ((ev.value - t->min_y) * fb_h) / span_y;
+          t->cur_y = sy - off_y;
+          if (t->cur_y < 0) t->cur_y = 0;
+          if (t->cur_y >= SCREEN_H) t->cur_y = SCREEN_H - 1;
+        } else if (ev.code == ABS_MT_TRACKING_ID && t->slot == 0) {
+          t->down = (ev.value >= 0);
         }
       } else if (ev.type == EV_KEY && ev.code == BTN_TOUCH) {
-        g_touch_down = (ev.value != 0);
+        t->down = (ev.value != 0);
       } else if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
-        if (g_touch_down && !was_down) {
+        if (t->down && !was_down && !*out_tap) {
           *out_tap = 1;
-          *out_tx = g_touch_cur_x;
-          *out_ty = g_touch_cur_y;
+          *out_tx = t->cur_x;
+          *out_ty = t->cur_y;
+          g_mouse_visible = 0;
         }
-        was_down = g_touch_down;
+        was_down = t->down;
       }
+    }
+    if (rd < 0 && errno == ENODEV) {
+      close(g_touches[i].fd);
+      g_touches[i] = g_touches[g_touch_count - 1];
+      g_touch_count--;
     }
   }
 
-  for (int i = 0; i < g_btn_fd_count; i++) {
+  for (int i = g_btn_fd_count - 1; i >= 0; i--) {
+    if (pfds[btn_start + i].revents & (POLLERR | POLLHUP)) {
+      close(g_btn_fds[i]);
+      g_btn_fds[i] = g_btn_fds[g_btn_fd_count - 1];
+      g_btn_ev_idx[i] = g_btn_ev_idx[g_btn_fd_count - 1];
+      g_btn_fd_count--;
+      continue;
+    }
     if (!(pfds[btn_start + i].revents & POLLIN)) continue;
     struct input_event ev;
-    while (read(g_btn_fds[i], &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {
-      if (ev.type == EV_KEY && ev.value == 1) {
-        UiButton b = map_key_event(ev.code);
-        if (b != INP_NONE && *out_btn == INP_NONE) {
-          *out_btn = b;
+    ssize_t rd;
+    while ((rd = read(g_btn_fds[i], &ev, sizeof(ev))) == (ssize_t)sizeof(ev)) {
+      if (ev.type == EV_REL) {
+        if (ev.code == REL_X) {
+          g_mouse_x += ev.value;
+          if (g_mouse_x < 0) g_mouse_x = 0;
+          if (g_mouse_x >= SCREEN_W) g_mouse_x = SCREEN_W - 1;
+          g_mouse_visible = 1;
+        } else if (ev.code == REL_Y) {
+          g_mouse_y += ev.value;
+          if (g_mouse_y < 0) g_mouse_y = 0;
+          if (g_mouse_y >= SCREEN_H) g_mouse_y = SCREEN_H - 1;
+          g_mouse_visible = 1;
+        }
+      } else if (ev.type == EV_KEY) {
+        if (ev.code == KEY_LEFTSHIFT || ev.code == KEY_RIGHTSHIFT) {
+          g_kbd_shift = (ev.value != 0);
+          continue;
+        }
+        if (ev.code == KEY_CAPSLOCK) {
+          if (ev.value == 1) g_kbd_caps = !g_kbd_caps;
+          continue;
+        }
+        if (ev.code == BTN_LEFT) {
+          if (ev.value == 1) {
+            g_mouse_visible = 1;
+            if (!*out_tap) {
+              *out_tap = 1;
+              *out_tx = g_mouse_x;
+              *out_ty = g_mouse_y;
+            }
+          }
+          continue;
+        }
+        if (g_osk_active && (ev.value == 1 || ev.value == 2)) {
+          if (ev.code == KEY_BACKSPACE) {
+            g_osk_special = 1;
+            continue;
+          }
+          if ((ev.code == KEY_ENTER || ev.code == KEY_KPENTER) && ev.value == 1) {
+            g_osk_special = 2;
+            continue;
+          }
+          if (ev.code == KEY_ESC && ev.value == 1) {
+            g_osk_special = 3;
+            continue;
+          }
+          char ch = map_evdev_ascii(ev.code, g_kbd_shift, g_kbd_caps);
+          if (ch != 0) {
+            if (g_osk_char_len < (int)sizeof(g_osk_chars)) {
+              g_osk_chars[g_osk_char_len++] = ch;
+            }
+            continue;
+          }
+        }
+        if (ev.value == 1) {
+          UiButton b = map_key_event(ev.code);
+          if (b != INP_NONE && *out_btn == INP_NONE) {
+            *out_btn = b;
+          }
+        }
+      } else if (ev.type == EV_ABS) {
+        if (ev.code == ABS_HAT0X) {
+          if (ev.value < 0 && g_hat_x >= 0 && *out_btn == INP_NONE) *out_btn = INP_LEFT;
+          else if (ev.value > 0 && g_hat_x <= 0 && *out_btn == INP_NONE) *out_btn = INP_RIGHT;
+          g_hat_x = ev.value;
+        } else if (ev.code == ABS_HAT0Y) {
+          if (ev.value < 0 && g_hat_y >= 0 && *out_btn == INP_NONE) *out_btn = INP_UP;
+          else if (ev.value > 0 && g_hat_y <= 0 && *out_btn == INP_NONE) *out_btn = INP_DOWN;
+          g_hat_y = ev.value;
         }
       }
+    }
+    if (rd < 0 && errno == ENODEV) {
+      close(g_btn_fds[i]);
+      g_btn_fds[i] = g_btn_fds[g_btn_fd_count - 1];
+      g_btn_ev_idx[i] = g_btn_ev_idx[g_btn_fd_count - 1];
+      g_btn_fd_count--;
     }
   }
 }
@@ -810,6 +1149,7 @@ static void run_osk_modal(const char *title, const char *initial,
   UiRect r_cancel = {598, 356, 118, 44};
   UiRect r_done  = {726, 356, 126, 44};
 
+  g_osk_active = 1;
   while (1) {
     draw_rect(0, 0, SCREEN_W, SCREEN_H, MD3_DARK_SCRIM);
     draw_card(&r_modal, MD3_RADIUS_XXL, MD3_DARK_SURFACE_CONTAINER_HIGH, MD3_DARK_OUTLINE_VARIANT, 1);
@@ -855,13 +1195,28 @@ static void run_osk_modal(const char *title, const char *initial,
     draw_button(&r_cancel, "Cancel", NULL, NULL, BTN_STYLE_OUTLINED, sel_row == 3 && sel_col == 2);
     draw_button(&r_done, "Done", NULL, "START", BTN_STYLE_FILLED_PRIMARY, sel_row == 3 && sel_col == 3);
 
-    draw_text_centered(SCREEN_W / 2, 424, "Tap keys directly or use D-Pad + X to type  |  O: Delete  |  START: Done",
+    draw_text_centered(SCREEN_W / 2, 424, "Type with USB keyboard, click/tap keys, or D-Pad + X  |  Enter/START: Done",
                        MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
     fb_present();
 
     int tap = 0, tx = 0, ty = 0;
     UiButton btn = INP_NONE;
     poll_input(40, &tap, &tx, &ty, &btn);
+
+    for (int k = 0; k < g_osk_char_len; k++) {
+      if (len + 1 < max_len && len + 1 < sizeof(buf)) {
+        buf[len++] = g_osk_chars[k];
+        buf[len] = '\0';
+      }
+    }
+    if (g_osk_special == 1) {
+      if (len > 0) buf[--len] = '\0';
+    } else if (g_osk_special == 2) {
+      snprintf(out_buf, max_len, "%s", buf);
+      goto osk_exit;
+    } else if (g_osk_special == 3) {
+      goto osk_exit;
+    }
 
     const char *act = NULL;
     if (tap) {
@@ -874,10 +1229,10 @@ static void run_osk_modal(const char *title, const char *initial,
       } else if (hit_test(&r_space, tx, ty)) {
         act = " ";
       } else if (hit_test(&r_cancel, tx, ty)) {
-        return;
+        goto osk_exit;
       } else if (hit_test(&r_done, tx, ty)) {
         snprintf(out_buf, max_len, "%s", buf);
-        return;
+        goto osk_exit;
       } else {
         for (int r = 0; r < 3; r++) {
           for (int c = 0; c < 10; c++) {
@@ -893,7 +1248,7 @@ static void run_osk_modal(const char *title, const char *initial,
     } else if (btn != INP_NONE) {
       if (btn == INP_START) {
         snprintf(out_buf, max_len, "%s", buf);
-        return;
+        goto osk_exit;
       } else if (btn == INP_SQUARE) {
         act = " ";
       } else if (btn == INP_CIRCLE) {
@@ -918,10 +1273,10 @@ static void run_osk_modal(const char *title, const char *initial,
         } else if (sel_col == 1) {
           act = " ";
         } else if (sel_col == 2) {
-          return;
+          goto osk_exit;
         } else if (sel_col == 3) {
           snprintf(out_buf, max_len, "%s", buf);
-          return;
+          goto osk_exit;
         }
       }
     }
@@ -939,6 +1294,8 @@ static void run_osk_modal(const char *title, const char *initial,
       }
     }
   }
+osk_exit:
+  g_osk_active = 0;
 }
 
 /* =========================================================================
@@ -1006,7 +1363,27 @@ static void read_hw_info(char *model, size_t mlen, char *cpu, size_t clen,
 
   *gpu_ok = (access("/dev/dri/card0", F_OK) == 0);
   *wifi_ok = (access("/sys/class/net/mlan0", F_OK) == 0 ||
-              access("/sys/class/net/wlan0", F_OK) == 0);
+              access("/sys/class/net/wlan0", F_OK) == 0 ||
+              access("/sys/class/net/eth0", F_OK) == 0);
+}
+
+static void query_eth_status(int *connected, char *ip, size_t ilen) {
+  *connected = 0;
+  snprintf(ip, ilen, "No IP");
+  if (access("/sys/class/net/eth0", F_OK) == 0) {
+    FILE *p = popen("ip -4 -o addr show dev eth0 2>/dev/null | awk '{print $4}' | cut -d/ -f1", "r");
+    if (p) {
+      char buf[64];
+      if (fgets(buf, sizeof(buf), p)) {
+        trim_nl(buf);
+        if (buf[0]) {
+          snprintf(ip, ilen, "%s", buf);
+          *connected = 1;
+        }
+      }
+      pclose(p);
+    }
+  }
 }
 
 static void query_wifi_status(int *connected, char *ssid, size_t slen, char *ip, size_t ilen) {
@@ -1254,6 +1631,7 @@ static int run_session_menu(void) {
   static const int exit_codes[5] = {10, 11, 12, 13, 14};
   int sel = 0;
 
+  g_osk_active = 1;
   while (1) {
     clear_screen();
     draw_rect(0, 0, SCREEN_W, 64, MD3_DARK_SURFACE_CONTAINER_LOW);
@@ -1426,12 +1804,14 @@ static int run_installer_wizard(void) {
   int gpu_ok = 0, wifi_hw_ok = 0;
   read_hw_info(hw_model, sizeof(hw_model), hw_cpu, sizeof(hw_cpu), hw_ram, sizeof(hw_ram), &gpu_ok, &wifi_hw_ok);
 
-  int wifi_conn = 0;
-  char wifi_ssid[96], wifi_ip[64];
+  int wifi_conn = 0, eth_conn = 0;
+  char wifi_ssid[96], wifi_ip[64], eth_ip[64];
   query_wifi_status(&wifi_conn, wifi_ssid, sizeof(wifi_ssid), wifi_ip, sizeof(wifi_ip));
+  query_eth_status(&eth_conn, eth_ip, sizeof(eth_ip));
 
   WifiNet nets[12];
   int net_count = 0, net_sel = 0, scanned_once = 0;
+  int wifi_focus_continue = 0;
   char wifi_status_note[128] = "";
 
   int mode_desktop = 1; /* 1 = Desktop, 0 = CLI */
@@ -1470,8 +1850,11 @@ static int run_installer_wizard(void) {
   UiRect r_next = {656, 452, 280, 70};
   UiRect r_rescan = {780, 146, 136, 36};
 
+  g_osk_active = 1;
   while (1) {
     if (step == 1 && !scanned_once) {
+      query_wifi_status(&wifi_conn, wifi_ssid, sizeof(wifi_ssid), wifi_ip, sizeof(wifi_ip));
+      query_eth_status(&eth_conn, eth_ip, sizeof(eth_ip));
       draw_wizard_chrome(1, "Wi-Fi Connection");
       UiRect r_wait = {24, 136, 912, 300};
       draw_card(&r_wait, MD3_RADIUS_LG, MD3_DARK_SURFACE_CONTAINER, MD3_DARK_OUTLINE_VARIANT, 1);
@@ -1480,7 +1863,9 @@ static int run_installer_wizard(void) {
       net_count = scan_wifi_networks(nets, 12);
       scanned_once = 1;
       net_sel = 0;
+      wifi_focus_continue = (wifi_conn || eth_conn || net_count == 0) ? 1 : 0;
     }
+    int net_online = wifi_conn || eth_conn;
 
     if (step == 7 && !install_started) {
       install_started = 1;
@@ -1654,15 +2039,21 @@ static int run_installer_wizard(void) {
       draw_wizard_chrome(1, "Wi-Fi Connection");
       UiRect r_stat = {24, 136, 912, 56};
       draw_card(&r_stat, MD3_RADIUS_LG,
-                wifi_conn ? MD3_DARK_TERTIARY_CONTAINER : MD3_DARK_SURFACE_CONTAINER,
-                MD3_DARK_OUTLINE_VARIANT, wifi_conn ? 0 : 1);
-      draw_icon_status(52, 164, wifi_conn ? ICON_CHECK : ICON_INFO,
-                       wifi_conn ? MD3_DARK_TERTIARY : MD3_DARK_SURFACE_CONTAINER_HIGHEST,
-                       wifi_conn ? MD3_DARK_ON_TERTIARY : MD3_DARK_ON_SURFACE);
-      char wtxt[160];
-      if (wifi_conn) snprintf(wtxt, sizeof(wtxt), "Connected to %s (%s)", wifi_ssid, wifi_ip);
-      else snprintf(wtxt, sizeof(wtxt), "%s", wifi_status_note[0] ? wifi_status_note : "Tap a Wi-Fi network below to connect");
-      draw_text_clipped(78, 154, 680, wtxt, wifi_conn ? MD3_DARK_ON_TERTIARY_CONTAINER : MD3_DARK_ON_SURFACE, MD3_FONT_TITLE_MD);
+                net_online ? MD3_DARK_TERTIARY_CONTAINER : MD3_DARK_SURFACE_CONTAINER,
+                MD3_DARK_OUTLINE_VARIANT, net_online ? 0 : 1);
+      draw_icon_status(52, 164, net_online ? ICON_CHECK : ICON_INFO,
+                       net_online ? MD3_DARK_TERTIARY : MD3_DARK_SURFACE_CONTAINER_HIGHEST,
+                       net_online ? MD3_DARK_ON_TERTIARY : MD3_DARK_ON_SURFACE);
+      char wtxt[192];
+      if (wifi_conn && eth_conn)
+        snprintf(wtxt, sizeof(wtxt), "Online: Wi-Fi (%s) & Ethernet (%s)", wifi_ssid, eth_ip);
+      else if (eth_conn)
+        snprintf(wtxt, sizeof(wtxt), "Ethernet connected (%s) - Online! You can skip Wi-Fi.", eth_ip);
+      else if (wifi_conn)
+        snprintf(wtxt, sizeof(wtxt), "Connected to Wi-Fi: %s (%s)", wifi_ssid, wifi_ip);
+      else
+        snprintf(wtxt, sizeof(wtxt), "%s", wifi_status_note[0] ? wifi_status_note : "Select a Wi-Fi network below to connect");
+      draw_text_clipped(78, 154, 680, wtxt, net_online ? MD3_DARK_ON_TERTIARY_CONTAINER : MD3_DARK_ON_SURFACE, MD3_FONT_TITLE_MD);
       draw_button(&r_rescan, "Rescan", NULL, "[]", BTN_STYLE_COMPACT_TONAL, 0);
 
       UiRect r_list = {24, 204, 912, 234};
@@ -1674,7 +2065,7 @@ static int run_installer_wizard(void) {
         for (int idx = 0; idx < 5 && page_start + idx < net_count; idx++) {
           int i = page_start + idx;
           UiRect rr = {38, 216 + idx * 42, 884, 38};
-          int is_sel = (i == net_sel);
+          int is_sel = (!wifi_focus_continue && i == net_sel);
           draw_card(&rr, MD3_RADIUS_MD,
                     is_sel ? MD3_DARK_SURFACE_CONTAINER_HIGH : MD3_DARK_SURFACE_CONTAINER_LOW,
                     is_sel ? MD3_DARK_PRIMARY : MD3_RGBA(0, 0, 0, 0), is_sel ? 2 : 0);
@@ -1688,8 +2079,16 @@ static int run_installer_wizard(void) {
         }
       }
 
+      draw_text_centered(SCREEN_W / 2, 488,
+                         wifi_focus_continue ? "Press X / Enter to continue  |  Up / Left: Wi-Fi list"
+                                             : "X / Enter: Connect  |  Right / START: Continue",
+                         MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
       draw_button(&r_prev, "Back", "Hardware check", "O", BTN_STYLE_TONAL, 0);
-      draw_button(&r_next, wifi_conn ? "Continue" : "Skip (Offline)", "Choose Linux edition", "X", BTN_STYLE_FILLED_PRIMARY, 0);
+      draw_button(&r_next,
+                  wifi_conn ? "Continue" : (eth_conn ? "Continue (Ethernet)" : "Skip (Offline)"),
+                  "Choose Linux edition",
+                  wifi_focus_continue ? "X" : "START",
+                  BTN_STYLE_FILLED_PRIMARY, wifi_focus_continue);
     } else if (step == 2) {
       draw_wizard_chrome(2, "Choose Your Edition");
       UiRect c0 = {24, 136, 444, 300};
@@ -1703,7 +2102,7 @@ static int run_installer_wizard(void) {
       draw_text(46, 260, "- Touch-tuned XFCE4 panel & Whisker Menu", MD3_DARK_ON_SURFACE, MD3_FONT_BODY_MD);
       draw_text(46, 286, "- Thunar files, terminal, browser & video", MD3_DARK_ON_SURFACE, MD3_FONT_BODY_MD);
       draw_text(46, 312, "- Hardware OpenGL ES 2.0 & desktop OpenGL", MD3_DARK_ON_SURFACE, MD3_FONT_BODY_MD);
-      draw_text(46, 348, "Requires Wi-Fi (~370 MB installed)", MD3_DARK_WARNING, MD3_FONT_LABEL_SM);
+      draw_text(46, 348, "Requires internet (~370 MB installed)", MD3_DARK_WARNING, MD3_FONT_LABEL_SM);
 
       draw_card(&c1, MD3_RADIUS_LG, !mode_desktop ? MD3_DARK_SURFACE_CONTAINER_HIGH : MD3_DARK_SURFACE_CONTAINER,
                 !mode_desktop ? MD3_DARK_PRIMARY : MD3_DARK_OUTLINE_VARIANT, !mode_desktop ? 2 : 1);
@@ -2034,8 +2433,8 @@ static int run_installer_wizard(void) {
       } else if (too_big) {
         draw_text_centered(SCREEN_W / 2, 490, "Uncheck some bundles or free SD card space to continue",
                            MD3_DARK_ERROR, MD3_FONT_LABEL_SM);
-      } else if (!wifi_conn) {
-        draw_text_centered(SCREEN_W / 2, 490, "Offline: extras require Wi-Fi",
+      } else if (!net_online) {
+        draw_text_centered(SCREEN_W / 2, 490, "Offline: extras require internet",
                            MD3_DARK_WARNING, MD3_FONT_LABEL_SM);
       } else {
         draw_text_centered(SCREEN_W / 2, 490, "Tap cards or D-Pad + [] to toggle",
@@ -2104,17 +2503,40 @@ static int run_installer_wizard(void) {
         step = 0;
       } else if ((tap && hit_test(&r_next, tx, ty)) || btn == INP_START) {
         step = 2;
-      } else if (btn == INP_UP && net_count > 0) {
-        net_sel = (net_sel + net_count - 1) % net_count;
-      } else if (btn == INP_DOWN && net_count > 0) {
-        net_sel = (net_sel + 1) % net_count;
+      } else if (btn == INP_RIGHT) {
+        wifi_focus_continue = 1;
+      } else if (btn == INP_LEFT) {
+        if (net_count > 0) wifi_focus_continue = 0;
+      } else if (btn == INP_UP) {
+        if (wifi_focus_continue && net_count > 0) {
+          wifi_focus_continue = 0;
+          net_sel = net_count - 1;
+        } else if (net_count > 0) {
+          if (net_sel > 0) net_sel--;
+          else wifi_focus_continue = 1;
+        }
+      } else if (btn == INP_DOWN) {
+        if (!wifi_focus_continue && net_count > 0) {
+          if (net_sel + 1 < net_count) net_sel++;
+          else wifi_focus_continue = 1;
+        } else if (net_count > 0) {
+          wifi_focus_continue = 0;
+          net_sel = 0;
+        }
+      } else if (btn == INP_CROSS && (wifi_focus_continue || net_count == 0)) {
+        step = 2;
       } else {
         int picked = -1;
         if (tap) {
           int page_start = (net_sel / 5) * 5;
           for (int idx = 0; idx < 5 && page_start + idx < net_count; idx++) {
             UiRect rr = {38, 216 + idx * 42, 884, 38};
-            if (hit_test(&rr, tx, ty)) { picked = page_start + idx; net_sel = picked; break; }
+            if (hit_test(&rr, tx, ty)) {
+              picked = page_start + idx;
+              net_sel = picked;
+              wifi_focus_continue = 0;
+              break;
+            }
           }
         } else if (btn == INP_CROSS && net_count > 0) {
           picked = net_sel;
@@ -2141,14 +2563,14 @@ static int run_installer_wizard(void) {
             fb_present();
             int rc = system(wcmd);
             query_wifi_status(&wifi_conn, wifi_ssid, sizeof(wifi_ssid), wifi_ip, sizeof(wifi_ip));
+            query_eth_status(&eth_conn, eth_ip, sizeof(eth_ip));
             if (!wifi_conn || rc != 0) {
               snprintf(wifi_status_note, sizeof(wifi_status_note), "Could not connect to %s - check password and retry", nets[picked].ssid);
             } else {
               wifi_status_note[0] = '\0';
+              wifi_focus_continue = 1;
             }
           }
-        } else if (btn == INP_CROSS && net_count == 0) {
-          step = 2;
         }
       }
     } else if (step == 2) {

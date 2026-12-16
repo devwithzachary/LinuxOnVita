@@ -23,8 +23,8 @@
 #include "../../app/md3_fonts.h"
 #include "../../design/md3_tokens.h"
 
-#define SCREEN_W 960
-#define SCREEN_H 544
+static int g_scr_w = 960;
+static int g_scr_h = 544;
 
 static volatile sig_atomic_t g_running = 1;
 static int g_fb_fd = -1;
@@ -32,7 +32,7 @@ static uint8_t *g_fb_mem = NULL;
 static long g_fb_map_size = 0;
 static struct fb_var_screeninfo g_vinfo;
 static struct fb_fix_screeninfo g_finfo;
-static uint32_t g_backbuf[SCREEN_W * SCREEN_H];
+static uint32_t *g_backbuf = NULL;
 
 static void handle_sig(int sig) {
   (void)sig;
@@ -52,23 +52,23 @@ static inline uint32_t blend_pixel(uint32_t dst, uint32_t src, uint8_t alpha) {
 }
 
 static inline void put_pixel_alpha(int x, int y, uint32_t color, uint8_t cov) {
-  if (x < 0 || x >= SCREEN_W || y < 0 || y >= SCREEN_H || cov == 0) return;
+  if (x < 0 || x >= g_scr_w || y < 0 || y >= g_scr_h || cov == 0) return;
   uint8_t src_a = (uint8_t)((color >> 24) & 0xFFu);
   uint8_t eff_a = (uint8_t)(((uint32_t)src_a * (uint32_t)cov + 127u) / 255u);
   if (eff_a == 0) return;
-  uint32_t *p = &g_backbuf[y * SCREEN_W + x];
+  uint32_t *p = &g_backbuf[y * g_scr_w + x];
   *p = blend_pixel(*p, color, eff_a);
 }
 
 static void draw_rect(int x, int y, int w, int h, uint32_t color) {
   if (x < 0) { w += x; x = 0; }
   if (y < 0) { h += y; y = 0; }
-  if (x + w > SCREEN_W) w = SCREEN_W - x;
-  if (y + h > SCREEN_H) h = SCREEN_H - y;
+  if (x + w > g_scr_w) w = g_scr_w - x;
+  if (y + h > g_scr_h) h = g_scr_h - y;
   if (w <= 0 || h <= 0) return;
   uint32_t opaque = color | 0xFF000000u;
   for (int j = y; j < y + h; j++) {
-    uint32_t *row = &g_backbuf[j * SCREEN_W];
+    uint32_t *row = &g_backbuf[j * g_scr_w];
     for (int i = x; i < x + w; i++) row[i] = opaque;
   }
 }
@@ -125,14 +125,14 @@ static void draw_text_centered(int cx, int y, const char *str, uint32_t color, M
       const uint8_t *bmp = &f->bitmap[g->offset];
       for (int row = 0; row < g->h; row++) {
         int py = gy0 + row;
-        if (py < 0 || py >= SCREEN_H) continue;
-        uint32_t *fb_row = &g_backbuf[py * SCREEN_W];
+        if (py < 0 || py >= g_scr_h) continue;
+        uint32_t *fb_row = &g_backbuf[py * g_scr_w];
         const uint8_t *src_row = &bmp[row * g->w];
         for (int col = 0; col < g->w; col++) {
           uint8_t cov = src_row[col];
           if (!cov) continue;
           int px = gx0 + col;
-          if (px >= 0 && px < SCREEN_W) fb_row[px] = blend_pixel(fb_row[px], color, cov);
+          if (px >= 0 && px < g_scr_w) fb_row[px] = blend_pixel(fb_row[px], color, cov);
         }
       }
     }
@@ -140,17 +140,33 @@ static void draw_text_centered(int cx, int y, const char *str, uint32_t color, M
   }
 }
 
-static void fb_present(void) {
+static void fb_fill_surface(void) {
   if (!g_fb_mem) return;
-  int copy_w = (int)g_vinfo.xres < SCREEN_W ? (int)g_vinfo.xres : SCREEN_W;
-  int copy_h = (int)g_vinfo.yres < SCREEN_H ? (int)g_vinfo.yres : SCREEN_H;
+  int fast_abgr = (g_vinfo.bits_per_pixel == 32 && g_vinfo.red.offset == 0 &&
+                   g_vinfo.green.offset == 8 && g_vinfo.blue.offset == 16);
+  uint32_t r_off = g_vinfo.red.offset, g_off = g_vinfo.green.offset, b_off = g_vinfo.blue.offset;
+  uint32_t a_off = g_vinfo.transp.length ? g_vinfo.transp.offset : 24u;
+  uint32_t p = MD3_DARK_SURFACE;
+  uint32_t px = fast_abgr ? (p | 0xFF000000u) :
+                (((p & 0xFFu) << r_off) | (((p >> 8) & 0xFFu) << g_off) |
+                 (((p >> 16) & 0xFFu) << b_off) | (0xFFu << a_off));
+  for (uint32_t y = 0; y < g_vinfo.yres; y++) {
+    uint32_t *dst = (uint32_t *)(g_fb_mem + (size_t)y * g_finfo.line_length);
+    for (uint32_t x = 0; x < g_vinfo.xres; x++) dst[x] = px;
+  }
+}
+
+static void fb_present(void) {
+  if (!g_fb_mem || !g_backbuf) return;
+  int copy_w = (int)g_vinfo.xres < g_scr_w ? (int)g_vinfo.xres : g_scr_w;
+  int copy_h = (int)g_vinfo.yres < g_scr_h ? (int)g_vinfo.yres : g_scr_h;
   int fast_abgr = (g_vinfo.bits_per_pixel == 32 && g_vinfo.red.offset == 0 &&
                    g_vinfo.green.offset == 8 && g_vinfo.blue.offset == 16);
   uint32_t r_off = g_vinfo.red.offset, g_off = g_vinfo.green.offset, b_off = g_vinfo.blue.offset;
   uint32_t a_off = g_vinfo.transp.length ? g_vinfo.transp.offset : 24u;
   for (int y = 0; y < copy_h; y++) {
     uint32_t *dst = (uint32_t *)(g_fb_mem + (size_t)y * g_finfo.line_length);
-    const uint32_t *src = &g_backbuf[y * SCREEN_W];
+    const uint32_t *src = &g_backbuf[y * g_scr_w];
     if (fast_abgr) {
       memcpy(dst, src, (size_t)copy_w * 4u);
     } else {
@@ -235,13 +251,23 @@ int main(void) {
     close(g_fb_fd);
     return 1;
   }
+  g_scr_w = (g_vinfo.xres > 0) ? (int)g_vinfo.xres : 960;
+  g_scr_h = (g_vinfo.yres > 0) ? (int)g_vinfo.yres : 544;
+  g_backbuf = (uint32_t *)malloc((size_t)g_scr_w * (size_t)g_scr_h * sizeof(uint32_t));
+  if (!g_backbuf) {
+    close(g_fb_fd);
+    return 1;
+  }
+
   g_fb_map_size = (long)g_finfo.line_length * (long)g_vinfo.yres_virtual;
   if (g_fb_map_size <= 0) g_fb_map_size = (long)g_finfo.line_length * (long)g_vinfo.yres;
   g_fb_mem = (uint8_t *)mmap(NULL, (size_t)g_fb_map_size, PROT_READ | PROT_WRITE, MAP_SHARED, g_fb_fd, 0);
   if (g_fb_mem == MAP_FAILED) {
+    free(g_backbuf);
     close(g_fb_fd);
     return 1;
   }
+  fb_fill_surface();
 
   int input_fds[8];
   int input_cnt = open_input_fds(input_fds, 8);
@@ -256,15 +282,22 @@ int main(void) {
       break;
     }
 
-    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) g_backbuf[i] = MD3_DARK_SURFACE;
+    int total_px = g_scr_w * g_scr_h;
+    for (int i = 0; i < total_px; i++) g_backbuf[i] = MD3_DARK_SURFACE;
+
+    int cx = g_scr_w / 2;
+    int cy = g_scr_h / 2;
 
     /* Centered MD3 Brand & Indeterminate Progress Indicator */
-    draw_rounded_rect(SCREEN_W / 2 - 22, 168, 44, 8, 4, MD3_DARK_PRIMARY);
-    draw_text_centered(SCREEN_W / 2, 194, "LinuxOnVita", MD3_DARK_ON_SURFACE, MD3_FONT_TITLE_LG);
-    draw_text_centered(SCREEN_W / 2, 232, "PlayStation Vita - Linux 6.12", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_BODY_MD);
+    draw_rounded_rect(cx - 22, cy - 104, 44, 8, 4, MD3_DARK_PRIMARY);
+    draw_text_centered(cx, cy - 78, "LinuxOnVita", MD3_DARK_ON_SURFACE, MD3_FONT_TITLE_LG);
+    draw_text_centered(cx, cy - 40,
+                       g_scr_w >= 1280 ? "PlayStation TV - Linux 6.12"
+                                       : "PlayStation Vita - Linux 6.12",
+                       MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_BODY_MD);
 
     int track_w = 340, track_h = 8;
-    int track_x = (SCREEN_W - track_w) / 2, track_y = 276;
+    int track_x = cx - track_w / 2, track_y = cy + 4;
     draw_rounded_rect(track_x, track_y, track_w, track_h, 4, MD3_DARK_SURFACE_CONTAINER_HIGHEST);
 
     float phase = (float)(frame % 60) / 60.0f;
@@ -278,10 +311,10 @@ int main(void) {
 
     char msg[128];
     read_status_msg(msg, sizeof(msg));
-    draw_text_centered(SCREEN_W / 2, 304, msg, MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_LG);
+    draw_text_centered(cx, cy + 32, msg, MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_LG);
 
-    draw_rounded_rect(SCREEN_W / 2 - 124, 476, 248, 28, 14, MD3_DARK_SURFACE_CONTAINER);
-    draw_text_centered(SCREEN_W / 2, 482, "Press SELECT to show boot log", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
+    draw_rounded_rect(cx - 124, g_scr_h - 68, 248, 28, 14, MD3_DARK_SURFACE_CONTAINER);
+    draw_text_centered(cx, g_scr_h - 62, "Press SELECT to show boot log", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
 
     fb_present();
     usleep(33000);
@@ -290,6 +323,7 @@ int main(void) {
 
   for (int i = 0; i < input_cnt; i++) close(input_fds[i]);
   munmap(g_fb_mem, (size_t)g_fb_map_size);
+  free(g_backbuf);
   close(g_fb_fd);
   return 0;
 }

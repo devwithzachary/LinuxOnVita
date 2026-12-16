@@ -1,0 +1,29 @@
+LinuxOnVita PSTV Probe v1.01 Kernel Module Segment & Export Dump
+
+[SceEhci] taiGetModuleInfoForKernel failed: 0x90010002
+[SceOhci] taiGetModuleInfoForKernel failed: 0x90010002
+MODULE SceUsbd (name=SceUsbd): modid=0x00010B75 nid=0x30F24FD2 text_base=0x01E10000 text_size=0x0000D000 (wrote=0x0000D000) exports=[0x01E1BA1C..0x01E1BA7C] imports=[0x01E1BA7C..0x01E1BB54]
+[SceUsbPhy] taiGetModuleInfoForKernel failed: 0x90010002
+MODULE SceUsbServ (name=SceUsbServ): modid=0x00010BFD nid=0x79FB9C0F text_base=0x01AF4000 text_size=0x00004000 (wrote=0x00004000) exports=[0x01AF661C..0x01AF667C] imports=[0x01AF667C..0x01AF6874]
+[SceUsbHost] taiGetModuleInfoForKernel failed: 0x90010002
+[SceUsbHid] taiGetModuleInfoForKernel failed: 0x90010002
+MODULE SceUsbSerial (name=SceUsbSerial): modid=0x00010C35 nid=0x20C4E6EF text_base=0x01AFC000 text_size=0x00003000 (wrote=0x00003000) exports=[0x01AFE48C..0x01AFE4CC] imports=[0x01AFE4CC..0x01AFE5C8]
+MODULE SceUsbPspcm (name=SceUsbPspcm): modid=0x00020F9D nid=0xB9EA75F6 text_base=0x01FD4000 text_size=0x00005000 (wrote=0x00005000) exports=[0x01FD7E6C..0x01FD7EAC] imports=[0x01FD7EAC..0x01FD7F84]
+[SceUsbstor] taiGetModuleInfoForKernel failed: 0x90010002
+[SceUsbstorVStor] taiGetModuleInfoForKernel failed: 0x90010002
+MODULE SceUsbAudio (name=SceUsbAudio): modid=0x00011013 nid=0x981357D6 text_base=0x0225C000 text_size=0x00004000 (wrote=0x00004000) exports=[0x0225F44C..0x0225F4AC] imports=[0x0225F4AC..0x0225F584]
+MODULE SceUsbEtherRtl (name=SceUsbEtherRtl): modid=0x00020AFD nid=0xFF547492 text_base=0x01F84000 text_size=0x00005000 (wrote=0x00005000) exports=[0x01F8770C..0x01F8774C] imports=[0x01F8774C..0x01F8798C]
+MODULE SceUsbEtherSmsc (name=SceUsbEtherSmsc): modid=0x000208D9 nid=0xEDAEF162 text_base=0x01EC6000 text_size=0x00003000 (wrote=0x00003000) exports=[0x01EC830C..0x01EC832C] imports=[0x01EC832C..0x01EC8524]
+[SceUsbEther] taiGetModuleInfoForKernel failed: 0x90010002
+MODULE SceUdcd (name=SceUdcd): modid=0x00010BBF nid=0xB0275A37 text_base=0x01E30000 text_size=0x0000C000 (wrote=0x0000C000) exports=[0x01E39C4C..0x01E39CAC] imports=[0x01E39CAC..0x01E39E80]
+MODULE SceHdmi (name=SceHdmi): modid=0x000100F7 nid=0x7C2BF963 text_base=0x00C08000 text_size=0x0000D000 (wrote=0x0000D000) exports=[0x00C11EEC..0x00C11F2C] imports=[0x00C11F2C..0x00C12124]
+MODULE SceDisplay (name=SceDisplay): modid=0x000100FD nid=0x1799B7AD text_base=0x00C48000 text_size=0x0000B000 (wrote=0x0000B000) exports=[0x00C4FC4C..0x00C4FCAC] imports=[0x00C4FCAC..0x00C5000C]
+MODULE SceAudio (name=SceAudio): modid=0x00010A8D nid=0xBA583E43 text_base=0x01AC8000 text_size=0x0000E000 (wrote=0x0000E000) exports=[0x01ACF68C..0x01ACF6EC] imports=[0x01ACF6EC..0x01ACF950]
+MODULE SceAVConfig (name=SceAVConfig): modid=0x000111F3 nid=0x55A6E312 text_base=0x0235C000 text_size=0x00007000 (wrote=0x00007000) exports=[0x02360DFC..0x02360E5C] imports=[0x02360E5C..0x02361174]
+MODULE SceCodec (name=SceCodec): modid=0x00010A69 nid=0x81D228FE text_base=0x01A58000 text_size=0x00003000 (wrote=0x00003000) exports=[0x01A58D1C..0x01A58D5C] imports=[0x01A58D5C..0x01A58E7C]
+MODULE SceKernelDmacMgr (name=SceKernelDmacMgr): modid=0x000100C7 nid=0x01A3B7B0 text_base=0x008EE000 text_size=0x00003000 (wrote=0x00003000) exports=[0x008F01FC..0x008F025C] imports=[0x008F025C..0x008F03C4]
+MODULE SceLowio (name=SceLowio): modid=0x000100EB nid=0xEE520DFD text_base=0x00AE0000 text_size=0x0000B000 (wrote=0x0000B000) exports=[0x00AE732C..0x00AE746C] imports=[0x00AE746C..0x00AE758C]
+MODULE SceSyscon (name=SceSyscon): modid=0x000100F1 nid=0x28256CDE text_base=0x00AF0000 text_size=0x0000C000 (wrote=0x0000C000) exports=[0x00AF84FC..0x00AF853C] imports=[0x00AF853C..0x00AF86A4]
+MODULE SceBt (name=SceBt): modid=0x00020DA5 nid=0x67E0C2EB text_base=0x02020000 text_size=0x00022000 (wrote=0x00022000) exports=[0x0203E18C..0x0203E1EC] imports=[0x0203E1EC..0x0203E474]
+MODULE SceCtrl (name=SceCtrl): modid=0x000109C5 nid=0xC3B4D605 text_base=0x01A38000 text_size=0x00009000 (wrote=0x00009000) exports=[0x01A3EEFC..0x01A3EF5C] imports=[0x01A3EF5C..0x01A3F154]
+MODULE SceHid (name=SceHid): modid=0x00011037 nid=0x71C962A3 text_base=0x022A8000 text_size=0x00008000 (wrote=0x00008000) exports=[0x022AE46C..0x022AE4CC] imports=[0x022AE4CC..0x022AE658]
