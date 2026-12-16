@@ -464,8 +464,8 @@ deploy_desktop_helpers() {
     [ -f /usr/bin/vita-help ] && cp /usr/bin/vita-help "${TARGET}/usr/bin/vita-help" 2>/dev/null || true
     [ -f /usr/bin/vita-diagnostics ] && cp /usr/bin/vita-diagnostics "${TARGET}/usr/bin/vita-diagnostics" 2>/dev/null || true
     [ -f /usr/bin/vita-extras ] && cp /usr/bin/vita-extras "${TARGET}/usr/bin/vita-extras" 2>/dev/null || true
-    [ -f /usr/bin/vita-power-menu ] && cp /usr/bin/vita-power-menu "${TARGET}/usr/bin/vita-power-menu" 2>/dev/null && chmod 0755 "${TARGET}/usr/bin/vita-power-menu" 2>/dev/null || true
-    for gui in vita-cpu-gui vita-welcome-gui; do
+    rm -f "${TARGET}/usr/bin/vita-power-menu" 2>/dev/null || true
+    for gui in vita-cpu-gui vita-welcome-gui vita-power-gui; do
         [ -f "/usr/share/alpine/bin/${gui}" ] && cp -f "/usr/share/alpine/bin/${gui}" "${TARGET}/usr/bin/${gui}" 2>/dev/null || true
     done
     [ -x "${TARGET}/usr/bin/vita-gpu-gui" ] && [ -f /usr/share/alpine/extras/vita-gpu-gui ] && cp -f /usr/share/alpine/extras/vita-gpu-gui "${TARGET}/usr/bin/vita-gpu-gui" 2>/dev/null || true
@@ -670,6 +670,20 @@ Icon=utilities-system-monitor
 Terminal=false
 Categories=Settings;System;
 EOF
+
+    cat << 'EOF' > "${TARGET}/usr/share/applications/vita-power-menu.desktop"
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Power & Session
+Comment=Log out, restart to VitaOS, or power off
+Exec=/usr/bin/vita-power-gui
+Icon=system-shutdown
+Terminal=false
+StartupNotify=false
+Categories=System;
+EOF
+    chmod 0755 "${TARGET}/usr/share/applications/vita-power-menu.desktop" 2>/dev/null || true
 
     rm -f "${TARGET}/usr/share/applications/vita-wifi.desktop" "${TARGET}/usr/share/applications/vita-nmtui.desktop"
     cat << 'EOF' > "${TARGET}/usr/share/applications/vita-network.desktop"
@@ -933,7 +947,7 @@ EOF
         <value type="int" value="4"/>
         <value type="int" value="7"/>
 ${batt_id_xml}        <value type="int" value="5"/>
-        <value type="int" value="6"/>
+        <value type="int" value="9"/>
       </property>
     </property>
   </property>
@@ -956,7 +970,7 @@ ${batt_id_xml}        <value type="int" value="5"/>
       <property name="digital-layout" type="uint" value="3"/>
       <property name="digital-time-format" type="string" value="%H:%M"/>
     </property>
-    <property name="plugin-6" type="string" value="launcher">
+    <property name="plugin-9" type="string" value="launcher">
       <property name="items" type="array">
         <value type="string" value="vita-power-menu.desktop"/>
       </property>
@@ -971,16 +985,20 @@ ${batt_plugin_xml}  </property>
 </channel>
 EOF
 
-    mkdir -p "${cfg_root}/panel/launcher-6"
-    cat << 'EOF' > "${cfg_root}/panel/launcher-6/vita-power-menu.desktop"
+    mkdir -p "${cfg_root}/panel/launcher-9"
+    cat << 'EOF' > "${cfg_root}/panel/launcher-9/vita-power-menu.desktop"
 [Desktop Entry]
+Version=1.0
 Type=Application
 Name=Power & Session
 Comment=Log out, restart to VitaOS, or power off
-Exec=/usr/bin/vita-power-menu
+Exec=/usr/bin/vita-power-gui
 Icon=system-shutdown
 Terminal=false
+StartupNotify=false
 EOF
+    chmod 0755 "${cfg_root}/panel/launcher-9/vita-power-menu.desktop" 2>/dev/null || true
+    rm -rf "${cfg_root}/panel/launcher-6" 2>/dev/null || true
 
     if [ -d /sys/class/power_supply/vita-battery ]; then
         cat << 'EOF' > "${cfg_root}/panel/battery-8.rc"
@@ -1480,9 +1498,9 @@ EOF
        [ -f "${TARGET}/usr/lib/xfce4/panel/plugins/libpulseaudio-plugin.so" ] && \
        [ -f "${TARGET}/usr/lib/xfce4/panel/plugins/libbattery.so" ] && \
        ls "${TARGET}"/usr/lib/NetworkManager/*/libnm-device-plugin-wifi.so >/dev/null 2>&1; then
-        printf '2.0-xfce4-r23\n' > "${TARGET}/etc/vita-desktop-version"
+        printf '2.0-xfce4-r24\n' > "${TARGET}/etc/vita-desktop-version"
     else
-        printf '2.0-xfce4-r23-pending\n' > "${TARGET}/etc/vita-desktop-version"
+        printf '2.0-xfce4-r24-pending\n' > "${TARGET}/etc/vita-desktop-version"
     fi
 }
 
@@ -1621,7 +1639,7 @@ fi
 
 # Only refresh configs and optional checks on first setup or version upgrade
 DESK_VER="$(cat "${TARGET}/etc/vita-desktop-version" 2>/dev/null || true)"
-if [ $CONFIGURE_ONLY -eq 1 ] || [ $NEEDS_SETUP -eq 1 ] || [ $FORCE_SETUP -eq 1 ] || [ "${DESK_VER}" != "2.0-xfce4-r23" ]; then
+if [ $CONFIGURE_ONLY -eq 1 ] || [ $NEEDS_SETUP -eq 1 ] || [ $FORCE_SETUP -eq 1 ] || [ "${DESK_VER}" != "2.0-xfce4-r24" ]; then
     if [ $CONFIGURE_ONLY -eq 0 ]; then
         NEED_ONLINE_UPG=0
         if [ -f "${TARGET}/etc/alpine-release" ] && ! grep -qs '^3\.25\.' "${TARGET}/etc/alpine-release" 2>/dev/null; then
@@ -1682,8 +1700,8 @@ fi
 # Always refresh local initramfs-bundled GPU drivers, tools, and extras on boot
 if [ $CONFIGURE_ONLY -eq 0 ] && [ -d "${TARGET}/usr/bin" ]; then
     [ -f /usr/bin/vita-extras ] && cp -f /usr/bin/vita-extras "${TARGET}/usr/bin/vita-extras" 2>/dev/null && chmod 0755 "${TARGET}/usr/bin/vita-extras" 2>/dev/null || true
-    [ -f /usr/bin/vita-power-menu ] && cp -f /usr/bin/vita-power-menu "${TARGET}/usr/bin/vita-power-menu" 2>/dev/null && chmod 0755 "${TARGET}/usr/bin/vita-power-menu" 2>/dev/null || true
-    for gui in vita-cpu-gui vita-welcome-gui; do
+    rm -f "${TARGET}/usr/bin/vita-power-menu" 2>/dev/null || true
+    for gui in vita-cpu-gui vita-welcome-gui vita-power-gui; do
         if [ -f "/usr/share/alpine/bin/${gui}" ]; then
             cp -f "/usr/share/alpine/bin/${gui}" "${TARGET}/usr/bin/${gui}" 2>/dev/null && chmod 0755 "${TARGET}/usr/bin/${gui}" 2>/dev/null || true
         fi

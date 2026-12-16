@@ -3,6 +3,29 @@
 All notable changes to LinuxOnVita are documented here.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) conventions.
 
+## [v2.0.0-BETA-6] - 2026-12-16
+
+### What's New
+- Added PlayStation TV HDMI digital audio output so sound plays cleanly through your television or monitor speakers.
+- Added PlayStation TV USB Host support for wired keyboards, mice, touchscreens, gamepads, and USB storage devices.
+- Added PlayStation TV wired Ethernet support with automatic network startup and status reporting in the first-launch installer.
+- Added physical USB keyboard typing, USB mouse cursor control, and USB touchscreen support inside the first-launch setup wizard.
+- Added a dedicated Power and Session dialog for the bottom-right taskbar power icon with Log Out, Restart to VitaOS, and Power Off buttons.
+
+### What's Changed
+- Expanded the boot splash screen to fill 1280x720 HDMI displays edge-to-edge on PlayStation TV consoles.
+- Updated the Wi-Fi setup step in the first-launch installer to highlight active wired Ethernet connections and allow continuing directly with Cross or Enter.
+- Updated repository documentation, hardware compatibility tables, and contributor guidelines for v2.0.0.
+- Updated the Vita launcher app and package metadata to v2.0.0-BETA-6.
+
+### What's Fixed
+- Fixed PlayStation TV 1280x720 HDMI video output alignment so the screen renders cleanly without horizontal shearing or offset.
+- Fixed console boot messages bleeding over the first-launch installer screen on startup.
+- Fixed the bottom-right desktop taskbar power button failing to respond to clicks on its session action buttons.
+
+### Not Yet Done
+- Final cross-hardware verification across PS Vita 1000, PS Vita 2000, and PlayStation TV before cutting the stable v2.0.0 release.
+
 ## [v2.0.0-BETA-5] - 2026-12-16
 
 ### What's New

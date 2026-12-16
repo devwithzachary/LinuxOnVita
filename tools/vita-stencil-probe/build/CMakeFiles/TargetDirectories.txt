@@ -1,6 +1,0 @@
-/build/tools/vita-stencil-probe/build/CMakeFiles/StencilProbe.dir
-/build/tools/vita-stencil-probe/build/CMakeFiles/StencilProbe-velf.dir
-/build/tools/vita-stencil-probe/build/CMakeFiles/StencilProbe.self-self.dir
-/build/tools/vita-stencil-probe/build/CMakeFiles/StencilProbe.vpk-vpk.dir
-/build/tools/vita-stencil-probe/build/CMakeFiles/edit_cache.dir
-/build/tools/vita-stencil-probe/build/CMakeFiles/rebuild_cache.dir

@@ -1,0 +1,1120 @@
+diff --git a/arch/arm/boot/dts/pstv.dts b/arch/arm/boot/dts/pstv.dts
+index 264a7032b..6ad2c5451 100644
+--- a/arch/arm/boot/dts/pstv.dts
++++ b/arch/arm/boot/dts/pstv.dts
+@@ -11,8 +11,11 @@
+ #include "vita.dtsi"
+ 
+ / {
++	model = "Sony PlayStation TV (VTE-1000)";
++	compatible = "sony,pstv", "vita,vita";
++
+ 	chosen {
+-		bootargs = "earlyprintk keep_bootcon console=tty0 console=ttyS0,115200";
++		bootargs = "quiet loglevel=1 vt.global_cursor_default=0 logo.nologo console=ttyS0,115200 console=tty0";
+ 
+ 		framebuffer0: framebuffer@20000000 {
+ 			compatible = "simple-framebuffer";
+@@ -30,22 +33,55 @@ &i2c0 {
+ 	status = "okay";
+ };
+ 
+-/* I2C1 has ADV7533 HDMI transmitter (0x38, 0x3D-0x3F) — disabled until
+- * a driver is written. Also has motion sensor (0x0C) and LCD brightness (0x64). */
++&i2c1 {
++	status = "okay";
++};
+ 
+-/* SDIF0 = eMMC, SDIF2 = WLAN/BT (SD8787 via SDIO) */
++&audio {
++	vita,hdmi-audio;
++	vita,hdmi-i2c = <&i2c1>;
++};
++
++/* SDIF0 = eMMC, SDIF1 = Game card / SD2Vita, SDIF2 = WLAN/BT, SDIF3 = Memory Card */
+ &sdif0 {
+ 	status = "okay";
+ };
+ 
+-/* SDIF1 (game card) and SDIF3 (microSD/SD2Vita) disabled --
+- * no cards present, and polling creates log spam */
++&sdif1 {
++	status = "okay";
++};
+ 
+ &sdif2 {
+ 	status = "okay";
+ };
+ 
++&sdif3 {
++	status = "okay";
++};
++
+ &display1 {
+ 	vita,panel-type = "hdmi";
++	vita,dst-x = <0>;
++	vita,dst-y = <0>;
++	status = "okay";
++};
++
++&usbphy {
++	status = "okay";
++};
++
++&ehci0 {
++	status = "okay";
++};
++
++&ohci0 {
++	status = "okay";
++};
++
++&ehci2 {
++	status = "okay";
++};
++
++&ohci2 {
+ 	status = "okay";
+ };
+diff --git a/arch/arm/boot/dts/vita.dtsi b/arch/arm/boot/dts/vita.dtsi
+index e22723bf7..80b35c873 100644
+--- a/arch/arm/boot/dts/vita.dtsi
++++ b/arch/arm/boot/dts/vita.dtsi
+@@ -363,13 +363,52 @@ audio: audio@e0420000 {
+ 			      <0xe0450000 0x1000>,
+ 			      <0xe0490000 0x1000>,
+ 			      <0xe04dc000 0x1000>,
+-			      <0xe3100000 0x4000>;
+-			reg-names = "dmac4", "i2s0", "i2s1", "i2s2", "i2s3", "i2s7", "aclkgen", "pervasive";
++			      <0xe3100000 0x4000>,
++			      <0xe04d0000 0x4000>;
++			reg-names = "dmac4", "i2s0", "i2s1", "i2s2", "i2s3", "i2s7", "aclkgen", "pervasive", "spdif";
+ 			interrupts = <GIC_SPI 88 IRQ_TYPE_LEVEL_HIGH>;
+ 			vita,codec-i2c = <&i2c0>;
+ 			vita,syscon = <&syscon>;
+ 			status = "okay";
+ 		};
++
++		usbphy: usb-phy@e3100084 {
++			compatible = "vita,usb-phy";
++			#phy-cells = <1>;
++			status = "disabled";
++		};
++
++		ehci0: usb@e40e0000 {
++			compatible = "generic-ehci";
++			reg = <0xe40e0000 0x200>;
++			interrupts = <GIC_SPI 114 IRQ_TYPE_LEVEL_HIGH>;
++			phys = <&usbphy 0>;
++			status = "disabled";
++		};
++
++		ohci0: usb@e40e0200 {
++			compatible = "generic-ohci";
++			reg = <0xe40e0200 0x200>;
++			interrupts = <GIC_SPI 113 IRQ_TYPE_LEVEL_HIGH>;
++			phys = <&usbphy 0>;
++			status = "disabled";
++		};
++
++		ehci2: usb@e4020000 {
++			compatible = "generic-ehci";
++			reg = <0xe4020000 0x200>;
++			interrupts = <GIC_SPI 118 IRQ_TYPE_LEVEL_HIGH>;
++			phys = <&usbphy 2>;
++			status = "disabled";
++		};
++
++		ohci2: usb@e4020200 {
++			compatible = "generic-ohci";
++			reg = <0xe4020200 0x200>;
++			interrupts = <GIC_SPI 117 IRQ_TYPE_LEVEL_HIGH>;
++			phys = <&usbphy 2>;
++			status = "disabled";
++		};
+ 	};
+ 
+ 	wlan_pwrseq: wlan-pwrseq {
+diff --git a/drivers/gpu/drm/vita/vita_drm.c b/drivers/gpu/drm/vita/vita_drm.c
+index 597a30a20..a6b2fcc4f 100644
+--- a/drivers/gpu/drm/vita/vita_drm.c
++++ b/drivers/gpu/drm/vita/vita_drm.c
+@@ -913,8 +913,8 @@ static void vita_iftu_commit_plane(struct vita_drm_device *vdev,
+ 	writel(0U, regs + base + IFTU_CFG_HLEFT_PAD);
+ 	writel(hright_pad, regs + base + IFTU_CFG_HRIGHT_PAD);
+ 	writel(0x2000U, regs + base + IFTU_CFG_DST_FMT);
+-	writel(vdev->dst_x + vdev->width, regs + base + IFTU_CFG_MAX_DST_W);
+-	writel(vdev->dst_y + vdev->height, regs + base + IFTU_CFG_MAX_DST_H);
++	writel(vdev->width, regs + base + IFTU_CFG_MAX_DST_W);
++	writel(vdev->height, regs + base + IFTU_CFG_MAX_DST_H);
+ 	writel(scale_w, regs + base + IFTU_CFG_SCALE_W);
+ 	writel(scale_h, regs + base + IFTU_CFG_SCALE_H);
+ 	writel(dst_x, regs + base + IFTU_CFG_DST_X);
+diff --git a/drivers/mfd/vita-syscon.c b/drivers/mfd/vita-syscon.c
+index 8c56c2947..62c8d93e9 100644
+--- a/drivers/mfd/vita-syscon.c
++++ b/drivers/mfd/vita-syscon.c
+@@ -47,6 +47,7 @@ void __weak sdhci_vita_quiesce_all(void)
+  * Power-up: enable clock, power on, de-assert reset.
+  * Power-down is the reverse: assert reset, power off, disable clock.
+  */
++#define SYSCON_CMD_USB_POWER		0x889
+ #define SYSCON_CMD_WIRELESS_POWER	0x88A
+ #define SYSCON_CMD_DEVICE_RESET		0x88F
+ #define SYSCON_DEVICE_RESET_WLANBT	0x10
+@@ -210,6 +211,24 @@ int vita_syscon_audio_clk_set(unsigned int rate, bool enable)
+ }
+ EXPORT_SYMBOL_GPL(vita_syscon_audio_clk_set);
+ 
++bool vita_syscon_is_ready(void)
++{
++	return vita_syscon_global != NULL;
++}
++EXPORT_SYMBOL_GPL(vita_syscon_is_ready);
++
++int vita_syscon_usb_vbus_set(bool enable)
++{
++	struct vita_syscon *syscon = vita_syscon_global;
++
++	if (!syscon || !syscon->short_command_write)
++		return -EPROBE_DEFER;
++
++	return syscon->short_command_write(syscon, SYSCON_CMD_USB_POWER,
++					   enable ? 1U : 0U, 2);
++}
++EXPORT_SYMBOL_GPL(vita_syscon_usb_vbus_set);
++
+ bool vita_syscon_headphone_is_plugged(void)
+ {
+ 	return atomic_read(&vita_hp_plugged) != 0;
+diff --git a/drivers/phy/Kconfig b/drivers/phy/Kconfig
+index f73abff41..57be2cc5b 100644
+--- a/drivers/phy/Kconfig
++++ b/drivers/phy/Kconfig
+@@ -82,6 +82,14 @@ config PHY_AIROHA_PCIE
+ 	  This driver create the basic PHY instance and provides initialize
+ 	  callback for PCIe GEN3 port.
+ 
++config PHY_VITA_USB
++	tristate "PlayStation Vita / PSTV USB PHY driver"
++	depends on ARCH_VITA || COMPILE_TEST
++	select GENERIC_PHY
++	help
++	  Enable this to support the Kermit USB 2.0 Host PHYs on
++	  PlayStation Vita and PlayStation TV (VTE-1000).
++
+ source "drivers/phy/allwinner/Kconfig"
+ source "drivers/phy/amlogic/Kconfig"
+ source "drivers/phy/broadcom/Kconfig"
+diff --git a/drivers/phy/Makefile b/drivers/phy/Makefile
+index ebc399560..1ba434935 100644
+--- a/drivers/phy/Makefile
++++ b/drivers/phy/Makefile
+@@ -11,6 +11,7 @@ obj-$(CONFIG_PHY_XGENE)			+= phy-xgene.o
+ obj-$(CONFIG_PHY_PISTACHIO_USB)		+= phy-pistachio-usb.o
+ obj-$(CONFIG_USB_LGM_PHY)		+= phy-lgm-usb.o
+ obj-$(CONFIG_PHY_AIROHA_PCIE)		+= phy-airoha-pcie.o
++obj-$(CONFIG_PHY_VITA_USB)		+= phy-vita-usb.o
+ obj-y					+= allwinner/	\
+ 					   amlogic/	\
+ 					   broadcom/	\
+diff --git a/drivers/phy/phy-vita-usb.c b/drivers/phy/phy-vita-usb.c
+new file mode 100644
+index 000000000..c93baa026
+--- /dev/null
++++ b/drivers/phy/phy-vita-usb.c
+@@ -0,0 +1,239 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * PlayStation Vita / PlayStation TV USB PHY Driver
++ *
++ * Configures Pervasive USB clocks, resets, mode selection, PHY muxing,
++ * and port-specific VBUS/power sequencing for Kermit USB0/USB1/USB2
++ * Host controllers (EHCI/OHCI).
++ */
++
++#include <linux/completion.h>
++#include <linux/delay.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/notifier.h>
++#include <linux/mfd/vita-syscon.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/phy/phy.h>
++#include <linux/platform_device.h>
++#include <linux/spinlock.h>
++
++#define VITA_USB_NUM_PORTS		3
++
++#define VITA_PERV_MISC_PA		0xE3100000UL
++#define VITA_PERV_RESET_PA		0xE3101000UL
++#define VITA_PERV_GATE_PA		0xE3102000UL
++#define VITA_PERV2_PA			0xE3110000UL
++#define VITA_GPIO1_PA			0xE0100000UL
++
++#define PERV_MISC_USB_MODE(ch)		(0x084U + (ch) * 4U)
++#define PERV_MISC_USB_TUNE_A(ch)	(0x150U + (ch) * 4U)
++#define PERV_MISC_USB_TUNE_B(ch)	(0x15CU + (ch) * 4U)
++#define PERV_MISC_USB_PHY_MUX		0x17CU
++#define PERV2_USB_PHY_READY		0xF30U
++
++#define PERV_USB_RST_GATE_OFF(ch)	(0x090U + (ch) * 4U)
++
++#define GPIO_DIR_OFF			0x00U
++#define GPIO_SET_OFF			0x08U
++#define GPIO_CLEAR_OFF			0x0CU
++#define GPIO_LATCH_OFF			0x34U
++
++struct vita_usb_phy_priv {
++	struct device *dev;
++	void __iomem *misc;
++	void __iomem *reset;
++	void __iomem *gate;
++	void __iomem *perv2;
++	void __iomem *gpio1;
++	struct phy *phys[VITA_USB_NUM_PORTS];
++	spinlock_t lock;
++};
++
++struct vita_usb_phy_port {
++	struct vita_usb_phy_priv *priv;
++	unsigned int ch;
++};
++
++static int vita_usb_phy_power_on(struct phy *phy)
++{
++	struct vita_usb_phy_port *port = phy_get_drvdata(phy);
++	struct vita_usb_phy_priv *priv = port->priv;
++	unsigned int ch = port->ch;
++	unsigned long flags;
++	u32 val, rdy = 0;
++	int ret;
++
++	spin_lock_irqsave(&priv->lock, flags);
++
++	/* Step 1: Assert PHY reset bit 3 and clear host/UDC mux bits */
++	val = readl(priv->reset + PERV_USB_RST_GATE_OFF(ch)) | 0x08U;
++	writel(val, priv->reset + PERV_USB_RST_GATE_OFF(ch));
++
++	val = readl(priv->misc + PERV_MISC_USB_PHY_MUX) & ~(0x3U << (2U * ch));
++	writel(val, priv->misc + PERV_MISC_USB_PHY_MUX);
++
++	/* Step 2: Assert full reset (0x0B) and disable all clocks (0x0B) */
++	val = readl(priv->reset + PERV_USB_RST_GATE_OFF(ch)) | 0x0BU;
++	writel(val, priv->reset + PERV_USB_RST_GATE_OFF(ch));
++
++	val = readl(priv->gate + PERV_USB_RST_GATE_OFF(ch)) & ~0x0BU;
++	writel(val, priv->gate + PERV_USB_RST_GATE_OFF(ch));
++
++	/* Step 3: Select Host mode (0) */
++	writel(0U, priv->misc + PERV_MISC_USB_MODE(ch));
++
++	/* Step 4: Enable Host + PHY clocks (0x09) and release Host + PHY reset (0x09) */
++	val = readl(priv->gate + PERV_USB_RST_GATE_OFF(ch)) | 0x09U;
++	writel(val, priv->gate + PERV_USB_RST_GATE_OFF(ch));
++
++	val = readl(priv->reset + PERV_USB_RST_GATE_OFF(ch)) & ~0x09U;
++	writel(val, priv->reset + PERV_USB_RST_GATE_OFF(ch));
++	(void)readl(priv->reset + PERV_USB_RST_GATE_OFF(ch));
++
++	spin_unlock_irqrestore(&priv->lock, flags);
++
++	/* Step 5: Wait for USB PHY ready bit */
++	ret = readl_poll_timeout(priv->perv2 + PERV2_USB_PHY_READY,
++				 rdy, (rdy & BIT(ch)) != 0, 500, 200000);
++	dev_info(priv->dev, "usb%u phy_ready=%d (reg=0x%08X, ret=%d)\n",
++		 ch, (rdy & BIT(ch)) ? 1 : 0, rdy, ret);
++
++	/* Step 6: Port-specific power enable */
++	if (ch == 0) {
++		ret = vita_syscon_usb_vbus_set(true);
++		if (ret)
++			dev_warn(priv->dev, "usb0 syscon VBUS enable failed: %d\n", ret);
++		msleep(50);
++	} else if (ch == 2) {
++		spin_lock_irqsave(&priv->lock, flags);
++		val = readl(priv->gpio1 + GPIO_DIR_OFF) | BIT(3);
++		writel(val, priv->gpio1 + GPIO_DIR_OFF);
++		writel(BIT(3), priv->gpio1 + GPIO_SET_OFF);
++		(void)readl(priv->gpio1 + GPIO_LATCH_OFF);
++
++		writel(0U, priv->misc + PERV_MISC_USB_TUNE_A(ch));
++		writel(0U, priv->misc + PERV_MISC_USB_TUNE_B(ch));
++		spin_unlock_irqrestore(&priv->lock, flags);
++		msleep(50);
++	}
++
++	return 0;
++}
++
++static int vita_usb_phy_power_off(struct phy *phy)
++{
++	struct vita_usb_phy_port *port = phy_get_drvdata(phy);
++	struct vita_usb_phy_priv *priv = port->priv;
++	unsigned int ch = port->ch;
++	unsigned long flags;
++	u32 val;
++
++	if (ch == 0) {
++		vita_syscon_usb_vbus_set(false);
++	} else if (ch == 2) {
++		spin_lock_irqsave(&priv->lock, flags);
++		writel(BIT(3), priv->gpio1 + GPIO_CLEAR_OFF);
++		(void)readl(priv->gpio1 + GPIO_LATCH_OFF);
++		spin_unlock_irqrestore(&priv->lock, flags);
++	}
++
++	spin_lock_irqsave(&priv->lock, flags);
++	val = readl(priv->reset + PERV_USB_RST_GATE_OFF(ch)) | 0x0BU;
++	writel(val, priv->reset + PERV_USB_RST_GATE_OFF(ch));
++
++	val = readl(priv->gate + PERV_USB_RST_GATE_OFF(ch)) & ~0x0BU;
++	writel(val, priv->gate + PERV_USB_RST_GATE_OFF(ch));
++	spin_unlock_irqrestore(&priv->lock, flags);
++
++	return 0;
++}
++
++static const struct phy_ops vita_usb_phy_ops = {
++	.power_on	= vita_usb_phy_power_on,
++	.power_off	= vita_usb_phy_power_off,
++	.owner		= THIS_MODULE,
++};
++
++static struct phy *vita_usb_phy_xlate(struct device *dev,
++				      const struct of_phandle_args *args)
++{
++	struct vita_usb_phy_priv *priv = dev_get_drvdata(dev);
++
++	if (args->args_count < 1 || args->args[0] >= VITA_USB_NUM_PORTS)
++		return ERR_PTR(-EINVAL);
++
++	return priv->phys[args->args[0]];
++}
++
++static int vita_usb_phy_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct vita_usb_phy_priv *priv;
++	struct phy_provider *provider;
++	unsigned int i;
++
++	if (!vita_syscon_is_ready())
++		return -EPROBE_DEFER;
++
++	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
++	if (!priv)
++		return -ENOMEM;
++
++	priv->dev = dev;
++	spin_lock_init(&priv->lock);
++
++	priv->misc = devm_ioremap(dev, VITA_PERV_MISC_PA, 0x1000);
++	priv->reset = devm_ioremap(dev, VITA_PERV_RESET_PA, 0x1000);
++	priv->gate = devm_ioremap(dev, VITA_PERV_GATE_PA, 0x1000);
++	priv->perv2 = devm_ioremap(dev, VITA_PERV2_PA, 0x1000);
++	priv->gpio1 = devm_ioremap(dev, VITA_GPIO1_PA, 0x1000);
++	if (!priv->misc || !priv->reset || !priv->gate || !priv->perv2 || !priv->gpio1)
++		return -ENOMEM;
++
++	for (i = 0; i < VITA_USB_NUM_PORTS; i++) {
++		struct vita_usb_phy_port *port;
++		struct phy *phy;
++
++		port = devm_kzalloc(dev, sizeof(*port), GFP_KERNEL);
++		if (!port)
++			return -ENOMEM;
++
++		port->priv = priv;
++		port->ch = i;
++
++		phy = devm_phy_create(dev, NULL, &vita_usb_phy_ops);
++		if (IS_ERR(phy))
++			return PTR_ERR(phy);
++
++		phy_set_drvdata(phy, port);
++		priv->phys[i] = phy;
++	}
++
++	platform_set_drvdata(pdev, priv);
++	provider = devm_of_phy_provider_register(dev, vita_usb_phy_xlate);
++	if (IS_ERR(provider))
++		return PTR_ERR(provider);
++
++	dev_info(dev, "PlayStation Vita / PSTV USB PHY initialized\n");
++	return 0;
++}
++
++static const struct of_device_id vita_usb_phy_of_match[] = {
++	{ .compatible = "vita,usb-phy" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, vita_usb_phy_of_match);
++
++static struct platform_driver vita_usb_phy_driver = {
++	.probe = vita_usb_phy_probe,
++	.driver = {
++		.name = "vita-usb-phy",
++		.of_match_table = vita_usb_phy_of_match,
++	},
++};
++module_platform_driver(vita_usb_phy_driver);
++
++MODULE_DESCRIPTION("PlayStation Vita / PSTV USB PHY Driver");
++MODULE_LICENSE("GPL");
+diff --git a/include/linux/mfd/vita-syscon.h b/include/linux/mfd/vita-syscon.h
+index b8c5ba715..96e23d454 100644
+--- a/include/linux/mfd/vita-syscon.h
++++ b/include/linux/mfd/vita-syscon.h
+@@ -70,4 +70,8 @@ void vita_syscon_report_headphone(bool plugged);
+ int vita_syscon_headphone_register_notifier(struct notifier_block *nb);
+ int vita_syscon_headphone_unregister_notifier(struct notifier_block *nb);
+ 
++/* USB VBUS power helper (PSTV rear USB-A port) */
++bool vita_syscon_is_ready(void);
++int vita_syscon_usb_vbus_set(bool enable);
++
+ #endif /*  __LINUX_MFD_VITA_SYSCON_H */
+diff --git a/sound/arm/vita-audio.c b/sound/arm/vita-audio.c
+index 3d7cd18e4..4f2e51a28 100644
+--- a/sound/arm/vita-audio.c
++++ b/sound/arm/vita-audio.c
+@@ -34,15 +34,20 @@
+ 
+ #define DRIVER_NAME		"vita-audio"
+ #define WM1803_I2C_ADDR		0x1A
++#define ADV7533_I2C_ADDR	0x3D
+ #define I2S1_FIFO_PHYS		0xE0430100U
+ #define I2S7_FIFO_PHYS		0xE0490100U
++#define SPDIF_REG_PHYS		0xE04D0000U
++#define SPDIF_FIFO_PHYS		0xE04D8000U
+ 
+ /* Pervasive register offsets relative to 0xE3100000 */
+ #define PERV_MISC_AUDIO		0x0190
+ #define PERV_RST_I2S(dev)	(0x10C0 + (dev) * 4)
+ #define PERV_RST_ACLK(grp)	(0x10E0 + (grp) * 4)
++#define PERV_RST_SPDIF		0x10F0
+ #define PERV_GATE_I2S(dev)	(0x20C0 + (dev) * 4)
+ #define PERV_GATE_ACLK(grp)	(0x20E0 + (grp) * 4)
++#define PERV_GATE_SPDIF		0x20F0
+ #define PERV_BASECLK_AUDIO_70	0x3070
+ #define PERV_BASECLK_AUDIO_210	0x3210
+ 
+@@ -73,6 +78,9 @@
+ #define VITA_DMAC_SIZE_FLAGS_TX	0x50000000U
+ #define VITA_DMAC_CTRL_PB	0x01A01000U
+ 
++#define VITA_DMAC_BURST_SPDIF	0x01000000U
++#define VITA_DMAC_CTRL_SPDIF	0x01D81000U
++
+ #define VITA_DMAC_BURST_RX	0x00000080U
+ #define VITA_DMAC_SIZE_FLAGS_RX	0x05000000U
+ #define VITA_DMAC_CTRL_CAP	0x02039000U
+@@ -101,6 +109,7 @@ struct vita_audio_stream {
+ 	unsigned int num_periods;
+ 	unsigned int period_bytes;
+ 	unsigned int period_idx;
++	unsigned int irqs;
+ };
+ 
+ struct vita_audio {
+@@ -117,7 +126,9 @@ struct vita_audio {
+ 	void __iomem *i2s7;
+ 	void __iomem *aclkgen;
+ 	void __iomem *pervasive;
++	void __iomem *spdif;
+ 	int irq;
++	bool hdmi_mode;
+ 
+ 	struct i2c_adapter *i2c_adap;
+ 
+@@ -428,6 +439,9 @@ static void vita_pervasive_i2s_enable(struct vita_audio *chip, unsigned int dev)
+ static void vita_aclkgen_set_rate(struct vita_audio *chip, unsigned int rate)
+ {
+ 	u32 val0, val1, cur, retrig, new_en;
++	unsigned int groups = chip->hdmi_mode ? 3U : 1U;
++	u32 mask = chip->hdmi_mode ? 0x1FFU : 0x7U;
++	unsigned int g;
+ 
+ 	if (rate == 44100) {
+ 		val0 = 0x0029022EU;
+@@ -437,24 +451,208 @@ static void vita_aclkgen_set_rate(struct vita_audio *chip, unsigned int rate)
+ 		val1 = 0x00010200U;
+ 	}
+ 
+-	writel(val0, chip->aclkgen + 0x08);
+-	writel(val1, chip->aclkgen + 0x0C);
+-	writel(val0, chip->aclkgen + 0x10);
+-	writel(val1, chip->aclkgen + 0x14);
+-	writel(val0, chip->aclkgen + 0x18);
+-	writel(val1, chip->aclkgen + 0x1C);
++	for (g = 0; g < groups; g++) {
++		void __iomem *base = chip->aclkgen + g * 0x18;
++
++		writel(val0, base + 0x08);
++		writel(val1, base + 0x0C);
++		writel(val0, base + 0x10);
++		writel(val1, base + 0x14);
++		writel(val0, base + 0x18);
++		writel(val1, base + 0x1C);
++	}
+ 
+ 	cur = readl(chip->aclkgen + 0x00);
+-	retrig = cur & 0x7U;
++	retrig = cur & mask;
+ 	if (retrig)
+ 		writel(retrig, chip->aclkgen + 0x100);
+-	new_en = cur | 0x7U;
++	new_en = cur | mask;
+ 	if (new_en != cur)
+ 		writel(new_en, chip->aclkgen + 0x00);
+ 	(void)readl(chip->aclkgen + 0x00);
+ 	dsb();
+ }
+ 
++static int vita_adv7533_write(struct vita_audio *chip, u8 reg, u8 val)
++{
++	u8 buf[2] = { reg, val };
++	struct i2c_msg msg = {
++		.addr = ADV7533_I2C_ADDR,
++		.flags = 0,
++		.len = sizeof(buf),
++		.buf = buf,
++	};
++	int attempt, ret;
++
++	for (attempt = 0; attempt < 3; attempt++) {
++		ret = i2c_transfer(chip->i2c_adap, &msg, 1);
++		if (ret == 1)
++			return 0;
++		usleep_range(1000, 1500);
++	}
++
++	dev_err(chip->dev, "adv7533 write reg 0x%02X=0x%02X failed: %d\n",
++		reg, val, ret);
++	return ret < 0 ? ret : -EIO;
++}
++
++static int vita_adv7533_read(struct vita_audio *chip, u8 reg, u8 *val)
++{
++	u8 rx = 0;
++	struct i2c_msg msgs[2] = {
++		{
++			.addr = ADV7533_I2C_ADDR,
++			.flags = 0,
++			.len = 1,
++			.buf = &reg,
++		},
++		{
++			.addr = ADV7533_I2C_ADDR,
++			.flags = I2C_M_RD,
++			.len = 1,
++			.buf = &rx,
++		},
++	};
++	int ret;
++
++	ret = i2c_transfer(chip->i2c_adap, msgs, 2);
++	if (ret != 2)
++		return ret < 0 ? ret : -EIO;
++
++	*val = rx;
++	return 0;
++}
++
++static int vita_adv7533_update_bits(struct vita_audio *chip, u8 reg, u8 mask, u8 val)
++{
++	u8 cur = 0;
++	int ret;
++
++	ret = vita_adv7533_read(chip, reg, &cur);
++	if (ret)
++		return ret;
++
++	return vita_adv7533_write(chip, reg, (cur & ~mask) | (val & mask));
++}
++
++static int vita_adv7533_set_rate(struct vita_audio *chip, unsigned int rate)
++{
++	u8 n0 = 0x00, n1 = 0x18, n2 = (rate == 44100) ? 0x80 : 0x00;
++	int ret;
++
++	ret = vita_adv7533_write(chip, 0x01, n0);
++	ret |= vita_adv7533_write(chip, 0x02, n1);
++	ret |= vita_adv7533_write(chip, 0x03, n2);
++	return ret ? -EIO : 0;
++}
++
++static int vita_adv7533_set_mute(struct vita_audio *chip, bool mute)
++{
++	return vita_adv7533_update_bits(chip, 0x0D, 0x40, mute ? 0x40 : 0x00);
++}
++
++static int vita_adv7533_audio_init(struct vita_audio *chip, unsigned int rate)
++{
++	u8 rev = 0, r0a = 0, r0b = 0, r0c = 0, r0d = 0, r44 = 0, raf = 0;
++	int ret;
++
++	ret = vita_adv7533_read(chip, 0x00, &rev);
++	if (ret) {
++		dev_err(chip->dev, "adv7533 probe read reg 0x00 failed: %d\n", ret);
++		return ret;
++	}
++
++	vita_adv7533_read(chip, 0x0A, &r0a);
++	vita_adv7533_read(chip, 0x0B, &r0b);
++	vita_adv7533_read(chip, 0x0C, &r0c);
++	vita_adv7533_read(chip, 0x0D, &r0d);
++	vita_adv7533_read(chip, 0x44, &r44);
++	vita_adv7533_read(chip, 0xAF, &raf);
++	dev_info(chip->dev,
++		 "adv7533 pre-init: rev=0x%02X 0A=%02X 0B=%02X 0C=%02X 0D=%02X 44=%02X AF=%02X\n",
++		 rev, r0a, r0b, r0c, r0d, r44, raf);
++
++	ret = vita_adv7533_set_rate(chip, rate);
++	ret |= vita_adv7533_update_bits(chip, 0x0A, 0x1F, 0x11);
++	ret |= vita_adv7533_update_bits(chip, 0x0B, 0xC0, 0xC0);
++	ret |= vita_adv7533_update_bits(chip, 0x0C, 0xC7, 0x80);
++	ret |= vita_adv7533_update_bits(chip, 0x0D, 0x5F,
++					(chip->master_mute ? 0x40 : 0x00) | 0x18);
++	ret |= vita_adv7533_update_bits(chip, 0x44, 0x20, 0x20);
++	ret |= vita_adv7533_update_bits(chip, 0x4B, 0xC0, 0x80);
++	ret |= vita_adv7533_update_bits(chip, 0xAF, 0x02, 0x02);
++	if (ret)
++		return -EIO;
++
++	vita_adv7533_read(chip, 0x0A, &r0a);
++	vita_adv7533_read(chip, 0x0B, &r0b);
++	vita_adv7533_read(chip, 0x0C, &r0c);
++	vita_adv7533_read(chip, 0x0D, &r0d);
++	vita_adv7533_read(chip, 0x44, &r44);
++	vita_adv7533_read(chip, 0xAF, &raf);
++	dev_info(chip->dev,
++		 "adv7533 post-init: 0A=%02X 0B=%02X 0C=%02X 0D=%02X 44=%02X AF=%02X\n",
++		 r0a, r0b, r0c, r0d, r44, raf);
++	return 0;
++}
++
++static void vita_spdif_hw_init(struct vita_audio *chip)
++{
++	u32 val, off;
++	unsigned int g;
++
++	writel(0x00010000, chip->pervasive + PERV_BASECLK_AUDIO_70);
++	writel(0x00000001, chip->pervasive + PERV_BASECLK_AUDIO_210);
++	writel(0x00000001, chip->pervasive + PERV_MISC_AUDIO);
++	dmb();
++
++	for (g = 0; g < 3; g++) {
++		val = readl(chip->pervasive + PERV_GATE_ACLK(g));
++		writel(val | 1U, chip->pervasive + PERV_GATE_ACLK(g));
++		val = readl(chip->pervasive + PERV_RST_ACLK(g));
++		writel(val & ~1U, chip->pervasive + PERV_RST_ACLK(g));
++	}
++	dsb();
++
++	vita_aclkgen_set_rate(chip, 48000);
++	chip->active_rate = 48000;
++
++	/* Enable Pervasive SPDIF clock gate and release reset */
++	val = readl(chip->pervasive + PERV_GATE_SPDIF);
++	writel(val | 1U, chip->pervasive + PERV_GATE_SPDIF);
++	val = readl(chip->pervasive + PERV_RST_SPDIF);
++	writel(val & ~1U, chip->pervasive + PERV_RST_SPDIF);
++	dsb();
++
++	/* Exact SceSpdifReg (0xE04D8000) init sequence from SceAudio */
++	writel(1U, chip->spdif + 0x3200);
++	writel(0U, chip->spdif + 0x2000);
++	writel(0U, chip->spdif + 0x3000);
++	for (off = 0x3204; off <= 0x3230; off += 4) {
++		writel(0U, chip->spdif + off);
++		writel(0U, chip->spdif + off);
++	}
++	writel(0x001F0040U, chip->spdif + 0x3234);
++	writel(0x001F0040U, chip->spdif + 0x3234);
++	for (off = 0x3238; off <= 0x3248; off += 4) {
++		writel(0U, chip->spdif + off);
++		writel(0U, chip->spdif + off);
++	}
++	writel(0x00400000U, chip->spdif + 0x3200);
++	writel(0U, chip->spdif + 0x0000);
++	writel(0x80400000U, chip->spdif + 0x3200);
++	writel(1U, chip->spdif + 0x001C);
++	(void)readl(chip->spdif + 0x0000);
++	dsb();
++
++	/* Enable DMAC4 IRQ gate 0 */
++	writel(0x0000FFFF, chip->dmac4 + DMAC4_GATE0_MASK);
++	writel(0x00000000, chip->dmac4 + DMAC4_GATE1_MASK);
++	writel(0x00000000, chip->dmac4 + DMAC4_GATE2_MASK);
++	writel(0x00000000, chip->dmac4 + DMAC4_GATE3_MASK);
++	mb();
++}
++
+ static void vita_i2s_slave_enable(struct vita_audio *chip,
+ 				  void __iomem *base, unsigned int perv_dev)
+ {
+@@ -563,7 +761,7 @@ static int vita_pcm_open(struct snd_pcm_substream *substream)
+ 				   SNDRV_PCM_HW_PARAM_PERIOD_BYTES, 128);
+ 	s->substream = substream;
+ 
+-	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
++	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE && !chip->hdmi_mode) {
+ 		mutex_lock(&chip->codec_lock);
+ 		chip->capture_active = true;
+ 		vita_codec_apply_capture(chip);
+@@ -580,7 +778,7 @@ static int vita_pcm_close(struct snd_pcm_substream *substream)
+ 
+ 	s->substream = NULL;
+ 
+-	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
++	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE && !chip->hdmi_mode) {
+ 		mutex_lock(&chip->codec_lock);
+ 		chip->capture_active = false;
+ 		vita_codec_apply_capture(chip);
+@@ -607,16 +805,24 @@ static int vita_pcm_prepare(struct snd_pcm_substream *substream)
+ 	if ((!chip->pb.running && !chip->cap.running) ||
+ 	    chip->active_rate != runtime->rate) {
+ 		ret = vita_syscon_audio_clk_set(runtime->rate, true);
+-		if (ret)
+-			return ret;
++		if (ret) {
++			if (!chip->hdmi_mode)
++				return ret;
++			dev_warn(chip->dev, "syscon audio clk %u Hz failed: %d\n",
++				 runtime->rate, ret);
++		}
+ 		vita_aclkgen_set_rate(chip, runtime->rate);
++		if (chip->hdmi_mode)
++			vita_adv7533_set_rate(chip, runtime->rate);
+ 		chip->active_rate = runtime->rate;
+ 	}
+ 
+-	if (is_cap)
+-		vita_i2s_slave_enable(chip, chip->i2s1, 1);
+-	else
+-		vita_i2s_slave_enable(chip, chip->i2s7, 7);
++	if (!chip->hdmi_mode) {
++		if (is_cap)
++			vita_i2s_slave_enable(chip, chip->i2s1, 1);
++		else
++			vita_i2s_slave_enable(chip, chip->i2s7, 7);
++	}
+ 
+ 	s->num_periods = periods;
+ 	s->period_bytes = period_bytes;
+@@ -633,6 +839,12 @@ static int vita_pcm_prepare(struct snd_pcm_substream *substream)
+ 			d->size_flags = period_bytes | VITA_DMAC_SIZE_FLAGS_RX;
+ 			d->ctrl = VITA_DMAC_CTRL_CAP;
+ 			d->burst = VITA_DMAC_BURST_RX;
++		} else if (chip->hdmi_mode) {
++			d->src = buf_addr;
++			d->dst = SPDIF_FIFO_PHYS;
++			d->size_flags = period_bytes | VITA_DMAC_SIZE_FLAGS_TX;
++			d->ctrl = VITA_DMAC_CTRL_SPDIF;
++			d->burst = VITA_DMAC_BURST_SPDIF;
+ 		} else {
+ 			d->src = buf_addr;
+ 			d->dst = I2S7_FIFO_PHYS;
+@@ -687,6 +899,7 @@ static int vita_pcm_trigger(struct snd_pcm_substream *substream, int cmd)
+ 	case SNDRV_PCM_TRIGGER_START:
+ 	case SNDRV_PCM_TRIGGER_RESUME:
+ 		s->period_idx = 0;
++		s->irqs = 0;
+ 		s->running = true;
+ 		writel(readl(chip->dmac4 + DMAC4_CH_REG(ch, DMAC4_OFF_IRQ_STATUS)),
+ 		       chip->dmac4 + DMAC4_CH_REG(ch, DMAC4_OFF_IRQ_STATUS));
+@@ -703,6 +916,20 @@ static int vita_pcm_trigger(struct snd_pcm_substream *substream, int cmd)
+ 	case SNDRV_PCM_TRIGGER_STOP:
+ 	case SNDRV_PCM_TRIGGER_SUSPEND:
+ 		s->running = false;
++		if (chip->hdmi_mode &&
++		    substream->stream == SNDRV_PCM_STREAM_PLAYBACK &&
++		    s->irqs == 0) {
++			dev_warn(chip->dev,
++				 "hdmi stop: irqs=0 st=0x%08X irq_st=0x%08X rem=0x%08X src=0x%08X dst=0x%08X cur=0x%08X spdif_ctrl=0x%08X spdif_dma=0x%08X\n",
++				 readl(chip->dmac4 + DMAC4_CH_REG(ch, DMAC4_OFF_STATUS)),
++				 readl(chip->dmac4 + DMAC4_CH_REG(ch, DMAC4_OFF_IRQ_STATUS)),
++				 readl(chip->dmac4 + DMAC4_CH_REG(ch, DMAC4_OFF_REM)),
++				 readl(chip->dmac4 + DMAC4_CH_REG(ch, DMAC4_OFF_CUR_SRC)),
++				 readl(chip->dmac4 + DMAC4_CH_REG(ch, DMAC4_OFF_CUR_DST)),
++				 readl(chip->dmac4 + DMAC4_CH_REG(ch, DMAC4_OFF_CUR_DESC)),
++				 readl(chip->spdif + 0x3200),
++				 readl(chip->spdif + 0x001C));
++		}
+ 		vita_dmac4_stop(chip, s);
+ 		dev_dbg(chip->dev, "trigger stop ch=%u\n", ch);
+ 		break;
+@@ -769,10 +996,12 @@ static irqreturn_t vita_audio_irq(int irq, void *dev_id)
+ 	spin_lock_irqsave(&chip->lock, flags);
+ 	if (pb_st && chip->pb.running && chip->pb.substream && chip->pb.num_periods > 0) {
+ 		chip->pb.period_idx = (chip->pb.period_idx + 1) % chip->pb.num_periods;
++		chip->pb.irqs++;
+ 		pb_sub = chip->pb.substream;
+ 	}
+ 	if (cap_st && chip->cap.running && chip->cap.substream && chip->cap.num_periods > 0) {
+ 		chip->cap.period_idx = (chip->cap.period_idx + 1) % chip->cap.num_periods;
++		chip->cap.irqs++;
+ 		cap_sub = chip->cap.substream;
+ 	}
+ 	spin_unlock_irqrestore(&chip->lock, flags);
+@@ -927,15 +1156,30 @@ static int vita_sw_put(struct snd_kcontrol *kcontrol,
+ 		break;
+ 	}
+ 	if (changed && id != 4 && !chip->in_standby) {
+-		if (id == 0)
++		if (chip->hdmi_mode) {
++			if (id == 0)
++				vita_adv7533_set_mute(chip, chip->master_mute);
++		} else if (id == 0) {
+ 			vita_codec_apply_volume(chip);
+-		else
++		} else {
+ 			vita_codec_apply_route(chip);
++		}
+ 	}
+ 	mutex_unlock(&chip->codec_lock);
+ 	return changed;
+ }
+ 
++static const struct snd_kcontrol_new vita_hdmi_controls[] = {
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "HDMI Playback Switch",
++		.info = vita_sw_info,
++		.get = vita_sw_get,
++		.put = vita_sw_put,
++		.private_value = 0,
++	},
++};
++
+ static const struct snd_kcontrol_new vita_audio_controls[] = {
+ 	{
+ 		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+@@ -1009,12 +1253,19 @@ static int vita_audio_probe(struct platform_device *pdev)
+ 	struct snd_card *card;
+ 	struct vita_audio *chip;
+ 	struct resource *res;
++	bool hdmi_mode;
+ 	unsigned int i;
+ 	int ret;
+ 
+-	i2c_np = of_parse_phandle(dev->of_node, "vita,codec-i2c", 0);
++	hdmi_mode = of_property_read_bool(dev->of_node, "vita,hdmi-audio") ||
++		    of_machine_is_compatible("sony,pstv");
++
++	i2c_np = of_parse_phandle(dev->of_node,
++				  hdmi_mode ? "vita,hdmi-i2c" : "vita,codec-i2c", 0);
++	if (!i2c_np && hdmi_mode)
++		i2c_np = of_parse_phandle(dev->of_node, "vita,codec-i2c", 0);
+ 	if (!i2c_np)
+-		return dev_err_probe(dev, -ENODEV, "missing vita,codec-i2c\n");
++		return dev_err_probe(dev, -ENODEV, "missing audio I2C phandle\n");
+ 
+ 	adap = of_find_i2c_adapter_by_node(i2c_np);
+ 	of_node_put(i2c_np);
+@@ -1038,6 +1289,7 @@ static int vita_audio_probe(struct platform_device *pdev)
+ 	chip->dev = dev;
+ 	chip->card = card;
+ 	chip->i2c_adap = adap;
++	chip->hdmi_mode = hdmi_mode;
+ 	spin_lock_init(&chip->lock);
+ 	mutex_init(&chip->codec_lock);
+ 	INIT_WORK(&chip->hp_work, vita_hp_work_fn);
+@@ -1089,6 +1341,21 @@ static int vita_audio_probe(struct platform_device *pdev)
+ 		goto err_card;
+ 	}
+ 
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "spdif");
++	if (res) {
++		chip->spdif = devm_ioremap_resource(dev, res);
++		if (IS_ERR(chip->spdif)) {
++			ret = PTR_ERR(chip->spdif);
++			goto err_card;
++		}
++	} else if (hdmi_mode) {
++		chip->spdif = devm_ioremap(dev, SPDIF_REG_PHYS, 0x4000);
++		if (!chip->spdif) {
++			ret = -ENOMEM;
++			goto err_card;
++		}
++	}
++
+ 	chip->irq = platform_get_irq(pdev, 0);
+ 	if (chip->irq < 0) {
+ 		ret = chip->irq;
+@@ -1110,14 +1377,17 @@ static int vita_audio_probe(struct platform_device *pdev)
+ 	chip->cap.desc_dma = chip->desc_dma + VITA_MAX_PERIODS * sizeof(*chip->descs);
+ 	chip->cap.dmac_ch = DMAC4_CAP_CH;
+ 
+-	/* Ensure vita-syscon clockgen and I2S clocks are active before WM1803E init */
++	/* Ensure vita-syscon clockgen and audio clocks are active */
+ 	ret = vita_syscon_audio_clk_set(48000, true);
+ 	if (ret == -ENODEV) {
+ 		ret = -EPROBE_DEFER;
+ 		goto err_dma;
+ 	}
+-	if (ret)
+-		goto err_dma;
++	if (ret) {
++		if (!hdmi_mode)
++			goto err_dma;
++		dev_warn(dev, "syscon audio clk 48000 Hz failed: %d\n", ret);
++	}
+ 
+ 	chip->master_vol = 64;
+ 	chip->master_mute = false;
+@@ -1127,12 +1397,20 @@ static int vita_audio_probe(struct platform_device *pdev)
+ 	chip->capture_vol = 39;
+ 	chip->capture_mute = false;
+ 
+-	vita_i2s_hw_init(chip);
+-
+-	ret = vita_codec_init(chip);
+-	if (ret) {
+-		dev_err(dev, "WM1803E codec init failed: %d\n", ret);
+-		goto err_dma;
++	if (hdmi_mode) {
++		vita_spdif_hw_init(chip);
++		ret = vita_adv7533_audio_init(chip, 48000);
++		if (ret) {
++			dev_err(dev, "ADV7533 HDMI audio init failed: %d\n", ret);
++			goto err_dma;
++		}
++	} else {
++		vita_i2s_hw_init(chip);
++		ret = vita_codec_init(chip);
++		if (ret) {
++			dev_err(dev, "WM1803E codec init failed: %d\n", ret);
++			goto err_dma;
++		}
+ 	}
+ 
+ 	ret = devm_request_irq(dev, chip->irq, vita_audio_irq, IRQF_SHARED,
+@@ -1143,46 +1421,70 @@ static int vita_audio_probe(struct platform_device *pdev)
+ 	}
+ 
+ 	strscpy(card->driver, DRIVER_NAME, sizeof(card->driver));
+-	strscpy(card->shortname, "PS Vita Audio", sizeof(card->shortname));
+-	strscpy(card->longname, "PlayStation Vita WM1803E + Kermit I2S",
+-		sizeof(card->longname));
+-
+-	ret = snd_pcm_new(card, "Vita I2S", 0, 1, 1, &chip->pcm);
+-	if (ret < 0)
+-		goto err_dma;
+-
+-	chip->pcm->private_data = chip;
+-	strscpy(chip->pcm->name, "Vita I2S Audio", sizeof(chip->pcm->name));
+-	snd_pcm_set_ops(chip->pcm, SNDRV_PCM_STREAM_PLAYBACK, &vita_pcm_ops);
+-	snd_pcm_set_ops(chip->pcm, SNDRV_PCM_STREAM_CAPTURE, &vita_pcm_ops);
++	if (hdmi_mode) {
++		strscpy(card->shortname, "PS TV HDMI Audio", sizeof(card->shortname));
++		strscpy(card->longname, "PlayStation TV ADV7533 + Kermit SPDIF",
++			sizeof(card->longname));
++		ret = snd_pcm_new(card, "Vita HDMI", 0, 1, 0, &chip->pcm);
++		if (ret < 0)
++			goto err_dma;
++		chip->pcm->private_data = chip;
++		strscpy(chip->pcm->name, "Vita HDMI Audio", sizeof(chip->pcm->name));
++		snd_pcm_set_ops(chip->pcm, SNDRV_PCM_STREAM_PLAYBACK, &vita_pcm_ops);
++	} else {
++		strscpy(card->shortname, "PS Vita Audio", sizeof(card->shortname));
++		strscpy(card->longname, "PlayStation Vita WM1803E + Kermit I2S",
++			sizeof(card->longname));
++		ret = snd_pcm_new(card, "Vita I2S", 0, 1, 1, &chip->pcm);
++		if (ret < 0)
++			goto err_dma;
++		chip->pcm->private_data = chip;
++		strscpy(chip->pcm->name, "Vita I2S Audio", sizeof(chip->pcm->name));
++		snd_pcm_set_ops(chip->pcm, SNDRV_PCM_STREAM_PLAYBACK, &vita_pcm_ops);
++		snd_pcm_set_ops(chip->pcm, SNDRV_PCM_STREAM_CAPTURE, &vita_pcm_ops);
++	}
+ 
+ 	snd_pcm_set_managed_buffer_all(chip->pcm, SNDRV_DMA_TYPE_DEV, dev,
+ 				       VITA_MAX_BUF_BYTES, VITA_MAX_BUF_BYTES);
+ 
+-	for (i = 0; i < ARRAY_SIZE(vita_audio_controls); i++) {
+-		ret = snd_ctl_add(card, snd_ctl_new1(&vita_audio_controls[i], chip));
++	if (hdmi_mode) {
++		for (i = 0; i < ARRAY_SIZE(vita_hdmi_controls); i++) {
++			ret = snd_ctl_add(card, snd_ctl_new1(&vita_hdmi_controls[i], chip));
++			if (ret < 0)
++				goto err_dma;
++		}
++	} else {
++		for (i = 0; i < ARRAY_SIZE(vita_audio_controls); i++) {
++			ret = snd_ctl_add(card, snd_ctl_new1(&vita_audio_controls[i], chip));
++			if (ret < 0)
++				goto err_dma;
++		}
++
++		ret = snd_jack_new(card, "Headphone", SND_JACK_HEADPHONE,
++				   &chip->hp_jack, true, false);
+ 		if (ret < 0)
+ 			goto err_dma;
+-	}
+-
+-	ret = snd_jack_new(card, "Headphone", SND_JACK_HEADPHONE,
+-			   &chip->hp_jack, true, false);
+-	if (ret < 0)
+-		goto err_dma;
+ 
+-	snd_jack_report(chip->hp_jack,
+-			vita_syscon_headphone_is_plugged() ? SND_JACK_HEADPHONE : 0);
++		snd_jack_report(chip->hp_jack,
++				vita_syscon_headphone_is_plugged() ? SND_JACK_HEADPHONE : 0);
++	}
+ 
+ 	ret = snd_card_register(card);
+ 	if (ret < 0)
+ 		goto err_dma;
+ 
+-	vita_syscon_headphone_register_notifier(&chip->hp_nb);
++	if (!hdmi_mode)
++		vita_syscon_headphone_register_notifier(&chip->hp_nb);
+ 	platform_set_drvdata(pdev, chip);
+ 
+-	dev_info(dev, "registered VitaAudio (WM1803E + Kermit I2S7/I2S1, IRQ %d, headphone=%s)\n",
+-		 chip->irq,
+-		 vita_syscon_headphone_is_plugged() ? "plugged" : "unplugged");
++	if (hdmi_mode) {
++		dev_info(dev, "registered VitaAudio (PSTV ADV7533 + Kermit SPDIF, IRQ %d, spdif_ctrl=0x%08X spdif_dma=0x%08X)\n",
++			 chip->irq, readl(chip->spdif + 0x3200), readl(chip->spdif + 0x001C));
++	} else {
++		dev_info(dev, "registered VitaAudio (WM1803E + Kermit I2S7/I2S1, IRQ %d, headphone=%s)\n",
++			 chip->irq,
++			 vita_syscon_headphone_is_plugged() ? "plugged" : "unplugged");
++	}
+ 	return 0;
+ 
+ err_dma:
+@@ -1197,8 +1499,10 @@ static void vita_audio_remove(struct platform_device *pdev)
+ {
+ 	struct vita_audio *chip = platform_get_drvdata(pdev);
+ 
+-	vita_syscon_headphone_unregister_notifier(&chip->hp_nb);
+-	cancel_work_sync(&chip->hp_work);
++	if (!chip->hdmi_mode) {
++		vita_syscon_headphone_unregister_notifier(&chip->hp_nb);
++		cancel_work_sync(&chip->hp_work);
++	}
+ 	vita_syscon_audio_clk_set(48000, false);
+ 	snd_card_free(chip->card);
+ 	dma_free_coherent(chip->dev, PAGE_SIZE, chip->descs, chip->desc_dma);
+@@ -1218,6 +1522,14 @@ static int vita_audio_set_standby(struct vita_audio *chip, bool standby)
+ 
+ 	rate = chip->active_rate ? chip->active_rate : 48000;
+ 
++	if (chip->hdmi_mode) {
++		vita_adv7533_set_mute(chip, standby ? true : chip->master_mute);
++		vita_syscon_audio_clk_set(rate, !standby);
++		chip->in_standby = standby;
++		mutex_unlock(&chip->codec_lock);
++		return 0;
++	}
++
+ 	if (standby) {
+ 		vita_codec_write(chip, 0x0005, 0x0018);
+ 		vita_codec_write(chip, 0x0045, 0x0000);

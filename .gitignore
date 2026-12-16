@@ -50,6 +50,13 @@ tools/vita-gui/vita-cpu-gui
 tools/vita-gui/vita-reboot-gui
 tools/vita-gui/vita-welcome-gui
 tools/vita-gui/vita-gpu-gui
+tools/vita-gui/vita-power-gui
+tools/*/build/
+tools/*/*/build/
+tools/vita-pstv-probe/traces/
+tools/vita-pstv-probe/kernel/*.o
+tools/vita-pstv-probe/kernel/*.elf
+tools/vita-pstv-probe/kernel/*.skprx
 tools/vita-drm-test/vita-drm-test
 tools/vita-installer/vita-installer
 tools/vita-splash/vita-splash
