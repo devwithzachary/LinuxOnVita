@@ -3,23 +3,69 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "../../app/md3_fonts.h"
 
-/* PlayStation Slate Color Palette (0x00RRGGBB) */
-#define COL_BG          0x0b0e14
-#define COL_HEADER      0x111722
-#define COL_CARD        0x161d2b
-#define COL_CARD_HOVER  0x1d2638
-#define COL_CARD_SEL    0x182b44
-#define COL_BORDER      0x273347
-#define COL_CYAN        0x00d2ff
-#define COL_BLUE        0x0070d1
-#define COL_BLUE_HOVER  0x0a84ef
-#define COL_GREEN       0x00c853
-#define COL_AMBER       0xffab00
-#define COL_RED         0xe53935
-#define COL_TEXT        0xf0f4f8
-#define COL_TEXT_DIM    0x8b9bb4
-#define COL_TEXT_DARK   0x0b0e14
+/* Vita-Cobalt Material Design 3 Dark Tokens (0x00RRGGBB) */
+#define MD3_SURFACE                 0x0E1117
+#define MD3_SURFACE_DIM             0x0A0D12
+#define MD3_SURFACE_LOW             0x151A23
+#define MD3_SURFACE_CONTAINER       0x1A202B
+#define MD3_SURFACE_HIGH            0x222A38
+#define MD3_SURFACE_HIGHEST         0x2C3546
+
+#define MD3_PRIMARY                 0xA8C7FA
+#define MD3_ON_PRIMARY              0x002F6C
+#define MD3_PRIMARY_CONTAINER       0x0B479A
+#define MD3_ON_PRIMARY_CONTAINER    0xD6E3FF
+
+#define MD3_SECONDARY               0xBCC7DC
+#define MD3_SECONDARY_CONTAINER     0x3D4758
+#define MD3_ON_SECONDARY_CONTAINER  0xD8E3F8
+
+#define MD3_TERTIARY                0x7CD9B8
+#define MD3_ON_TERTIARY             0x003828
+#define MD3_TERTIARY_CONTAINER      0x00513B
+#define MD3_ON_TERTIARY_CONTAINER   0x99F6D4
+
+#define MD3_WARNING                 0xFFD07A
+#define MD3_ON_WARNING              0x422C00
+#define MD3_WARNING_CONTAINER       0x5F4100
+#define MD3_ON_WARNING_CONTAINER    0xFFDEA8
+
+#define MD3_ERROR                   0xFFB4AB
+#define MD3_ON_ERROR                0x690005
+#define MD3_ERROR_CONTAINER         0x93000A
+#define MD3_ON_ERROR_CONTAINER      0xFFDAD6
+
+#define MD3_ON_SURFACE              0xE2E8F0
+#define MD3_ON_SURFACE_VARIANT      0xB9C3D3
+#define MD3_OUTLINE                 0x8490A4
+#define MD3_OUTLINE_VARIANT         0x394254
+
+/* Legacy COL_* aliases mapped to MD3 palette for vita-gpu-gui compatibility */
+#define COL_BG           MD3_SURFACE
+#define COL_HEADER       MD3_SURFACE_LOW
+#define COL_CARD         MD3_SURFACE_CONTAINER
+#define COL_CARD_HOVER   MD3_SURFACE_HIGH
+#define COL_CARD_SEL     MD3_SURFACE_HIGHEST
+#define COL_BORDER       MD3_OUTLINE_VARIANT
+#define COL_COBALT       0x2F7CF6
+#define COL_COBALT_LIGHT MD3_PRIMARY
+#define COL_CYAN         MD3_TERTIARY
+#define COL_BLUE         MD3_PRIMARY_CONTAINER
+#define COL_BLUE_HOVER   0x1559BA
+#define COL_GREEN        MD3_TERTIARY
+#define COL_AMBER        MD3_WARNING
+#define COL_RED          MD3_ERROR
+#define COL_TEXT         MD3_ON_SURFACE
+#define COL_TEXT_DIM     MD3_ON_SURFACE_VARIANT
+#define COL_TEXT_DARK    MD3_SURFACE
+
+typedef enum {
+    X11_BTN_PRIMARY = 0,
+    X11_BTN_TONAL,
+    X11_BTN_OUTLINED
+} X11BtnStyle;
 
 typedef enum {
     X11_EV_NONE = 0,
@@ -81,10 +127,18 @@ void x11_fill_rect(X11Window *w, int x, int y, int rw, int rh, uint32_t color);
 void x11_draw_rect(X11Window *w, int x, int y, int rw, int rh, uint32_t color);
 void x11_fill_round_rect(X11Window *w, int x, int y, int rw, int rh, int r, uint32_t color);
 void x11_draw_round_rect(X11Window *w, int x, int y, int rw, int rh, int r, uint32_t color);
+void x11_draw_round_outline(X11Window *w, int x, int y, int rw, int rh, int r, int thickness, uint32_t color);
+void x11_draw_aa_check(X11Window *w, int cx, int cy, uint32_t color);
 
-/* Text rendering (built-in 8x16 crisp font, scale >= 1) */
+/* Legacy 8x16 pixel font rendering */
 void x11_draw_text(X11Window *w, int x, int y, const char *str, uint32_t color, int scale);
 int x11_text_width(const char *str, int scale);
+
+/* Material Design 3 anti-aliased typography & pill buttons */
+int x11_md3_line_height(Md3FontId fid);
+int x11_md3_text_width(Md3FontId fid, const char *str);
+void x11_md3_text(X11Window *w, int x, int y, Md3FontId fid, const char *str, uint32_t color);
+void x11_md3_button(X11Window *w, int x, int y, int bw, int bh, const char *label, int style, int hovered);
 
 /* Helper UI components */
 int x11_pt_in_rect(int px, int py, int rx, int ry, int rw, int rh);
@@ -92,4 +146,3 @@ void x11_draw_button(X11Window *w, int x, int y, int bw, int bh, const char *lab
                      uint32_t bg, uint32_t border, uint32_t fg, int scale);
 
 #endif /* X11_MINI_H */
-

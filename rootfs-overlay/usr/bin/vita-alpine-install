@@ -345,7 +345,7 @@ if [ $ONLINE -eq 1 ]; then
     chroot "${MOUNT_POINT}" apk update || true
 
     BASE_PKGS="bash sudo nano curl htop openssh dbus wpa_supplicant networkmanager networkmanager-wifi networkmanager-tui networkmanager-cli bluez alsa-utils lm-sensors"
-    DESKTOP_PKGS="xinit xorg-server xf86-video-fbdev xf86-input-evdev xf86-input-libinput eudev dbus-x11 xfwm4 xfce4-panel xfdesktop xfce4-session xfce4-settings xfce4-whiskermenu-plugin xfce4-terminal thunar xfce4-taskmanager mousepad ristretto matchbox-keyboard yad xprop xdotool font-noto font-dejavu papirus-icon-theme adwaita-icon-theme hicolor-icon-theme shared-mime-info librsvg gdk-pixbuf gtk-update-icon-cache network-manager-applet gnome-keyring bluez blueman pipewire pipewire-tools pipewire-pulse pipewire-alsa pipewire-spa-bluez wireplumber pavucontrol xfce4-pulseaudio-plugin xfce4-battery-plugin xfce4-notifyd mpv xvinfo unzip quakespasm@testing"
+    DESKTOP_PKGS="xinit xorg-server xf86-video-fbdev xf86-input-evdev xf86-input-libinput eudev dbus-x11 xfwm4 xfce4-panel xfdesktop xfce4-session xfce4-settings xfce4-whiskermenu-plugin xfce4-terminal thunar xfce4-taskmanager mousepad ristretto matchbox-keyboard xprop xdotool font-noto font-dejavu papirus-icon-theme adwaita-icon-theme hicolor-icon-theme shared-mime-info librsvg gdk-pixbuf gtk-update-icon-cache network-manager-applet gnome-keyring bluez blueman pipewire pipewire-tools pipewire-pulse pipewire-alsa pipewire-spa-bluez wireplumber pavucontrol xfce4-pulseaudio-plugin xfce4-battery-plugin xfce4-notifyd xvinfo unzip"
 
     ALL_PKGS="${BASE_PKGS}"
     if [ "${MODE}" = "desktop" ]; then
@@ -358,7 +358,7 @@ if [ $ONLINE -eq 1 ]; then
             PKGS=""
             if [ "${MODE}" = "desktop" ]; then
                 case "$b" in
-                    games)     PKGS="supertux luanti mesa-demos sdl2" ;;
+                    games)     PKGS="quakespasm@testing supertux luanti mesa-demos sdl2" ;;
                     emulators) PKGS="retroarch dosbox-staging" ;;
                     browsers)  PKGS="badwolf dillo" ;;
                     ide)       PKGS="geany git gcc g++ make cmake python3 musl-dev" ;;
@@ -432,6 +432,29 @@ else
         exit 1
     fi
     emit_progress 80 packages "Offline mode: skipping remote apk downloads..."
+fi
+
+if [ -n "${EXTRAS}" ]; then
+    for b in $(printf '%s' "${EXTRAS}" | tr ',' ' '); do
+        case "$b" in
+            webui)
+                [ -f /usr/share/alpine/extras/vita-webui-server ] && cp -f /usr/share/alpine/extras/vita-webui-server "${MOUNT_POINT}/usr/bin/vita-webui-server" && chmod 0755 "${MOUNT_POINT}/usr/bin/vita-webui-server"
+                [ -f /usr/share/alpine/extras/vita-webui ] && cp -f /usr/share/alpine/extras/vita-webui "${MOUNT_POINT}/usr/bin/vita-webui" && chmod 0755 "${MOUNT_POINT}/usr/bin/vita-webui"
+                ;;
+            gputools)
+                [ -f /usr/share/alpine/extras/vita-drm-test ] && cp -f /usr/share/alpine/extras/vita-drm-test "${MOUNT_POINT}/usr/bin/vita-drm-test" && chmod 0755 "${MOUNT_POINT}/usr/bin/vita-drm-test"
+                [ -f /usr/share/alpine/extras/vita-tun ] && cp -f /usr/share/alpine/extras/vita-tun "${MOUNT_POINT}/usr/bin/vita-tun" && chmod 0755 "${MOUNT_POINT}/usr/bin/vita-tun"
+                if [ -f /usr/share/alpine/vita-gl-test ]; then
+                    mkdir -p "${MOUNT_POINT}/usr/local/bin"
+                    cp -f /usr/share/alpine/vita-gl-test "${MOUNT_POINT}/usr/local/bin/vita-gl-test"
+                    chmod 0755 "${MOUNT_POINT}/usr/local/bin/vita-gl-test"
+                fi
+                ;;
+            vpn)
+                [ -f /usr/share/alpine/extras/vita-tun ] && cp -f /usr/share/alpine/extras/vita-tun "${MOUNT_POINT}/usr/bin/vita-tun" && chmod 0755 "${MOUNT_POINT}/usr/bin/vita-tun"
+                ;;
+        esac
+    done
 fi
 
 emit_progress 91 memory "Configuring ZRAM and swap..."

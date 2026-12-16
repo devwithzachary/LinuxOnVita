@@ -1401,21 +1401,25 @@ static void render_install_progress(const char *install_msg, const char *install
 }
 
 static int run_installer_wizard(void) {
-  static const ExtraBundle desktop_bundles[6] = {
-    {"games",     "3D & Handheld Games",      "supertux, luanti, mesa-demos, sdl2",    350},
+  static const ExtraBundle desktop_bundles[8] = {
+    {"games",     "3D & Handheld Games",      "quakespasm, supertux, luanti, sdl2",    350},
     {"emulators", "Emulation",                "retroarch, dosbox-staging",             350},
     {"browsers",  "Web Browsers",             "badwolf, dillo",                        320},
     {"ide",       "IDE & Dev Suite",          "geany, git, gcc, g++, cmake, python3",  420},
     {"creative",  "Creative & Media",         "gimp, mpv, ffmpeg",                     320},
-    {"remote",    "Remote & System Monitor",  "remmina, htop, btop, fastfetch, ncdu",  120}
+    {"remote",    "Remote & System Monitor",  "remmina, htop, btop, fastfetch, ncdu",  120},
+    {"webui",     "Web Management Portal",    "vita-webui (:8080 file transfer)",        1},
+    {"gputools",  "GPU & VPN Diagnostics",    "vita-gpu-gui, vita-drm-test, vita-gl-test", 1}
   };
-  static const ExtraBundle cli_bundles[6] = {
+  static const ExtraBundle cli_bundles[8] = {
     {"dev",     "Developer Toolchain",    "git, gcc, g++, make, python3, musl-dev", 170},
     {"editors", "Multiplexer & Editors",  "tmux, neovim, micro, vim",                70},
     {"net",     "Network & Sysadmin",     "nmap, tcpdump, iperf3, bind-tools, jq",   25},
     {"monitor", "System Telemetry",       "htop, btop, fastfetch, ncdu, lsof",       10},
-    {"vpn",     "VPN & Mesh",             "wireguard-tools, openssh",                 5},
-    {"docs",    "Terminal Web & Docs",    "links, w3m, mandoc, man-pages",           10}
+    {"vpn",     "VPN & Mesh",             "wireguard-tools, openssh, vita-tun",       5},
+    {"docs",    "Terminal Web & Docs",    "links, w3m, mandoc, man-pages",           10},
+    {"webui",   "Web Management Portal",  "vita-webui (:8080 file transfer)",         1},
+    {"gputools","GPU & Display Diagnostics","vita-drm-test, vita-gl-test",            1}
   };
 
   char hw_model[128], hw_cpu[64], hw_ram[64];
@@ -1452,7 +1456,7 @@ static int run_installer_wizard(void) {
   char host_buf[64] = "vita";
   int enable_sudo = 1;
 
-  int extra_sel[6] = {0, 0, 0, 0, 0, 0};
+  int extra_sel[8] = {0, 0, 0, 0, 0, 0, 0, 0};
   int extra_cursor = 0;
 
   int install_started = 0, install_done = 0, install_ok = 0, install_pct = 0;
@@ -1495,7 +1499,7 @@ static int run_installer_wizard(void) {
 
       char extras_csv[128] = "";
       const ExtraBundle *bundles = mode_desktop ? desktop_bundles : cli_bundles;
-      for (int i = 0; i < 6; i++) {
+      for (int i = 0; i < 8; i++) {
         if (extra_sel[i]) {
           if (extras_csv[0]) strncat(extras_csv, ",", sizeof(extras_csv) - strlen(extras_csv) - 1);
           strncat(extras_csv, bundles[i].id, sizeof(extras_csv) - strlen(extras_csv) - 1);
@@ -1959,30 +1963,30 @@ static int run_installer_wizard(void) {
 
       int total_est_mb = 0;
       int sel_count = 0;
-      for (int i = 0; i < 6; i++) {
+      for (int i = 0; i < 8; i++) {
         if (extra_sel[i]) {
           total_est_mb += bundles[i].est_mb;
           sel_count++;
         }
         int col = i % 2;
         int row = i / 2;
-        UiRect rc = {24 + col * 468, 136 + row * 96, 444, 86};
+        UiRect rc = {24 + col * 468, 130 + row * 78, 444, 70};
         int is_on = extra_sel[i];
         int is_cur = (i == extra_cursor);
         draw_card(&rc, MD3_RADIUS_LG,
                   is_on ? MD3_DARK_SURFACE_CONTAINER_HIGH : MD3_DARK_SURFACE_CONTAINER,
                   is_cur ? MD3_DARK_PRIMARY : (is_on ? MD3_DARK_TERTIARY : MD3_DARK_OUTLINE_VARIANT),
                   is_cur ? 2 : 1);
-        draw_text(rc.x + 16, rc.y + 12, bundles[i].title,
+        draw_text(rc.x + 14, rc.y + 8, bundles[i].title,
                   is_on ? MD3_DARK_PRIMARY : MD3_DARK_ON_SURFACE, MD3_FONT_TITLE_MD);
-        draw_chip_right(rc.x + rc.w - 14, rc.y + 12, is_on ? "Selected" : "Optional",
+        draw_chip_right(rc.x + rc.w - 12, rc.y + 8, is_on ? "Selected" : "Optional",
                         is_on ? MD3_DARK_TERTIARY_CONTAINER : MD3_DARK_SURFACE_CONTAINER_HIGHEST,
                         is_on ? MD3_DARK_ON_TERTIARY_CONTAINER : MD3_DARK_ON_SURFACE_VARIANT);
-        draw_text_clipped(rc.x + 16, rc.y + 41, rc.w - 32, bundles[i].pkgs,
+        draw_text_clipped(rc.x + 14, rc.y + 34, rc.w - 28, bundles[i].pkgs,
                           MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_MONO_SM);
         char sbuf[40];
         snprintf(sbuf, sizeof(sbuf), "Est. install size: ~%d MB", bundles[i].est_mb);
-        draw_text(rc.x + 16, rc.y + 63, sbuf,
+        draw_text(rc.x + 14, rc.y + 52, sbuf,
                   is_on ? MD3_DARK_PRIMARY : MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_LABEL_SM);
       }
 
@@ -2289,7 +2293,7 @@ static int run_installer_wizard(void) {
       } else if ((tap && hit_test(&r_next, tx, ty)) || btn == INP_CROSS || btn == INP_START) {
         const ExtraBundle *bundles = mode_desktop ? desktop_bundles : cli_bundles;
         int total_est_mb = 0;
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < 8; i++) {
           if (extra_sel[i]) total_est_mb += bundles[i].est_mb;
         }
         int is_fresh = (!stor[stor_sel].has_img || migrate_mode == MIGRATE_FRESH);
@@ -2322,12 +2326,12 @@ static int run_installer_wizard(void) {
       } else if (btn == INP_LEFT || btn == INP_RIGHT) {
         extra_cursor ^= 1;
       } else if (btn == INP_UP) {
-        extra_cursor = (extra_cursor + 4) % 6;
+        extra_cursor = (extra_cursor + 6) % 8;
       } else if (btn == INP_DOWN) {
-        extra_cursor = (extra_cursor + 2) % 6;
+        extra_cursor = (extra_cursor + 2) % 8;
       } else if (tap) {
-        for (int i = 0; i < 6; i++) {
-          UiRect rc = {24 + (i % 2) * 468, 136 + (i / 2) * 96, 444, 86};
+        for (int i = 0; i < 8; i++) {
+          UiRect rc = {24 + (i % 2) * 468, 130 + (i / 2) * 78, 444, 70};
           if (hit_test(&rc, tx, ty)) {
             extra_cursor = i;
             extra_sel[i] = !extra_sel[i];

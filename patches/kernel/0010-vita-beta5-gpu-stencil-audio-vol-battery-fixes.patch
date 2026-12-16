@@ -1,0 +1,550 @@
+diff --git a/drivers/gpu/drm/vita/vita_drm.c b/drivers/gpu/drm/vita/vita_drm.c
+index 5e7ad8e..597a30a 100644
+--- a/drivers/gpu/drm/vita/vita_drm.c
++++ b/drivers/gpu/drm/vita/vita_drm.c
+@@ -1905,6 +1905,13 @@ static const u32 sgx543_usse_mte_state_18[16] = {
+ 	0xA2000800U, 0x50A11009U, 0xA0200000U, 0xFB2F4000U
+ };
+ 
++static const u32 sgx543_usse_mte_state_19[16] = {
++	0x00000000U, 0xFA440700U, 0x00000000U, 0xF8000940U,
++	0xA00C0000U, 0x48830280U, 0xA0000000U, 0xE9833084U,
++	0x00000000U, 0xF9200000U, 0xA0000000U, 0x50A1F009U,
++	0xA2000800U, 0x50A12009U, 0xA0200000U, 0xFB2F4000U
++};
++
+ static const u32 sgx543_usse_mte_term_2[14] = {
+ 	0x00000000U, 0xFA440700U, 0x00000000U, 0xF8000940U, 0xA00C0000U,
+ 	0x48830280U, 0xA0000000U, 0xE9833084U, 0x00000000U, 0xF9200000U,
+@@ -2016,6 +2023,7 @@ static void vita_sgx_init_3d_programs(struct vita_drm_device *vdev)
+ 	 * +0x0180: Gradient           (exe=0x30)
+ 	 * +0x0200: 3D Tunnel          (exe=0x40)
+ 	 * +0x0300: MTE State Copy 18  (exe=0x60)
++	 * +0x0340: MTE State Copy 19  (exe=0x68)
+ 	 * +0x0380: TA Terminate 2     (exe=0x70)
+ 	 * +0x0400: 3D MVP Vertex      (exe=0x80)
+ 	 * +0x0500: 3D Gouraud Frag    (exe=0xA0)
+@@ -2037,6 +2045,9 @@ static void vita_sgx_init_3d_programs(struct vita_drm_device *vdev)
+ 	vita_sgx_write_words(vdev->threed_cpu + 0x0300U,
+ 			     sgx543_usse_mte_state_18,
+ 			     ARRAY_SIZE(sgx543_usse_mte_state_18));
++	vita_sgx_write_words(vdev->threed_cpu + 0x0340U,
++			     sgx543_usse_mte_state_19,
++			     ARRAY_SIZE(sgx543_usse_mte_state_19));
+ 	vita_sgx_write_words(vdev->threed_cpu + 0x0380U, sgx543_usse_mte_term_2,
+ 			     ARRAY_SIZE(sgx543_usse_mte_term_2));
+ 	vita_sgx_write_words(vdev->threed_cpu + 0x0400U, sgx543_usse_vtx_3d,
+@@ -2303,6 +2314,21 @@ static int vita_sgx_init_locked(struct vita_drm_device *vdev)
+ 	return 0;
+ }
+ 
++static void vita_sgx_wait_ptla_idle_locked(struct vita_drm_device *vdev)
++{
++	unsigned int i;
++
++	if (!vdev->sgx_regs)
++		return;
++
++	for (i = 0; i < 10000U; i++) {
++		if (!(readl(vdev->sgx_regs + EUR_CR_MASTER_PTLA_STATUS) &
++		      PTLA_STATUS_BUSY_MASK))
++			return;
++		udelay(5);
++	}
++}
++
+ static int vita_sgx_set_clock_locked(struct vita_drm_device *vdev, u32 req_mhz)
+ {
+ 	struct vita_syscon *syscon;
+@@ -2355,6 +2381,10 @@ static int vita_sgx_set_clock_locked(struct vita_drm_device *vdev, u32 req_mhz)
+ 	    xbar_mhz == vdev->xbar_clock_mhz)
+ 		return 0;
+ 
++	/* Drain any pending PTLA/SLC work before changing SGX/XBAR clocks */
++	vita_sgx_wait_ptla_idle_locked(vdev);
++	vita_sgx_slc_flush_inv(vdev);
++
+ 	syscon = vita_get_syscon();
+ 	if (!syscon)
+ 		return -ENODEV;
+@@ -2404,6 +2434,14 @@ static int vita_sgx_set_clock_locked(struct vita_drm_device *vdev, u32 req_mhz)
+ 		udelay(50);
+ 	}
+ 
++	/* Invalidate BIF TLBs and SLC so no stale cache lines survive DVFS */
++	if (vdev->sgx_regs) {
++		writel(BIF_CTRL_INVAL_ALL,
++		       vdev->sgx_regs + EUR_CR_MASTER_BIF_CTRL_INVAL);
++		(void)readl(vdev->sgx_regs + EUR_CR_MASTER_BIF_CTRL_INVAL);
++		vita_sgx_slc_flush_inv(vdev);
++	}
++
+ 	if (volt_088e > vdev->gpu_volt_088e) {
+ 		ret = vita_syscon_gpu_voltage(syscon, volt_088e);
+ 		if (ret == 0)
+@@ -2512,6 +2550,8 @@ static int vita_ptla_submit_locked(struct vita_drm_device *vdev,
+ 	u32 ptla_st, bif_st;
+ 
+ 	atomic_set(&vdev->sgx_storm, 0);
++	/* Ensure CPU write-combined writes are visible and SLC is clean before PTLA */
++	vita_sgx_slc_flush_inv(vdev);
+ 	writel(SGX_EVT_MASTER_INTERRUPT | SGX_EVT_TWOD_COMPLETE |
+ 		       SGX_EVT_PIXELBE_END_RENDER,
+ 	       vdev->sgx_regs + EUR_CR_MASTER_EVENT_HOST_ENABLE);
+@@ -5612,7 +5652,7 @@ static int vita_3d_submit_scene_locked(struct vita_drm_device *vdev,
+ 			u32 pass_dcmp;
+ 			u32 mte_words = 0U;
+ 			size_t prim_words;
+-			u32 d_sa[20], d_prim[24], d_mte[18], d_sc[11],
++			u32 d_sa[20], d_prim[24], d_mte[19], d_sc[11],
+ 				d_vsa[11], d_vsh[12];
+ 			u32 vdm_entry[10];
+ 
+@@ -5746,12 +5786,26 @@ static int vita_3d_submit_scene_locked(struct vita_drm_device *vdev,
+ 				ispa |= (2U << 25); /* EURASIA_ISPA_PASSTYPE_DISCARD */
+ 			else if (c_blend)
+ 				ispa |= (1U << 25); /* EURASIA_ISPA_PASSTYPE_TRANS */
+-			if (c_stencil)
+-				ispa |= (u32)(ecmd->stencil_ref & 0xFFU);
+-
+-			d_mte[mte_words++] = 0x0000DF43U;
+-			d_mte[mte_words++] = ispa;
+-			d_mte[mte_words++] = 0x000FF000U;
++			if (c_stencil) {
++				u32 isp_stencil =
++					((u32)(ecmd->stencil_func & 7U) << 25) |
++					((u32)(ecmd->stencil_sfail & 7U) << 22) |
++					((u32)(ecmd->stencil_dpfail & 7U) << 19) |
++					((u32)(ecmd->stencil_dppass & 7U) << 16) |
++					((u32)ecmd->stencil_cmp_mask << 8) |
++					((u32)ecmd->stencil_write_mask);
++
++				ispa |= 0x00000100U |
++					(u32)(ecmd->stencil_ref & 0xFFU);
++				d_mte[mte_words++] = 0x0000DF47U;
++				d_mte[mte_words++] = ispa;
++				d_mte[mte_words++] = 0x00000000U;
++				d_mte[mte_words++] = isp_stencil;
++			} else {
++				d_mte[mte_words++] = 0x0000DF43U;
++				d_mte[mte_words++] = ispa;
++				d_mte[mte_words++] = 0x000FF000U;
++			}
+ 			d_mte[mte_words++] =
+ 				((frag_sa_va >> 4) & 0x07FFFFFFU) | (3U << 27);
+ 			d_mte[mte_words++] = dms_info;
+@@ -5778,7 +5832,7 @@ static int vita_3d_submit_scene_locked(struct vita_drm_device *vdev,
+ 			memset(d_sc, 0, sizeof(d_sc));
+ 			d_sc[0] = mte_st_va;
+ 			d_sc[1] = mte_words - 1U;
+-			d_sc[4] = 0x00000601U;
++			d_sc[4] = (mte_words == 19U) ? 0x00000681U : 0x00000601U;
+ 			d_sc[8] = 0x07018113U;
+ 			d_sc[9] = 0x070401A5U;
+ 			d_sc[10] = 0xAF000000U;
+@@ -6075,16 +6129,16 @@ static int vita_3d_submit_scene_locked(struct vita_drm_device *vdev,
+ 			      0x00001FFFU);
+ 
+ 	if (zls_load || zls_store || s_load || s_store) {
+-		zls_ctl = 0x00000004U | /* EXTERNALZBUFFER | F32Z linear */
++		zls_ctl = 0x00100000U | /* EXTERNALZBUFFER (bit 20) | F32Z linear */
+ 			  (((tiles_x - 1U) & 0xFFU) << 3);
+ 		if (zls_load)
+ 			zls_ctl |= 0x00004002U; /* ZLOADEN (bit 14) | FORCEZLOAD (bit 1) */
+ 		if (zls_store)
+-			zls_ctl |= 0x00140000U; /* ZSTOREEN (bit 18) | FORCEZSTORE (bit 20) */
++			zls_ctl |= 0x00040004U; /* ZSTOREEN (bit 18) | FORCEZSTORE (bit 2) */
+ 		if (s_load)
+ 			zls_ctl |= 0x00002002U; /* SLOADEN (bit 13) | FORCEZLOAD (bit 1) */
+ 		if (s_store)
+-			zls_ctl |= 0x00120000U; /* SSTOREEN (bit 17) | FORCEZSTORE (bit 20) */
++			zls_ctl |= 0x00020004U; /* SSTOREEN (bit 17) | FORCEZSTORE (bit 2) */
+ 	}
+ 
+ 	vita_sgx_wr32(vdev, EUR_CR_MASTER_CORE, 3U);
+diff --git a/drivers/power/supply/vita-battery.c b/drivers/power/supply/vita-battery.c
+index 824bb12..62ef89b 100644
+--- a/drivers/power/supply/vita-battery.c
++++ b/drivers/power/supply/vita-battery.c
+@@ -108,48 +108,72 @@ static int vita_batt_read_cmd(struct vita_syscon *syscon, u16 cmd,
+ 			      struct vita_cmd_sample *out)
+ {
+ 	u8 rx[32];
++	struct vita_cmd_sample tmp;
+ 	int attempt, ret, nbytes, i;
+-	u32 val = 0;
+ 
+-	for (attempt = 0; attempt < 2; attempt++) {
++	for (attempt = 0; attempt < 3; attempt++) {
++		u32 val = 0;
++
+ 		memset(rx, 0, sizeof(rx));
+-		memset(out, 0, sizeof(*out));
++		memset(&tmp, 0, sizeof(tmp));
+ 
+ 		ret = syscon->command_read(syscon, cmd, rx, sizeof(rx));
+ 		if (ret < 0) {
+-			if (attempt == 0) {
+-				msleep(10);
++			if (attempt < 2) {
++				msleep(15);
+ 				continue;
+ 			}
+ 			return ret;
+ 		}
+ 
+-		out->len = rx[SYSCON_RX_LENGTH];
+-		out->res = rx[SYSCON_RX_RESULT];
++		tmp.len = rx[SYSCON_RX_LENGTH];
++		tmp.res = rx[SYSCON_RX_RESULT];
+ 
+-		if (out->res == 0x3F)
++		if (tmp.res == 0x3F) {
++			if (!out->ok)
++				out->res = 0x3F;
+ 			return -EIO;
++		}
+ 
+-		if (out->res != 0 || out->len < 3) {
+-			if (attempt == 0) {
+-				msleep(10);
++		if (tmp.res != 0 || tmp.len < 3) {
++			if (attempt < 2) {
++				msleep(15);
+ 				continue;
+ 			}
+ 			return -EIO;
+ 		}
+ 
+-		nbytes = min_t(int, out->len - 2, 4);
++		nbytes = min_t(int, tmp.len - 2, 4);
+ 		for (i = 0; i < nbytes; i++)
+ 			val |= (u32)rx[SYSCON_RX_DATA + i] << (8 * i);
+ 
+-		out->val = val;
+-		out->ok = true;
++		tmp.val = val;
++		tmp.ok = true;
++		*out = tmp;
+ 		return 0;
+ 	}
+ 
+ 	return -EIO;
+ }
+ 
++static int vita_batt_read_cmd_range(struct vita_syscon *syscon, u16 cmd,
++				    struct vita_cmd_sample *out,
++				    u32 min_val, u32 max_val)
++{
++	struct vita_cmd_sample tmp = *out;
++	int ret;
++
++	ret = vita_batt_read_cmd(syscon, cmd, &tmp);
++	if (ret < 0 || !tmp.ok)
++		return ret < 0 ? ret : -EIO;
++
++	if (tmp.val < min_val || tmp.val > max_val)
++		return -ERANGE;
++
++	*out = tmp;
++	return 0;
++}
++
+ static int vita_raw_temp_to_decidegc(u32 raw)
+ {
+ 	/*
+@@ -190,16 +214,22 @@ static void vita_batt_refresh_locked(struct vita_battery *vb)
+ 	}
+ 
+ 	vita_batt_read_cmd(syscon, cmd_remain, &vb->remain_mah);
+-	vita_batt_read_cmd(syscon, cmd_volt, &vb->voltage_mv);
+-	vita_batt_read_cmd(syscon, SYSCON_CMD_BATT_PCT, &vb->capacity_pct);
++	vita_batt_read_cmd_range(syscon, cmd_volt, &vb->voltage_mv, 2000U, 5000U);
++	vita_batt_read_cmd_range(syscon, SYSCON_CMD_BATT_PCT, &vb->capacity_pct, 0U, 100U);
+ 	if (vb->has_level_903)
+ 		vita_batt_read_cmd(syscon, SYSCON_CMD_BATT_LEVEL, &vb->level_raw);
+ 	vita_batt_read_cmd(syscon, cmd_temp, &vb->batt_temp);
+ 	vita_batt_read_cmd(syscon, cmd_design, &vb->design_mah);
+-	vita_batt_read_cmd(syscon, cmd_curr, &vb->current_raw);
++	{
++		struct vita_cmd_sample curr_tmp = vb->current_raw;
++
++		if (vita_batt_read_cmd(syscon, cmd_curr, &curr_tmp) == 0 && curr_tmp.ok &&
++		    (!vb->current_raw.ok || (s16)(curr_tmp.val & 0xFFFF) != 0 || vb->usb_online))
++			vb->current_raw = curr_tmp;
++	}
+ 	vita_batt_read_cmd(syscon, cmd_tte, &vb->tte_min);
+ 	vita_batt_read_cmd(syscon, cmd_soh, &vb->soh_raw);
+-	vita_batt_read_cmd(syscon, SYSCON_CMD_BATT_FULL_CAP, &vb->full_mah);
++	vita_batt_read_cmd_range(syscon, SYSCON_CMD_BATT_FULL_CAP, &vb->full_mah, 1U, 20000U);
+ 	vita_batt_read_cmd(syscon, SYSCON_CMD_PMIC_TEMP, &vb->pmic_temp);
+ 	vita_batt_read_cmd(syscon, SYSCON_CMD_BATT_CYCLES, &vb->cycle_count);
+ 
+@@ -323,24 +353,46 @@ static int vita_battery_get_property(struct power_supply *psy,
+ 		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
+ 		break;
+ 	case POWER_SUPPLY_PROP_CAPACITY:
+-		if (!vb->capacity_pct.ok)
++		if (vb->capacity_pct.ok) {
++			val->intval = clamp_val((int)vb->capacity_pct.val, 0, 100);
++		} else if (vb->remain_mah.ok && vb->full_mah.ok && vb->full_mah.val > 0) {
++			val->intval = clamp_val((int)((vb->remain_mah.val * 100U) /
++						      vb->full_mah.val), 0, 100);
++		} else {
+ 			return -ENODATA;
+-		val->intval = clamp_val((int)vb->capacity_pct.val, 0, 100);
++		}
+ 		break;
+ 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+ 		if (!vb->voltage_mv.ok)
+ 			return -ENODATA;
+ 		val->intval = (int)vb->voltage_mv.val * 1000;
+ 		break;
+-	case POWER_SUPPLY_PROP_CURRENT_NOW:
+-		if (!vb->current_raw.ok)
++	case POWER_SUPPLY_PROP_CURRENT_NOW: {
++		int ma = vb->current_raw.ok ? abs((int)vb->current_ma) : 0;
++
++		if (ma == 0 && vb->status == POWER_SUPPLY_STATUS_DISCHARGING) {
++			if (vb->tte_min.ok && vb->tte_min.val > 0 && vb->tte_min.val < 0x7FFF &&
++			    vb->remain_mah.ok && vb->remain_mah.val > 0)
++				ma = max_t(int, 1, (int)((vb->remain_mah.val * 60U) /
++							 vb->tte_min.val));
++			if (ma == 0)
++				return -ENODATA;
++		}
++		if (!vb->current_raw.ok && ma == 0)
+ 			return -ENODATA;
+-		val->intval = abs((int)vb->current_ma) * 1000;
++		val->intval = ma * 1000;
+ 		break;
++	}
+ 	case POWER_SUPPLY_PROP_CHARGE_NOW:
+-		if (!vb->remain_mah.ok)
++		if (vb->remain_mah.ok) {
++			val->intval = (int)vb->remain_mah.val * 1000;
++		} else if (vb->capacity_pct.ok && vb->full_mah.ok) {
++			val->intval = (int)((vb->full_mah.val *
++					     clamp_val(vb->capacity_pct.val, 0U, 100U)) /
++					    100U) * 1000;
++		} else {
+ 			return -ENODATA;
+-		val->intval = (int)vb->remain_mah.val * 1000;
++		}
+ 		break;
+ 	case POWER_SUPPLY_PROP_CHARGE_FULL:
+ 		if (!vb->full_mah.ok)
+@@ -358,7 +410,8 @@ static int vita_battery_get_property(struct power_supply *psy,
+ 		val->intval = vita_raw_temp_to_decidegc(vb->batt_temp.val);
+ 		break;
+ 	case POWER_SUPPLY_PROP_TIME_TO_EMPTY_NOW:
+-		if (!vb->tte_min.ok || vb->tte_min.val == 0xFFFF ||
++		if (!vb->tte_min.ok || vb->tte_min.val == 0 ||
++		    vb->tte_min.val >= 0x7FFF ||
+ 		    vb->status == POWER_SUPPLY_STATUS_CHARGING)
+ 			return -ENODATA;
+ 		val->intval = (int)vb->tte_min.val * 60;
+@@ -533,6 +586,19 @@ static ssize_t raw_telemetry_show(struct device *dev,
+ 	int len = 0;
+ 
+ 	vita_batt_update(vb, true);
++	if (!vb->is_pstv) {
++		int tries;
++
++		for (tries = 0; tries < 3; tries++) {
++			if (vb->capacity_pct.ok && vb->voltage_mv.ok &&
++			    (vb->remain_mah.ok || vb->full_mah.ok) &&
++			    vb->current_raw.ok &&
++			    (vb->current_ma != 0 || vb->usb_online))
++				break;
++			msleep(50);
++			vita_batt_update(vb, true);
++		}
++	}
+ 
+ 	len += scnprintf(buf + len, PAGE_SIZE - len,
+ 			 "baryon=0x%08X hw_info=0x%08X pstv=%d modern=%d usb_online=%d status=%d\n",
+@@ -642,6 +708,19 @@ static int vita_syscon_battery_probe(struct platform_device *pdev)
+ 	}
+ 
+ 	vita_batt_update(vb, true);
++	if (!vb->is_pstv) {
++		int tries;
++
++		for (tries = 0; tries < 3; tries++) {
++			if (vb->capacity_pct.ok && vb->voltage_mv.ok &&
++			    (vb->remain_mah.ok || vb->full_mah.ok) &&
++			    vb->current_raw.ok &&
++			    (vb->current_ma != 0 || vb->usb_online))
++				break;
++			msleep(50);
++			vita_batt_update(vb, true);
++		}
++	}
+ 
+ 	/* Skip unsupported optional commands on subsequent polls */
+ 	if (vb->usb_det_805.res == 0x3F)
+@@ -720,6 +799,19 @@ static int vita_batt_resume(struct device *dev)
+ 
+ 	if (!vb->is_pstv) {
+ 		vita_batt_update(vb, true);
++	if (!vb->is_pstv) {
++		int tries;
++
++		for (tries = 0; tries < 3; tries++) {
++			if (vb->capacity_pct.ok && vb->voltage_mv.ok &&
++			    (vb->remain_mah.ok || vb->full_mah.ok) &&
++			    vb->current_raw.ok &&
++			    (vb->current_ma != 0 || vb->usb_online))
++				break;
++			msleep(50);
++			vita_batt_update(vb, true);
++		}
++	}
+ 		schedule_delayed_work(&vb->poll_work,
+ 				      msecs_to_jiffies(VITA_BATT_POLL_MS));
+ 	}
+diff --git a/sound/arm/vita-audio.c b/sound/arm/vita-audio.c
+index 2f64697..3d7cd18 100644
+--- a/sound/arm/vita-audio.c
++++ b/sound/arm/vita-audio.c
+@@ -148,7 +148,7 @@ struct vita_audio {
+ 	bool in_standby;
+ };
+ 
+-static const DECLARE_TLV_DB_SCALE(vita_master_tlv, -6400, 100, 1);
++static const DECLARE_TLV_DB_SCALE(vita_master_tlv, -6300, 90, 1);
+ static const DECLARE_TLV_DB_SCALE(vita_capture_tlv, -2325, 75, 0);
+ 
+ static int vita_codec_write(struct vita_audio *chip, u16 reg, u16 val)
+@@ -237,11 +237,32 @@ static int vita_codec_apply_capture(struct vita_audio *chip)
+ 	return ret ? -EIO : 0;
+ }
+ 
++static int vita_codec_apply_volume(struct vita_audio *chip)
++{
++	bool unmuted = !chip->master_mute && (chip->master_vol > 0);
++	u16 dac_vol = unmuted ?
++		(u16)(24U + ((u32)min_t(unsigned int, chip->master_vol, 70U) * 168U) / 70U) :
++		0U;
++	u16 ana_vol = unmuted ? 0x0079U : 0x0000U;
++	int ret;
++
++	ret = vita_codec_write(chip, 0x000A, dac_vol | 0x0100U);
++	ret |= vita_codec_write(chip, 0x000B, dac_vol | 0x0100U);
++	ret |= vita_codec_write(chip, 0x0002, ana_vol | 0x0100U);
++	ret |= vita_codec_write(chip, 0x0003, ana_vol | 0x0100U);
++	ret |= vita_codec_write(chip, 0x0028, ana_vol | 0x0100U);
++	ret |= vita_codec_write(chip, 0x0029, ana_vol | 0x0100U);
++	ret |= vita_codec_write(chip, 0x0005,
++				(unmuted && (chip->active_spk || chip->active_hp)) ?
++					0x0010U : 0x0018U);
++	return ret ? -EIO : 0;
++}
++
+ static int vita_codec_apply_route(struct vita_audio *chip)
+ {
+ 	bool hp_plugged = vita_syscon_headphone_is_plugged();
+-	bool want_spk, want_hp, unmuted;
+-	u16 pwr1, pwr2, hw_vol;
++	bool want_spk, want_hp;
++	u16 pwr1, pwr2;
+ 	int ret;
+ 
+ 	if (chip->auto_jack) {
+@@ -302,31 +323,19 @@ static int vita_codec_apply_route(struct vita_audio *chip)
+ 		}
+ 	}
+ 
+-	/* Set DAC digital 0 dB + VU, and analog output volumes with VU */
+-	vita_codec_write(chip, 0x000A, 0x01C0);
+-	vita_codec_write(chip, 0x000B, 0x01C0);
+-
+-	unmuted = !chip->master_mute && (chip->master_vol > 0);
+-	hw_vol = unmuted ? (u16)(57U + min_t(unsigned int, chip->master_vol, 70U)) : 0U;
+-	vita_codec_write(chip, 0x0002, hw_vol | 0x0080);
+-	vita_codec_write(chip, 0x0003, hw_vol | 0x0180);
+-	vita_codec_write(chip, 0x0028, hw_vol | 0x0080);
+-	vita_codec_write(chip, 0x0029, hw_vol | 0x0180);
+-
+-	if (unmuted && (want_spk || want_hp)) {
+-		ret = vita_codec_write(chip, 0x0005, 0x0010);
+-		if (ret)
+-			return ret;
+-	}
+-
+ 	chip->active_spk = want_spk;
+ 	chip->active_hp = want_hp;
+ 
++	ret = vita_codec_apply_volume(chip);
++	if (ret)
++		return ret;
++
+ 	if (chip->hp_jack)
+ 		snd_jack_report(chip->hp_jack, hp_plugged ? SND_JACK_HEADPHONE : 0);
+ 
+-	dev_dbg(chip->dev, "route: spk=%d hp=%d auto=%d jack=%d vol=%u\n",
+-		want_spk, want_hp, chip->auto_jack, hp_plugged, hw_vol);
++	dev_dbg(chip->dev, "route: spk=%d hp=%d auto=%d jack=%d vol=%u mute=%d\n",
++		want_spk, want_hp, chip->auto_jack, hp_plugged,
++		chip->master_vol, chip->master_mute);
+ 	return 0;
+ }
+ 
+@@ -386,16 +395,8 @@ static int vita_codec_init(struct vita_audio *chip)
+ 	vita_codec_write(chip, 0x0016, 0x01C0);
+ 
+ 	mutex_lock(&chip->codec_lock);
+-	chip->master_vol = 64;
+-	chip->master_mute = false;
+-	chip->spk_enable = true;
+-	chip->hp_enable = true;
+-	chip->auto_jack = true;
+ 	chip->active_spk = false;
+ 	chip->active_hp = false;
+-	chip->capture_vol = 39;
+-	chip->capture_mute = false;
+-	chip->capture_active = false;
+ 	ret = vita_codec_apply_capture(chip);
+ 	if (!ret)
+ 		ret = vita_codec_apply_route(chip);
+@@ -834,7 +835,8 @@ static int vita_vol_put(struct snd_kcontrol *kcontrol,
+ 	} else {
+ 		if (chip->master_vol != (u8)val) {
+ 			chip->master_vol = (u8)val;
+-			vita_codec_apply_route(chip);
++			if (!chip->in_standby)
++				vita_codec_apply_volume(chip);
+ 			changed = 1;
+ 		}
+ 	}
+@@ -924,8 +926,12 @@ static int vita_sw_put(struct snd_kcontrol *kcontrol,
+ 		}
+ 		break;
+ 	}
+-	if (changed && id != 4)
+-		vita_codec_apply_route(chip);
++	if (changed && id != 4 && !chip->in_standby) {
++		if (id == 0)
++			vita_codec_apply_volume(chip);
++		else
++			vita_codec_apply_route(chip);
++	}
+ 	mutex_unlock(&chip->codec_lock);
+ 	return changed;
+ }
+@@ -1113,6 +1119,14 @@ static int vita_audio_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		goto err_dma;
+ 
++	chip->master_vol = 64;
++	chip->master_mute = false;
++	chip->spk_enable = true;
++	chip->hp_enable = true;
++	chip->auto_jack = true;
++	chip->capture_vol = 39;
++	chip->capture_mute = false;
++
+ 	vita_i2s_hw_init(chip);
+ 
+ 	ret = vita_codec_init(chip);

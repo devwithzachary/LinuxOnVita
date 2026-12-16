@@ -786,6 +786,7 @@ static Bool VitaInitExa(ScreenPtr pScreen) {
       ((unsigned long)v->scanout_pitch * (unsigned long)pScrn->virtualY +
        4095UL) &
       ~4095UL;
+  scanout_bytes += 65536UL;
   v->xv_reserve_off = 0;
   v->xv_reserve_size = 0;
 

@@ -27,7 +27,6 @@ for i in /etc/init.d/S??*; do
         S40input)      set_splash_msg "Initializing controls and touch..." ;;
         S42powerd)     set_splash_msg "Starting power manager..." ;;
         S45wifi)       set_splash_msg "Connecting to Wi-Fi..." ;;
-        S60vita-webui) set_splash_msg "Starting web portal..." ;;
         S99bootlog)    set_splash_msg "Finalizing boot..." ;;
         *)             set_splash_msg "Starting $(basename "$i")..." ;;
     esac

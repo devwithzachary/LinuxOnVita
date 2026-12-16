@@ -3,33 +3,21 @@
 
 export _VITA_REBOOTING=1
 
-# Help flag
-if [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
-    echo "Usage: vita-reboot [-f|--now]"
-    echo ""
-    echo "Safely flushes storage caches, unmounts user volumes, closes open SSH"
-    echo "sessions, and reboots the PlayStation Vita back to VitaOS LiveArea."
-    exit 0
-fi
-
-# Only prompt with GUI dialog for interactive desktop invocations (never over SSH/TTY)
-if [ "$1" != "-f" ] && [ "$1" != "--now" ] && \
-   [ -z "${SSH_CONNECTION:-}" ] && [ -z "${SSH_TTY:-}" ] && \
-   [ -n "${DISPLAY:-}" ] && [ -S /tmp/.X11-unix/X0 ] && pidof Xorg >/dev/null 2>&1; then
-    if [ -x /usr/bin/vita-reboot-gui ]; then
-        /usr/bin/vita-reboot-gui
-        gui_rc=$?
-        [ "$gui_rc" -eq 1 ] && exit 0
-    elif command -v yad >/dev/null 2>&1; then
-        yad --question \
-            --title="Reboot to VitaOS" \
-            --window-icon="system-reboot" \
-            --text="Reboot console and return to PlayStation Vita LiveArea?" \
-            --button="Cancel:1" \
-            --button="Reboot:0" \
-            --center --width=380 2>/dev/null || exit 0
-    fi
-fi
+DO_POWEROFF=0
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help)
+            echo "Usage: vita-reboot [-f|--now] [--poweroff]"
+            echo ""
+            echo "Safely flushes storage caches, unmounts user volumes, closes open SSH"
+            echo "sessions, and reboots to VitaOS LiveArea (or powers off with --poweroff)."
+            exit 0
+            ;;
+        --poweroff)
+            DO_POWEROFF=1
+            ;;
+    esac
+done
 
 # Protect reboot sequence from termination if parent SSH session or terminal closes
 trap '' HUP INT QUIT TERM
@@ -92,35 +80,64 @@ else
     sync
 fi
 
-echo "Closing active SSH sessions and rebooting to PlayStation Vita LiveArea..."
+if [ "$DO_POWEROFF" -eq 1 ]; then
+    echo "Closing active SSH sessions and powering off PlayStation Vita..."
+else
+    echo "Closing active SSH sessions and rebooting to PlayStation Vita LiveArea..."
+fi
 usleep 200000 2>/dev/null || sleep 1
 
-# Detach final sshd shutdown and hardware reboot so SSH client disconnect cannot abort it
+# Detach final sshd shutdown and hardware reboot/poweroff so SSH client disconnect cannot abort it
 if command -v setsid >/dev/null 2>&1; then
-    setsid /bin/sh -c '
+    DO_POWEROFF="$DO_POWEROFF" setsid /bin/sh -c '
         killall -15 sshd NetworkManager bluetoothd wpa_supplicant dbus-daemon 2>/dev/null || true
         usleep 300000 2>/dev/null || sleep 1
-        if [ -x /bin/busybox ]; then
-            exec /bin/busybox reboot -f
-        elif [ -x /sbin/busybox ]; then
-            exec /sbin/busybox reboot -f
-        elif command -v busybox >/dev/null 2>&1; then
-            exec busybox reboot -f
+        if [ "${DO_POWEROFF:-0}" -eq 1 ]; then
+            if [ -x /bin/busybox ]; then
+                exec /bin/busybox poweroff -f
+            elif [ -x /sbin/busybox ]; then
+                exec /sbin/busybox poweroff -f
+            elif command -v busybox >/dev/null 2>&1; then
+                exec busybox poweroff -f
+            fi
+            echo s > /proc/sysrq-trigger 2>/dev/null || true
+            echo o > /proc/sysrq-trigger 2>/dev/null || true
+        else
+            if [ -x /bin/busybox ]; then
+                exec /bin/busybox reboot -f
+            elif [ -x /sbin/busybox ]; then
+                exec /sbin/busybox reboot -f
+            elif command -v busybox >/dev/null 2>&1; then
+                exec busybox reboot -f
+            fi
+            echo s > /proc/sysrq-trigger 2>/dev/null || true
+            echo b > /proc/sysrq-trigger 2>/dev/null || true
         fi
-        echo s > /proc/sysrq-trigger 2>/dev/null || true
-        echo b > /proc/sysrq-trigger 2>/dev/null || true
     ' </dev/null >/dev/null 2>&1 &
     exit 0
 fi
 
 exec >/dev/null 2>&1
-if [ -x /bin/busybox ]; then
-    exec /bin/busybox reboot -f
-elif [ -x /sbin/busybox ]; then
-    exec /sbin/busybox reboot -f
-elif command -v busybox >/dev/null 2>&1; then
-    exec busybox reboot -f
+if [ "$DO_POWEROFF" -eq 1 ]; then
+    if [ -x /bin/busybox ]; then
+        exec /bin/busybox poweroff -f
+    elif [ -x /sbin/busybox ]; then
+        exec /sbin/busybox poweroff -f
+    elif command -v busybox >/dev/null 2>&1; then
+        exec busybox poweroff -f
+    else
+        echo s > /proc/sysrq-trigger 2>/dev/null || true
+        echo o > /proc/sysrq-trigger 2>/dev/null || true
+    fi
 else
-    echo s > /proc/sysrq-trigger 2>/dev/null || true
-    echo b > /proc/sysrq-trigger 2>/dev/null || true
+    if [ -x /bin/busybox ]; then
+        exec /bin/busybox reboot -f
+    elif [ -x /sbin/busybox ]; then
+        exec /sbin/busybox reboot -f
+    elif command -v busybox >/dev/null 2>&1; then
+        exec busybox reboot -f
+    else
+        echo s > /proc/sysrq-trigger 2>/dev/null || true
+        echo b > /proc/sysrq-trigger 2>/dev/null || true
+    fi
 fi

@@ -169,6 +169,25 @@ struct gl1_dlist_batch {
 	float mat_rgba[4];
 };
 
+enum gl1_dlist_op_type {
+	DL_OP_BATCH = 0,
+	DL_OP_ENABLE,
+	DL_OP_DISABLE,
+	DL_OP_BIND_TEX,
+	DL_OP_PUSH_MAT,
+	DL_OP_POP_MAT,
+	DL_OP_LOAD_IDENT,
+	DL_OP_MULT_MAT,
+	DL_OP_COLOR
+};
+
+struct gl1_dlist_op {
+	enum gl1_dlist_op_type type;
+	GLenum target;
+	GLuint id;
+	float m[16];
+};
+
 struct gl1_dlist {
 	int used;
 	struct gl1_vtx *verts;
@@ -176,6 +195,9 @@ struct gl1_dlist {
 	int cap_verts;
 	struct gl1_dlist_batch batches[MAX_DLIST_CMDS];
 	int num_batches;
+	struct gl1_dlist_op *ops;
+	int num_ops;
+	int cap_ops;
 };
 
 static struct {
@@ -258,6 +280,8 @@ struct gl1_attrib_frame {
 	/* Display lists */
 	GLuint cur_list;
 	GLenum list_mode;
+	GLuint list_base;
+	int replaying_list;
 	struct gl1_dlist lists[MAX_DLISTS];
 
 	/* Fog & Texture Matrix Identity & Attrib Stack */
@@ -543,9 +567,42 @@ VITA_GL_EXPORT const GLubyte *glGetString(GLenum name)
 	return vita_gles2_get_string(name);
 }
 
+static void dlist_record_op(enum gl1_dlist_op_type type, GLenum target,
+			    GLuint id, const float *m)
+{
+	struct gl1_dlist *dl;
+	struct gl1_dlist_op *op;
+
+	if (g_gl1.replaying_list || g_gl1.cur_list == 0U ||
+	    g_gl1.cur_list >= MAX_DLISTS)
+		return;
+	dl = &g_gl1.lists[g_gl1.cur_list];
+	if (dl->num_ops >= dl->cap_ops) {
+		int ncap = dl->cap_ops ? dl->cap_ops * 2 : 64;
+		struct gl1_dlist_op *no = realloc(dl->ops,
+						  (size_t)ncap * sizeof(*no));
+		if (!no)
+			return;
+		dl->ops = no;
+		dl->cap_ops = ncap;
+	}
+	op = &dl->ops[dl->num_ops++];
+	memset(op, 0, sizeof(*op));
+	op->type = type;
+	op->target = target;
+	op->id = id;
+	if (m)
+		memcpy(op->m, m, sizeof(op->m));
+}
+
 VITA_GL_EXPORT void glEnable(GLenum cap)
 {
 	ensure_gl1_init();
+	if (g_gl1.cur_list > 0U && !g_gl1.replaying_list) {
+		dlist_record_op(DL_OP_ENABLE, cap, 0U, NULL);
+		if (g_gl1.list_mode == GL_COMPILE)
+			return;
+	}
 	gl1_flush_batch();
 	if (cap == GL_TEXTURE_2D) {
 		g_gl1.tex2d_en[g_gl1.active_tex_unit] = 1;
@@ -565,6 +622,11 @@ VITA_GL_EXPORT void glEnable(GLenum cap)
 VITA_GL_EXPORT void glDisable(GLenum cap)
 {
 	ensure_gl1_init();
+	if (g_gl1.cur_list > 0U && !g_gl1.replaying_list) {
+		dlist_record_op(DL_OP_DISABLE, cap, 0U, NULL);
+		if (g_gl1.list_mode == GL_COMPILE)
+			return;
+	}
 	gl1_flush_batch();
 	if (cap == GL_TEXTURE_2D) {
 		g_gl1.tex2d_en[g_gl1.active_tex_unit] = 0;
@@ -595,6 +657,11 @@ VITA_GL_EXPORT GLboolean glIsEnabled(GLenum cap)
 
 VITA_GL_EXPORT void glBindTexture(GLenum target, GLuint texture)
 {
+	if (g_gl1.cur_list > 0U && !g_gl1.replaying_list) {
+		dlist_record_op(DL_OP_BIND_TEX, target, texture, NULL);
+		if (g_gl1.list_mode == GL_COMPILE)
+			return;
+	}
 	gl1_flush_batch();
 	vita_gles2_bind_texture(target, texture);
 }
@@ -1211,7 +1278,28 @@ VITA_GL_EXPORT void glFramebufferRenderbufferARB(GLenum target, GLenum attachmen
 
 VITA_GL_EXPORT void glAlphaFunc(GLenum func, GLclampf ref)
 {
-	(void)func; (void)ref;
+	ensure_gl1_init();
+	gl1_flush_batch();
+	vita_gles2_alpha_func(func, ref);
+}
+
+VITA_GL_EXPORT void glBlitFramebuffer(GLint srcX0, GLint srcY0, GLint srcX1,
+				      GLint srcY1, GLint dstX0, GLint dstY0,
+				      GLint dstX1, GLint dstY1,
+				      GLbitfield mask, GLenum filter)
+{
+	gl1_flush_batch();
+	vita_gles2_blit_framebuffer(srcX0, srcY0, srcX1, srcY1,
+				    dstX0, dstY0, dstX1, dstY1, mask, filter);
+}
+
+VITA_GL_EXPORT void glBlitFramebufferEXT(GLint srcX0, GLint srcY0, GLint srcX1,
+					 GLint srcY1, GLint dstX0, GLint dstY0,
+					 GLint dstX1, GLint dstY1,
+					 GLbitfield mask, GLenum filter)
+{
+	glBlitFramebuffer(srcX0, srcY0, srcX1, srcY1,
+			  dstX0, dstY0, dstX1, dstY1, mask, filter);
 }
 
 VITA_GL_EXPORT void glFogf(GLenum pname, GLfloat param)
@@ -1392,6 +1480,11 @@ VITA_GL_EXPORT void glLoadIdentity(void)
 {
 	float *m = cur_mat();
 
+	if (g_gl1.cur_list > 0U && !g_gl1.replaying_list) {
+		dlist_record_op(DL_OP_LOAD_IDENT, 0U, 0U, NULL);
+		if (g_gl1.list_mode == GL_COMPILE)
+			return;
+	}
 	m4_ident(m);
 	if (g_gl1.mat_mode == GL_TEXTURE)
 		g_gl1.tx_is_ident[g_gl1.active_tex_unit] = 1;
@@ -1412,16 +1505,26 @@ VITA_GL_EXPORT void glMultMatrixf(const GLfloat *m)
 {
 	float *c = cur_mat();
 
-	if (m) {
-		m4_mul_cm(c, c, m);
-		if (g_gl1.mat_mode == GL_TEXTURE)
-			g_gl1.tx_is_ident[g_gl1.active_tex_unit] = m4_is_ident(c);
+	if (!m)
+		return;
+	if (g_gl1.cur_list > 0U && !g_gl1.replaying_list) {
+		dlist_record_op(DL_OP_MULT_MAT, 0U, 0U, m);
+		if (g_gl1.list_mode == GL_COMPILE)
+			return;
 	}
+	m4_mul_cm(c, c, m);
+	if (g_gl1.mat_mode == GL_TEXTURE)
+		g_gl1.tx_is_ident[g_gl1.active_tex_unit] = m4_is_ident(c);
 }
 
 VITA_GL_EXPORT void glPushMatrix(void)
 {
 	ensure_gl1_init();
+	if (g_gl1.cur_list > 0U && !g_gl1.replaying_list) {
+		dlist_record_op(DL_OP_PUSH_MAT, 0U, 0U, NULL);
+		if (g_gl1.list_mode == GL_COMPILE)
+			return;
+	}
 	if (g_gl1.mat_mode == GL_PROJECTION && g_gl1.pr_top < 7) {
 		memcpy(g_gl1.pr_stack[g_gl1.pr_top + 1],
 		       g_gl1.pr_stack[g_gl1.pr_top], 64);
@@ -1444,6 +1547,11 @@ VITA_GL_EXPORT void glPushMatrix(void)
 VITA_GL_EXPORT void glPopMatrix(void)
 {
 	ensure_gl1_init();
+	if (g_gl1.cur_list > 0U && !g_gl1.replaying_list) {
+		dlist_record_op(DL_OP_POP_MAT, 0U, 0U, NULL);
+		if (g_gl1.list_mode == GL_COMPILE)
+			return;
+	}
 	gl1_flush_batch();
 	if (g_gl1.mat_mode == GL_PROJECTION && g_gl1.pr_top > 0) {
 		g_gl1.pr_top--;
@@ -1590,6 +1698,12 @@ VITA_GL_EXPORT void glClipPlanef(GLenum plane, const GLfloat *equation)
 VITA_GL_EXPORT void glColor4f(GLfloat r, GLfloat g, GLfloat b, GLfloat a)
 {
 	ensure_gl1_init();
+	if (g_gl1.cur_list > 0U && !g_gl1.replaying_list) {
+		float c[4] = {r, g, b, a};
+		dlist_record_op(DL_OP_COLOR, 0U, 0U, c);
+		if (g_gl1.list_mode == GL_COMPILE)
+			return;
+	}
 	g_gl1.cur_col[0] = r; g_gl1.cur_col[1] = g;
 	g_gl1.cur_col[2] = b; g_gl1.cur_col[3] = a;
 }
@@ -1888,7 +2002,8 @@ VITA_GL_EXPORT void glEnd(void)
 				}
 			}
 			if (dl->num_verts + g_gl1.imm_cnt <= dl->cap_verts) {
-				struct gl1_dlist_batch *b = &dl->batches[dl->num_batches++];
+				int bidx = dl->num_batches++;
+				struct gl1_dlist_batch *b = &dl->batches[bidx];
 
 				memcpy(dl->verts + dl->num_verts, g_gl1.imm_buf,
 				       (size_t)g_gl1.imm_cnt * sizeof(struct gl1_vtx));
@@ -1898,6 +2013,7 @@ VITA_GL_EXPORT void glEnd(void)
 				b->lit = 1;
 				memcpy(b->mat_rgba, g_gl1.mat_diffuse, 16);
 				dl->num_verts += g_gl1.imm_cnt;
+				dlist_record_op(DL_OP_BATCH, 0U, (GLuint)bidx, NULL);
 			}
 		}
 		if (g_gl1.list_mode == GL_COMPILE) {
@@ -1956,6 +2072,7 @@ VITA_GL_EXPORT void glNewList(GLuint list, GLenum mode)
 	g_gl1.lists[list].used = 1;
 	g_gl1.lists[list].num_verts = 0;
 	g_gl1.lists[list].num_batches = 0;
+	g_gl1.lists[list].num_ops = 0;
 	g_gl1.cur_list = list;
 	g_gl1.list_mode = mode;
 }
@@ -1963,6 +2080,17 @@ VITA_GL_EXPORT void glNewList(GLuint list, GLenum mode)
 VITA_GL_EXPORT void glEndList(void)
 {
 	g_gl1.cur_list = 0U;
+}
+
+VITA_GL_EXPORT GLboolean glIsList(GLuint list)
+{
+	return (list > 0U && list < MAX_DLISTS && g_gl1.lists[list].used)
+		   ? 1 : 0;
+}
+
+VITA_GL_EXPORT void glListBase(GLuint base)
+{
+	g_gl1.list_base = base;
 }
 
 VITA_GL_EXPORT void glCallList(GLuint list)
@@ -1974,11 +2102,90 @@ VITA_GL_EXPORT void glCallList(GLuint list)
 	if (list == 0U || list >= MAX_DLISTS || !g_gl1.lists[list].used)
 		return;
 	dl = &g_gl1.lists[list];
-	for (i = 0; i < dl->num_batches; i++) {
-		struct gl1_dlist_batch *b = &dl->batches[i];
+	g_gl1.replaying_list++;
+	if (dl->num_ops > 0) {
+		for (i = 0; i < dl->num_ops; i++) {
+			const struct gl1_dlist_op *op = &dl->ops[i];
 
-		draw_vtx_batch(dl->verts, b->first, b->count, b->mode,
-			       b->lit, 0, 0, 0, b->mat_rgba);
+			switch (op->type) {
+			case DL_OP_BATCH:
+				if ((int)op->id < dl->num_batches) {
+					struct gl1_dlist_batch *b = &dl->batches[op->id];
+					draw_vtx_batch(dl->verts, b->first, b->count,
+						       b->mode, b->lit, 0, 0, 0,
+						       b->mat_rgba);
+				}
+				break;
+			case DL_OP_ENABLE:
+				glEnable(op->target);
+				break;
+			case DL_OP_DISABLE:
+				glDisable(op->target);
+				break;
+			case DL_OP_BIND_TEX:
+				glBindTexture(op->target, op->id);
+				break;
+			case DL_OP_PUSH_MAT:
+				glPushMatrix();
+				break;
+			case DL_OP_POP_MAT:
+				glPopMatrix();
+				break;
+			case DL_OP_LOAD_IDENT:
+				glLoadIdentity();
+				break;
+			case DL_OP_MULT_MAT:
+				glMultMatrixf(op->m);
+				break;
+			case DL_OP_COLOR:
+				glColor4f(op->m[0], op->m[1], op->m[2], op->m[3]);
+				break;
+			}
+		}
+	} else {
+		for (i = 0; i < dl->num_batches; i++) {
+			struct gl1_dlist_batch *b = &dl->batches[i];
+
+			draw_vtx_batch(dl->verts, b->first, b->count, b->mode,
+				       b->lit, 0, 0, 0, b->mat_rgba);
+		}
+	}
+	g_gl1.replaying_list--;
+}
+
+VITA_GL_EXPORT void glCallLists(GLsizei n, GLenum type, const void *lists)
+{
+	GLsizei i;
+
+	if (!lists || n <= 0)
+		return;
+	for (i = 0; i < n; i++) {
+		GLuint off = 0U;
+
+		switch (type) {
+		case 0x1401: /* GL_UNSIGNED_BYTE */
+			off = ((const uint8_t *)lists)[i];
+			break;
+		case 0x1400: /* GL_BYTE */
+			off = (GLuint)((const int8_t *)lists)[i];
+			break;
+		case 0x1403: /* GL_UNSIGNED_SHORT */
+			off = ((const uint16_t *)lists)[i];
+			break;
+		case 0x1402: /* GL_SHORT */
+			off = (GLuint)((const int16_t *)lists)[i];
+			break;
+		case 0x1405: /* GL_UNSIGNED_INT */
+			off = ((const uint32_t *)lists)[i];
+			break;
+		case 0x1404: /* GL_INT */
+			off = (GLuint)((const int32_t *)lists)[i];
+			break;
+		default:
+			off = ((const uint8_t *)lists)[i];
+			break;
+		}
+		glCallList(g_gl1.list_base + off);
 	}
 }
 
@@ -1991,6 +2198,7 @@ VITA_GL_EXPORT void glDeleteLists(GLuint list, GLsizei range)
 
 		if (id > 0U && id < MAX_DLISTS) {
 			free(g_gl1.lists[id].verts);
+			free(g_gl1.lists[id].ops);
 			memset(&g_gl1.lists[id], 0, sizeof(g_gl1.lists[id]));
 		}
 	}

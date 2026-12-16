@@ -893,7 +893,7 @@ menu_desktop() {
         echo -e "${C_YELLOW}${C_BOLD}[Desktop & Boot Preferences]${C_RESET}"
         echo " 1) Toggle Boot-to-Desktop (Directly launch IceWM on startup vs console)"
         echo " 2) Launch IceWM Graphical Desktop Now (alpine-desktop)"
-        echo " 3) Run First-Boot Setup Wizard (vita-setup)"
+        echo " 3) Manage Optional Local Bundles (vita-extras)"
         echo " 4) Run Hardware Diagnostics Suite (vita-diagnostics)"
         echo " 5) Return to Main Menu"
         echo "================================================================================"
@@ -922,10 +922,11 @@ menu_desktop() {
                 ;;
             3)
                 echo ""
-                if command -v vita-setup >/dev/null 2>&1; then
-                    vita-setup
+                if command -v vita-extras >/dev/null 2>&1; then
+                    vita-extras list
                 else
-                    echo "[!] vita-setup utility not found."
+                    echo "[!] vita-extras utility not found."
+                fi
                     press_enter
                 fi
                 ;;

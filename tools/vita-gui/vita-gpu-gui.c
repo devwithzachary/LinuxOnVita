@@ -9,6 +9,7 @@
 
 #include "x11_mini.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -319,16 +320,37 @@ out:
 
 static void launch_demo_video(GpuState *st)
 {
+	static char vid_path[512];
 	const char *vid = NULL;
+	const char *home = getenv("HOME");
+	char vdir[256];
+	DIR *d;
 
-	if (access("/root/Videos/vita-gpu-demo.mp4", R_OK) == 0)
-		vid = "/root/Videos/vita-gpu-demo.mp4";
-	else if (access("/usr/share/alpine/vita-gpu-demo.mp4", R_OK) == 0)
-		vid = "/usr/share/alpine/vita-gpu-demo.mp4";
+	if (home && home[0]) {
+		snprintf(vdir, sizeof(vdir), "%s/Videos", home);
+		d = opendir(vdir);
+		if (d) {
+			struct dirent *de;
+
+			while ((de = readdir(d)) != NULL) {
+				size_t len = strlen(de->d_name);
+
+				if (len > 4 &&
+				    (strcmp(de->d_name + len - 4, ".mp4") == 0 ||
+				     strcmp(de->d_name + len - 4, ".mkv") == 0 ||
+				     strcmp(de->d_name + len - 5, ".webm") == 0)) {
+					snprintf(vid_path, sizeof(vid_path), "%s/%s", vdir, de->d_name);
+					vid = vid_path;
+					break;
+				}
+			}
+			closedir(d);
+		}
+	}
 
 	if (!vid) {
 		snprintf(st->status_msg, sizeof(st->status_msg),
-			 "Demo video not found at /root/Videos/vita-gpu-demo.mp4");
+			 "No .mp4/.mkv/.webm found in ~/Videos");
 		return;
 	}
 
@@ -339,7 +361,7 @@ static void launch_demo_video(GpuState *st)
 	}
 
 	snprintf(st->status_msg, sizeof(st->status_msg),
-		 "Playing Big Buck Bunny via mpv + IFTU Plane B XVideo...");
+		 "Playing video via mpv + IFTU Plane B XVideo...");
 
 	pid_t pid = fork();
 	if (pid == 0) {

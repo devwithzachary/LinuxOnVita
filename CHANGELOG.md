@@ -3,6 +3,34 @@
 All notable changes to LinuxOnVita are documented here.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) conventions.
 
+## [v2.0.0-BETA-5] - 2026-12-16
+
+### What's New
+- Added hardware 8-bit stencil buffer support for 3D games and graphics applications.
+- Added additional 3D and desktop OpenGL compatibility features, including texture readback, automatic mipmap generation, display lists, alpha-test discard, and expanded framebuffer support.
+- Added an optional extras manager so you can install or remove the Web Management Portal, GPU diagnostic utilities, VPN tools, and Quake on demand instead of keeping them in the base boot image.
+- Added automatic in-place upgrade support so existing Beta 4 installations receive the updated desktop apps, power buttons, and bug fixes on first boot.
+
+### What's Changed
+- Reduced the boot image and installer package size by removing legacy bundled utilities and moving optional tools out of the base image.
+- Rebuilt the Welcome Guide and CPU Power Profiles apps to match the Material Design 3 visual style used across the launcher and setup wizard.
+- Wired the desktop application menu Log Out, Restart, and Shut Down buttons directly to session logout, reboot to VitaOS, and full console power-off.
+- Simplified the default desktop layout to Home, Terminal, Files, and On-Screen Keyboard icons, moving Quake into the optional Games bundle and dropping unused legacy media and dialog wrappers.
+- Expanded the boot log saved on the memory card to include networking, Bluetooth, and desktop startup logs for easier troubleshooting.
+- Updated the Vita launcher app and package metadata to v2.0.0-BETA-5.
+
+### What's Fixed
+- Fixed window titlebars turning into striped bars on boot, after waking from sleep, or after exiting 3D games.
+- Fixed physical Volume buttons and desktop volume slider changes not adjusting actual speaker and headphone output volume.
+- Fixed the desktop Bluetooth panel icon failing to appear and the Bluetooth device manager crashing on launch.
+- Fixed Wi-Fi failing to reconnect after logging out of the desktop and starting it again.
+- Fixed the desktop battery indicator occasionally showing 0% with a warning icon or an invalid remaining-time estimate.
+
+### Not Yet Done
+- Dedicated PlayStation TV hardware bring-up, HDMI digital audio, and TV display scaling polish.
+- Preserving stencil buffer contents across mid-frame flushes for complex scenes that exceed a single scene submission.
+- Full cross-hardware testing across PS Vita 1000, PS Vita 2000, and PlayStation TV and updated documentation for the stable v2.0.0 release.
+
 ## [v2.0.0-BETA-4] - 2026-12-15
 
 ### What's New

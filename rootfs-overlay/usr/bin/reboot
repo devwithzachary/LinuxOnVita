@@ -34,4 +34,11 @@ if [ "${_VITA_REBOOTING:-0}" -eq 1 ]; then
 fi
 
 export _VITA_REBOOTING=1
-exec /usr/bin/vita-reboot "$@"
+case "$(basename "$0")" in
+    poweroff|halt)
+        exec /usr/bin/vita-reboot --poweroff "$@"
+        ;;
+    *)
+        exec /usr/bin/vita-reboot "$@"
+        ;;
+esac

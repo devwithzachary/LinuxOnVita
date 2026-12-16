@@ -563,9 +563,6 @@ cmd_status_gui() {
 }
 
 cmd_gui() {
-    if [ -n "$DISPLAY" ] && [ -x /usr/bin/vita-wifi-gui ]; then
-        exec /usr/bin/vita-wifi-gui
-    fi
     if [ -z "$DISPLAY" ] || ! command -v yad >/dev/null 2>&1; then
         cmd_menu
         return $?

@@ -1,0 +1,167 @@
+#!/bin/sh
+# vita-extras: Manage optional LinuxOnVita local utility bundles inside Alpine.
+set -e
+
+EXTRAS_SRC=""
+for d in /usr/share/linuxonvita/extras /usr/share/alpine/extras; do
+    if [ -d "$d" ]; then
+        EXTRAS_SRC="$d"
+        break
+    fi
+done
+
+usage() {
+    echo "Usage: vita-extras {list|install <bundle>|remove <bundle>}"
+    echo ""
+    echo "Optional local bundles:"
+    echo "  webui     Web Management Portal (vita-webui, vita-webui-server on :8080)"
+    echo "  gputools  GPU Benchmark & Diagnostics (vita-gpu-gui, vita-drm-test, vita-gl-test)"
+    echo "  vpn       Virtual Network Tunnel helper (vita-tun)"
+    echo "  quake     Quake 1 (QuakeSpasm + LibreQuake 3D campaign)"
+}
+
+is_installed() {
+    case "$1" in
+        webui)    [ -x /usr/bin/vita-webui-server ] ;;
+        gputools) [ -x /usr/bin/vita-drm-test ] && [ -x /usr/local/bin/vita-gl-test ] && [ -x /usr/bin/vita-gpu-gui ] ;;
+        vpn)      [ -x /usr/bin/vita-tun ] ;;
+        quake)    [ -x /usr/bin/quakespasm ] && [ -s /usr/share/games/quake/id1/pak0.pak ] ;;
+        *)        return 1 ;;
+    esac
+}
+
+install_bundle() {
+    if [ -z "$EXTRAS_SRC" ]; then
+        echo "Error: Extras payload directory not found (/usr/share/linuxonvita/extras)." >&2
+        exit 1
+    fi
+    case "$1" in
+        webui)
+            [ -f "${EXTRAS_SRC}/vita-webui-server" ] && cp -f "${EXTRAS_SRC}/vita-webui-server" /usr/bin/vita-webui-server && chmod 0755 /usr/bin/vita-webui-server
+            [ -f "${EXTRAS_SRC}/vita-webui" ] && cp -f "${EXTRAS_SRC}/vita-webui" /usr/bin/vita-webui && chmod 0755 /usr/bin/vita-webui
+            echo "Installed webui (run 'vita-webui start' or 'vita-webui autostart on')."
+            ;;
+        gputools)
+            [ -f "${EXTRAS_SRC}/vita-gpu-gui" ] && cp -f "${EXTRAS_SRC}/vita-gpu-gui" /usr/bin/vita-gpu-gui && chmod 0755 /usr/bin/vita-gpu-gui
+            [ -f "${EXTRAS_SRC}/vita-drm-test" ] && cp -f "${EXTRAS_SRC}/vita-drm-test" /usr/bin/vita-drm-test && chmod 0755 /usr/bin/vita-drm-test
+            [ -f "${EXTRAS_SRC}/vita-tun" ] && cp -f "${EXTRAS_SRC}/vita-tun" /usr/bin/vita-tun && chmod 0755 /usr/bin/vita-tun
+            if [ -f "${EXTRAS_SRC}/vita-gl-test" ]; then
+                mkdir -p /usr/local/bin
+                cp -f "${EXTRAS_SRC}/vita-gl-test" /usr/local/bin/vita-gl-test
+                chmod 0755 /usr/local/bin/vita-gl-test
+            elif [ -f /usr/share/alpine/vita-gl-test ]; then
+                mkdir -p /usr/local/bin
+                cp -f /usr/share/alpine/vita-gl-test /usr/local/bin/vita-gl-test
+                chmod 0755 /usr/local/bin/vita-gl-test
+            fi
+            mkdir -p /usr/share/applications
+            cat << 'EOF' > /usr/share/applications/vita-gpu.desktop
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=GPU Acceleration
+Comment=View SGX543MP4+ PTLA 2D and IFTU overlay status and run benchmarks
+Exec=/usr/bin/vita-gpu gui
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;Monitor;
+EOF
+            cat << 'EOF' > /usr/share/applications/vita-gl-gears.desktop
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=3D Gears (OpenGL ES 2.0)
+Comment=Interactive 3D Spinning Gears Window on SGX543MP4+ GPU
+Exec=/usr/bin/vita-gpu gears
+Icon=applications-graphics
+Terminal=false
+Categories=Graphics;3DGraphics;
+EOF
+            echo "Installed gputools (vita-gpu-gui, vita-drm-test, vita-gl-test, vita-tun)."
+            ;;
+        vpn)
+            [ -f "${EXTRAS_SRC}/vita-tun" ] && cp -f "${EXTRAS_SRC}/vita-tun" /usr/bin/vita-tun && chmod 0755 /usr/bin/vita-tun
+            echo "Installed vpn helper (vita-tun)."
+            ;;
+        quake)
+            /usr/bin/vita-quake --install-only
+            mkdir -p /usr/share/applications
+            QUAKE_ICON="applications-games"
+            [ -f /usr/share/pixmaps/quake.png ] && QUAKE_ICON="/usr/share/pixmaps/quake.png"
+            cat << EOF > /usr/share/applications/quake.desktop
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Quake (3D OpenGL)
+Comment=QuakeSpasm + LibreQuake 3D FPS on SGX543MP4+ GPU
+Exec=/usr/bin/vita-quake
+Icon=${QUAKE_ICON}
+Terminal=false
+Categories=Game;ActionGame;
+EOF
+            echo "Installed Quake 1 (quakespasm + LibreQuake)."
+            ;;
+        *)
+            echo "Unknown bundle: $1" >&2
+            usage
+            exit 1
+            ;;
+    esac
+}
+
+remove_bundle() {
+    case "$1" in
+        webui)
+            killall vita-webui-server 2>/dev/null || true
+            rm -f /usr/bin/vita-webui-server /usr/bin/vita-webui
+            echo "Removed webui."
+            ;;
+        gputools)
+            rm -f /usr/bin/vita-gpu-gui /usr/bin/vita-drm-test /usr/local/bin/vita-gl-test \
+                  /usr/share/applications/vita-gpu.desktop /usr/share/applications/vita-gl-gears.desktop
+            echo "Removed gputools."
+            ;;
+        vpn)
+            rm -f /usr/bin/vita-tun
+            echo "Removed vita-tun."
+            ;;
+        quake)
+            rm -f /usr/share/applications/quake.desktop
+            rm -rf /usr/share/games/quake
+            echo "Removed Quake 1 assets and launcher."
+            ;;
+        *)
+            echo "Unknown bundle: $1" >&2
+            usage
+            exit 1
+            ;;
+    esac
+}
+
+case "${1:-list}" in
+    list)
+        echo "LinuxOnVita Optional Bundles:"
+        for b in webui gputools vpn quake; do
+            if is_installed "$b"; then
+                printf "  %-10s [installed]\n" "$b"
+            else
+                printf "  %-10s [not installed]\n" "$b"
+            fi
+        done
+        ;;
+    install)
+        [ -n "${2:-}" ] || { usage; exit 1; }
+        install_bundle "$2"
+        ;;
+    remove|uninstall)
+        [ -n "${2:-}" ] || { usage; exit 1; }
+        remove_bundle "$2"
+        ;;
+    -h|--help|help)
+        usage
+        ;;
+    *)
+        usage
+        exit 1
+        ;;
+esac

@@ -86,6 +86,15 @@ start)
                         echo "--- Wi-Fi Log (/tmp/wifi.log) ---"
                         [ -f /tmp/wifi.log ] && cat /tmp/wifi.log
                         echo ""
+                        echo "--- NetworkManager Log (/tmp/nm.log) ---"
+                        [ -f /tmp/nm.log ] && tail -n 50 /tmp/nm.log
+                        echo ""
+                        echo "--- Bluetooth Log (/tmp/bluetoothd.log) ---"
+                        [ -f /tmp/bluetoothd.log ] && tail -n 50 /tmp/bluetoothd.log
+                        echo ""
+                        echo "--- Desktop Session Log (/tmp/vita-xinitrc.log) ---"
+                        [ -f /tmp/vita-xinitrc.log ] && tail -n 50 /tmp/vita-xinitrc.log
+                        echo ""
                     } > "$target" 2>/dev/null || true
 
                     if [ "$target" = "/mnt/ux0/linux/boot.log" ] || [ "$target" = "/mnt/ur0/boot.log" ]; then

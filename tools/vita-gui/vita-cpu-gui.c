@@ -1,8 +1,8 @@
 /*
  * vita-cpu-gui.c - Native C + X11 CPU Power Profiles Manager for LinuxOnVita
  *
- * Pure C / zero-dependency static X11 binary. Reads cpufreq sysfs directly
- * and invokes /usr/bin/vita-cpu <mode> when a profile card is clicked.
+ * Pure C X11 binary styled with Vita-Cobalt Material Design 3 tokens,
+ * anti-aliased elevated cards/pills, and Noto Sans MD3 typography.
  */
 
 #include "x11_mini.h"
@@ -12,8 +12,8 @@
 #include <string.h>
 #include <unistd.h>
 
-#define WIN_W 460
-#define WIN_H 360
+#define WIN_W 540
+#define WIN_H 438
 
 typedef struct {
     const char *id;
@@ -24,16 +24,18 @@ typedef struct {
 } CpuProfile;
 
 static const CpuProfile PROFILES[4] = {
-    { "max",       "444 MHz Max",      "Fixed maximum clock (performance)",   "MAX",  COL_RED   },
-    { "balanced",  "333 MHz Balanced", "Fixed 333 MHz clock (userspace)",     "BAL",  COL_CYAN  },
-    { "ondemand",  "On-Demand",        "Dynamic scaling 111 - 444 MHz",       "AUTO", COL_GREEN },
-    { "powersave", "111 MHz Powersave","Minimum clock for battery life",      "LOW",  COL_AMBER }
+    { "max",       "444 MHz Max",       "Fixed maximum clock for gaming & builds", "MAX",  MD3_ERROR    },
+    { "balanced",  "333 MHz Balanced",  "Fixed 333 MHz clock (standard desktop)",  "BAL",  MD3_PRIMARY  },
+    { "ondemand",  "On-Demand",         "Dynamic scaling between 111 - 444 MHz",   "AUTO", MD3_TERTIARY },
+    { "powersave", "111 MHz Powersave", "Minimum clock for maximum battery life",  "LOW",  MD3_WARNING  }
 };
 
 typedef struct {
     int      cur_mhz;
+    int      pmic_temp_c;
     char     gov[32];
     int      active_idx;
+    int      hover_idx;
     char     status_msg[80];
     uint32_t status_col;
 } CpuState;
@@ -51,6 +53,24 @@ static void read_sysfs_line(const char *path, char *buf, size_t len) {
     fclose(f);
 }
 
+static int read_pmic_temp_c(void) {
+    char path[96], name[32], tbuf[32];
+    int i;
+
+    for (i = 0; i < 6; i++) {
+        snprintf(path, sizeof(path), "/sys/class/hwmon/hwmon%d/name", i);
+        read_sysfs_line(path, name, sizeof(name));
+        if (strcmp(name, "vita_thermal") == 0) {
+            snprintf(path, sizeof(path), "/sys/class/hwmon/hwmon%d/temp2_input", i);
+            read_sysfs_line(path, tbuf, sizeof(tbuf));
+            if (tbuf[0]) {
+                return (int)(strtol(tbuf, NULL, 10) / 1000L);
+            }
+        }
+    }
+    return -999;
+}
+
 static void refresh_cpu(CpuState *st) {
     char buf[64];
     long khz = 0;
@@ -63,13 +83,15 @@ static void refresh_cpu(CpuState *st) {
         st->cur_mhz = 0;
     }
 
+    st->pmic_temp_c = read_pmic_temp_c();
+
     read_sysfs_line("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", st->gov, sizeof(st->gov));
     if (!st->gov[0]) snprintf(st->gov, sizeof(st->gov), "unknown");
 
-    if (strcmp(st->gov, "performance") == 0 || st->cur_mhz >= 400) {
-        st->active_idx = (strcmp(st->gov, "ondemand") == 0) ? 2 : 0;
-    } else if (strcmp(st->gov, "ondemand") == 0 || strcmp(st->gov, "schedutil") == 0) {
+    if (strcmp(st->gov, "ondemand") == 0 || strcmp(st->gov, "schedutil") == 0) {
         st->active_idx = 2;
+    } else if (strcmp(st->gov, "performance") == 0 || st->cur_mhz >= 400) {
+        st->active_idx = 0;
     } else if (strcmp(st->gov, "powersave") == 0 || st->cur_mhz <= 150) {
         st->active_idx = 3;
     } else {
@@ -78,74 +100,104 @@ static void refresh_cpu(CpuState *st) {
 }
 
 static void apply_profile(CpuState *st, int idx) {
-    char cmd[128];
+    char cmd[160];
     int rc;
     if (idx < 0 || idx >= 4) return;
-    snprintf(cmd, sizeof(cmd), "/usr/bin/vita-cpu %s >/dev/null 2>&1", PROFILES[idx].id);
+    if (geteuid() == 0) {
+        snprintf(cmd, sizeof(cmd), "/usr/bin/vita-cpu %s >/dev/null 2>&1", PROFILES[idx].id);
+    } else {
+        snprintf(cmd, sizeof(cmd), "sudo -n /usr/bin/vita-cpu %s >/dev/null 2>&1", PROFILES[idx].id);
+    }
     rc = system(cmd);
     refresh_cpu(st);
     if (rc == 0) {
         snprintf(st->status_msg, sizeof(st->status_msg), "Applied %s", PROFILES[idx].title);
-        st->status_col = COL_GREEN;
+        st->status_col = MD3_TERTIARY;
     } else {
         snprintf(st->status_msg, sizeof(st->status_msg), "Failed to apply %s", PROFILES[idx].title);
-        st->status_col = COL_RED;
+        st->status_col = MD3_ERROR;
     }
 }
 
 static void render(X11Window *w, const CpuState *st) {
-    char line[96];
+    char pill[32], info[80];
     int i;
 
-    x11_clear(w, COL_BG);
+    x11_clear(w, MD3_SURFACE);
 
-    /* Header bar */
-    x11_fill_rect(w, 0, 0, WIN_W, 44, COL_HEADER);
-    x11_fill_rect(w, 0, 44, WIN_W, 2, COL_CYAN);
-    x11_draw_text(w, 16, 14, "CPU POWER PROFILES", COL_CYAN, 2);
-
-    /* Current clock + governor card */
-    x11_fill_round_rect(w, 16, 56, WIN_W - 32, 42, 6, COL_CARD);
-    x11_draw_rect(w, 16, 56, WIN_W - 32, 42, COL_BORDER);
-    if (st->cur_mhz > 0) {
-        snprintf(line, sizeof(line), "Current: %d MHz (%s)", st->cur_mhz, st->gov);
+    /* MD3 Top Header */
+    x11_md3_text(w, 24, 20, MD3_FONT_TITLE_LG, "CPU Power Profiles", MD3_ON_SURFACE);
+    if (st->pmic_temp_c > -100) {
+        snprintf(info, sizeof(info), "Governor: %s  |  PMIC: %d C", st->gov, st->pmic_temp_c);
     } else {
-        snprintf(line, sizeof(line), "Current: N/A (%s)", st->gov);
+        snprintf(info, sizeof(info), "Governor: %s", st->gov);
     }
-    x11_draw_text(w, 28, 73, line, COL_TEXT, 1);
+    x11_md3_text(w, 24, 50, MD3_FONT_BODY_MD, info, MD3_ON_SURFACE_VARIANT);
 
-    /* 4 profile cards */
+    /* Live MHz Pill */
+    if (st->cur_mhz > 0) {
+        snprintf(pill, sizeof(pill), "%d MHz", st->cur_mhz);
+    } else {
+        snprintf(pill, sizeof(pill), "N/A");
+    }
+    {
+        int pw = 96;
+        int tw = x11_md3_text_width(MD3_FONT_LABEL_SM, pill);
+        int lh = x11_md3_line_height(MD3_FONT_LABEL_SM);
+        x11_fill_round_rect(w, WIN_W - 24 - pw, 24, pw, 28, 14, MD3_PRIMARY_CONTAINER);
+        x11_md3_text(w, WIN_W - 24 - pw + (pw - tw) / 2, 24 + (28 - lh) / 2,
+                     MD3_FONT_LABEL_SM, pill, MD3_ON_PRIMARY_CONTAINER);
+    }
+
+    /* 4 MD3 Selectable Cards */
     for (i = 0; i < 4; i++) {
-        int y = 110 + i * 50;
+        int y = 86 + i * 70;
         int is_active = (st->active_idx == i);
-        uint32_t bg = is_active ? COL_CARD_SEL : COL_CARD;
-        uint32_t bd = is_active ? PROFILES[i].accent : COL_BORDER;
+        int is_hover = (st->hover_idx == i);
+        uint32_t bg = is_active ? MD3_SURFACE_HIGHEST : (is_hover ? MD3_SURFACE_HIGH : MD3_SURFACE_CONTAINER);
+        uint32_t bd = is_active ? MD3_PRIMARY : (is_hover ? MD3_OUTLINE : MD3_OUTLINE_VARIANT);
+        int thick = is_active ? 2 : 1;
 
-        x11_fill_round_rect(w, 16, y, WIN_W - 32, 42, 6, bg);
-        x11_draw_rect(w, 16, y, WIN_W - 32, 42, bd);
+        x11_fill_round_rect(w, 24, y, WIN_W - 48, 60, 16, bg);
+        x11_draw_round_outline(w, 24, y, WIN_W - 48, 60, 16, thick, bd);
 
-        /* Left accent stripe */
-        x11_fill_rect(w, 16, y + 4, 4, 34, PROFILES[i].accent);
+        x11_md3_text(w, 42, y + 11, MD3_FONT_LABEL_LG, PROFILES[i].title, MD3_ON_SURFACE);
+        x11_md3_text(w, 42, y + 33, MD3_FONT_BODY_MD, PROFILES[i].desc, MD3_ON_SURFACE_VARIANT);
 
-        x11_draw_text(w, 30, y + 8, PROFILES[i].title, COL_TEXT, 2);
-        x11_draw_text(w, 30, y + 27, PROFILES[i].desc, COL_TEXT_DIM, 1);
-
-        /* Active badge on the right */
         if (is_active) {
-            x11_fill_round_rect(w, WIN_W - 96, y + 10, 68, 22, 4, PROFILES[i].accent);
-            x11_draw_text(w, WIN_W - 86, y + 17, "ACTIVE", COL_BG, 1);
+            int bw = 72;
+            int tw = x11_md3_text_width(MD3_FONT_LABEL_SM, "Active");
+            int lh = x11_md3_line_height(MD3_FONT_LABEL_SM);
+            x11_fill_round_rect(w, WIN_W - 42 - bw, y + 17, bw, 26, 13, MD3_PRIMARY);
+            x11_md3_text(w, WIN_W - 42 - bw + (bw - tw) / 2, y + 17 + (26 - lh) / 2,
+                         MD3_FONT_LABEL_SM, "Active", MD3_ON_PRIMARY);
         } else {
-            x11_draw_text(w, WIN_W - 64, y + 17, PROFILES[i].tag, COL_TEXT_DIM, 1);
+            int bw = 60;
+            int tw = x11_md3_text_width(MD3_FONT_LABEL_SM, PROFILES[i].tag);
+            int lh = x11_md3_line_height(MD3_FONT_LABEL_SM);
+            x11_fill_round_rect(w, WIN_W - 42 - bw, y + 17, bw, 26, 13, MD3_SURFACE_HIGH);
+            x11_md3_text(w, WIN_W - 42 - bw + (bw - tw) / 2, y + 17 + (26 - lh) / 2,
+                         MD3_FONT_LABEL_SM, PROFILES[i].tag, PROFILES[i].accent);
         }
     }
 
-    /* Footer: status message + Close button */
-    x11_fill_rect(w, 0, WIN_H - 46, WIN_W, 46, COL_HEADER);
-    x11_fill_rect(w, 0, WIN_H - 46, WIN_W, 1, COL_BORDER);
-    x11_draw_text(w, 16, WIN_H - 27, st->status_msg, st->status_col, 1);
-    x11_draw_button(w, WIN_W - 106, WIN_H - 38, 90, 30, "CLOSE", COL_CARD, COL_BORDER, COL_TEXT, 1);
+    /* Footer Bar */
+    x11_fill_rect(w, 0, WIN_H - 64, WIN_W, 64, MD3_SURFACE_LOW);
+    x11_fill_rect(w, 0, WIN_H - 64, WIN_W, 1, MD3_OUTLINE_VARIANT);
+    x11_md3_text(w, 24, WIN_H - 40, MD3_FONT_LABEL_SM, st->status_msg, st->status_col);
+    x11_md3_button(w, WIN_W - 124, WIN_H - 50, 100, 36, "Close", X11_BTN_OUTLINED, st->hover_idx == 4);
 
     x11_present(w);
+}
+
+static int hit_test(int x, int y) {
+    int i;
+    if (x11_pt_in_rect(x, y, WIN_W - 124, WIN_H - 50, 100, 36)) return 4;
+    for (i = 0; i < 4; i++) {
+        int cy = 86 + i * 70;
+        if (x11_pt_in_rect(x, y, 24, cy, WIN_W - 48, 60)) return i;
+    }
+    return -1;
 }
 
 int main(void) {
@@ -156,9 +208,10 @@ int main(void) {
 
     memset(&st, 0, sizeof(st));
     snprintf(st.gov, sizeof(st.gov), "...");
-    snprintf(st.status_msg, sizeof(st.status_msg), "Click a profile to apply (keys 1-4)");
-    st.status_col = COL_TEXT_DIM;
+    snprintf(st.status_msg, sizeof(st.status_msg), "Select a profile (keys 1-4)");
+    st.status_col = MD3_ON_SURFACE_VARIANT;
     st.active_idx = -1;
+    st.hover_idx = -1;
 
     w = x11_open(WIN_W, WIN_H, "CPU Power Profiles");
     if (!w) {
@@ -183,26 +236,26 @@ int main(void) {
             running = 0;
         } else if (ev.type == X11_EV_EXPOSE) {
             render(w, &st);
+        } else if (ev.type == X11_EV_MOUSE_MOVE) {
+            int nh = hit_test(ev.x, ev.y);
+            if (nh != st.hover_idx) {
+                st.hover_idx = nh;
+                render(w, &st);
+            }
         } else if (ev.type == X11_EV_KEY) {
-            if (ev.keysym == 0xff1b) { /* Escape */
+            if (ev.keysym == 0xff1b) {
                 running = 0;
             } else if (ev.ch >= '1' && ev.ch <= '4') {
                 apply_profile(&st, ev.ch - '1');
                 render(w, &st);
             }
         } else if (ev.type == X11_EV_MOUSE_DOWN && ev.button == 1) {
-            int i;
-            if (x11_pt_in_rect(ev.x, ev.y, WIN_W - 106, WIN_H - 38, 90, 30)) {
+            int h = hit_test(ev.x, ev.y);
+            if (h == 4) {
                 running = 0;
-            } else {
-                for (i = 0; i < 4; i++) {
-                    int y = 110 + i * 50;
-                    if (x11_pt_in_rect(ev.x, ev.y, 16, y, WIN_W - 32, 42)) {
-                        apply_profile(&st, i);
-                        render(w, &st);
-                        break;
-                    }
-                }
+            } else if (h >= 0 && h < 4) {
+                apply_profile(&st, h);
+                render(w, &st);
             }
         }
     }
