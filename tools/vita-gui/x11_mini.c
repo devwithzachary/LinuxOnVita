@@ -1,6 +1,7 @@
 #include "x11_mini.h"
 
 #include <errno.h>
+#include <math.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -563,31 +564,121 @@ void x11_draw_rect(X11Window *w, int x, int y, int rw, int rh, uint32_t color) {
     x11_fill_rect(w, x + rw - 1, y, 1, rh, color);
 }
 
+static inline uint32_t x11_blend_pixel(uint32_t dst, uint32_t src, uint8_t alpha) {
+    if (alpha == 0) return dst;
+    if (alpha == 255) return src & 0x00FFFFFFu;
+    uint32_t a = (uint32_t)alpha;
+    uint32_t inv = 255u - a;
+    uint32_t dr = (dst >> 16) & 0xFFu, dg = (dst >> 8) & 0xFFu, db = dst & 0xFFu;
+    uint32_t sr = (src >> 16) & 0xFFu, sg = (src >> 8) & 0xFFu, sb = src & 0xFFu;
+    uint32_t r = (sr * a + dr * inv + 127u) / 255u;
+    uint32_t g = (sg * a + dg * inv + 127u) / 255u;
+    uint32_t b = (sb * a + db * inv + 127u) / 255u;
+    return (r << 16) | (g << 8) | b;
+}
+
+static inline void x11_put_pixel_alpha(X11Window *w, int x, int y, uint32_t color, uint8_t cov) {
+    if (x < 0 || x >= w->width || y < 0 || y >= w->height || cov == 0) return;
+    uint32_t *p = &w->fb[y * w->width + x];
+    *p = x11_blend_pixel(*p, color, cov);
+}
+
 void x11_fill_round_rect(X11Window *w, int x, int y, int rw, int rh, int r, uint32_t color) {
-    if (r <= 1 || rw < 4 || rh < 4) {
+    if (rw <= 0 || rh <= 0) return;
+    int max_r = (rw < rh ? rw : rh) / 2;
+    if (r > max_r) r = max_r;
+    if (r <= 0) {
         x11_fill_rect(w, x, y, rw, rh, color);
         return;
     }
-    x11_fill_rect(w, x + r, y, rw - 2 * r, rh, color);
-    x11_fill_rect(w, x, y + r, r, rh - 2 * r, color);
-    x11_fill_rect(w, x + rw - r, y + r, r, rh - 2 * r, color);
-    for (int dy = 0; dy < r; dy++) {
-        for (int dx = 0; dx < r; dx++) {
-            int ox = r - 1 - dx;
-            int oy = r - 1 - dy;
-            if (ox * ox + oy * oy <= r * r) {
-                x11_fill_rect(w, x + dx, y + dy, 1, 1, color);
-                x11_fill_rect(w, x + rw - 1 - dx, y + dy, 1, 1, color);
-                x11_fill_rect(w, x + dx, y + rh - 1 - dy, 1, 1, color);
-                x11_fill_rect(w, x + rw - 1 - dx, y + rh - 1 - dy, 1, 1, color);
-            }
+    x11_fill_rect(w, x, y + r, rw, rh - 2 * r, color);
+    x11_fill_rect(w, x + r, y, rw - 2 * r, r, color);
+    x11_fill_rect(w, x + r, y + rh - r, rw - 2 * r, r, color);
+
+    float fr = (float)r;
+    for (int cy = 0; cy < r; cy++) {
+        float dy = (float)(r - 1 - cy) + 0.5f;
+        for (int cx = 0; cx < r; cx++) {
+            float dx = (float)(r - 1 - cx) + 0.5f;
+            float cov_f = fr - sqrtf(dx * dx + dy * dy) + 0.5f;
+            if (cov_f <= 0.0f) continue;
+            if (cov_f > 1.0f) cov_f = 1.0f;
+            uint8_t cov = (uint8_t)(cov_f * 255.0f + 0.5f);
+            x11_put_pixel_alpha(w, x + cx, y + cy, color, cov);
+            x11_put_pixel_alpha(w, x + rw - 1 - cx, y + cy, color, cov);
+            x11_put_pixel_alpha(w, x + cx, y + rh - 1 - cy, color, cov);
+            x11_put_pixel_alpha(w, x + rw - 1 - cx, y + rh - 1 - cy, color, cov);
+        }
+    }
+}
+
+void x11_draw_round_outline(X11Window *w, int x, int y, int rw, int rh, int r, int thickness, uint32_t color) {
+    if (rw <= 0 || rh <= 0 || thickness <= 0) return;
+    int max_r = (rw < rh ? rw : rh) / 2;
+    if (r > max_r) r = max_r;
+    if (r <= 0) {
+        x11_fill_rect(w, x, y, rw, thickness, color);
+        x11_fill_rect(w, x, y + rh - thickness, rw, thickness, color);
+        x11_fill_rect(w, x, y + thickness, thickness, rh - thickness * 2, color);
+        x11_fill_rect(w, x + rw - thickness, y + thickness, thickness, rh - thickness * 2, color);
+        return;
+    }
+    x11_fill_rect(w, x + r, y, rw - 2 * r, thickness, color);
+    x11_fill_rect(w, x + r, y + rh - thickness, rw - 2 * r, thickness, color);
+    x11_fill_rect(w, x, y + r, thickness, rh - 2 * r, color);
+    x11_fill_rect(w, x + rw - thickness, y + r, thickness, rh - 2 * r, color);
+
+    float r_out = (float)r;
+    float r_in = (float)(r - thickness);
+    for (int cy = 0; cy < r; cy++) {
+        float dy = (float)(r - 1 - cy) + 0.5f;
+        for (int cx = 0; cx < r; cx++) {
+            float dx = (float)(r - 1 - cx) + 0.5f;
+            float dist = sqrtf(dx * dx + dy * dy);
+            float outer_cov = r_out - dist + 0.5f;
+            float inner_cov = dist - r_in + 0.5f;
+            float cov_f = outer_cov < inner_cov ? outer_cov : inner_cov;
+            if (cov_f <= 0.0f) continue;
+            if (cov_f > 1.0f) cov_f = 1.0f;
+            uint8_t cov = (uint8_t)(cov_f * 255.0f + 0.5f);
+            x11_put_pixel_alpha(w, x + cx, y + cy, color, cov);
+            x11_put_pixel_alpha(w, x + rw - 1 - cx, y + cy, color, cov);
+            x11_put_pixel_alpha(w, x + cx, y + rh - 1 - cy, color, cov);
+            x11_put_pixel_alpha(w, x + rw - 1 - cx, y + rh - 1 - cy, color, cov);
         }
     }
 }
 
 void x11_draw_round_rect(X11Window *w, int x, int y, int rw, int rh, int r, uint32_t color) {
-    (void)r;
-    x11_draw_rect(w, x, y, rw, rh, color);
+    x11_draw_round_outline(w, x, y, rw, rh, r, 1, color);
+}
+
+static void x11_draw_aa_seg(X11Window *w, int x0, int y0, int x1, int y1, float half_w, uint32_t color) {
+    int min_x = (x0 < x1 ? x0 : x1) - (int)(half_w + 2.0f);
+    int max_x = (x0 > x1 ? x0 : x1) + (int)(half_w + 2.0f);
+    int min_y = (y0 < y1 ? y0 : y1) - (int)(half_w + 2.0f);
+    int max_y = (y0 > y1 ? y0 : y1) + (int)(half_w + 2.0f);
+    float vx = (float)(x1 - x0), vy = (float)(y1 - y0);
+    float len2 = vx * vx + vy * vy;
+    if (len2 < 0.001f) return;
+    for (int py = min_y; py <= max_y; py++) {
+        for (int px = min_x; px <= max_x; px++) {
+            float wx = (float)(px - x0), wy = (float)(py - y0);
+            float t = (wx * vx + wy * vy) / len2;
+            if (t < 0.0f) t = 0.0f;
+            if (t > 1.0f) t = 1.0f;
+            float dx = wx - t * vx, dy = wy - t * vy;
+            float cov_f = half_w - sqrtf(dx * dx + dy * dy) + 0.5f;
+            if (cov_f <= 0.0f) continue;
+            if (cov_f > 1.0f) cov_f = 1.0f;
+            x11_put_pixel_alpha(w, px, py, color, (uint8_t)(cov_f * 255.0f + 0.5f));
+        }
+    }
+}
+
+void x11_draw_aa_check(X11Window *w, int cx, int cy, uint32_t color) {
+    x11_draw_aa_seg(w, cx - 5, cy, cx - 1, cy + 4, 1.25f, color);
+    x11_draw_aa_seg(w, cx - 1, cy + 4, cx + 5, cy - 4, 1.25f, color);
 }
 
 void x11_draw_text(X11Window *w, int x, int y, const char *str, uint32_t color, int scale) {
@@ -625,12 +716,92 @@ int x11_pt_in_rect(int px, int py, int rx, int ry, int rw, int rh) {
 
 void x11_draw_button(X11Window *w, int x, int y, int bw, int bh, const char *label,
                      uint32_t bg, uint32_t border, uint32_t fg, int scale) {
-    x11_fill_round_rect(w, x, y, bw, bh, 4, bg);
-    x11_draw_rect(w, x, y, bw, bh, border);
+    int r = (bh / 2 < 10) ? (bh / 2) : 10;
+    x11_fill_round_rect(w, x, y, bw, bh, r, bg);
+    x11_draw_round_rect(w, x, y, bw, bh, r, border);
     int tw = x11_text_width(label, scale);
     int th = 8 * scale;
     int tx = x + (bw - tw) / 2;
     int ty = y + (bh - th) / 2;
     x11_draw_text(w, tx, ty, label, fg, scale);
+}
+
+int x11_md3_line_height(Md3FontId fid) {
+    const Md3Font *f = md3_get_font(fid);
+    return f ? f->line_height : 16;
+}
+
+int x11_md3_text_width(Md3FontId fid, const char *str) {
+    if (!str) return 0;
+    const Md3Font *f = md3_get_font(fid);
+    if (!f) return 0;
+    int tw = 0;
+    while (*str) {
+        unsigned char c = (unsigned char)*str++;
+        if (c < f->first_char || c > f->last_char) c = '?';
+        tw += f->glyphs[c - f->first_char].xadvance;
+    }
+    return tw;
+}
+
+void x11_md3_text(X11Window *w, int x, int y, Md3FontId fid, const char *str, uint32_t color) {
+    if (!str || !*str) return;
+    const Md3Font *f = md3_get_font(fid);
+    if (!f) return;
+    int pen_x = x;
+    int baseline_y = y + f->ascent;
+    while (*str) {
+        unsigned char c = (unsigned char)*str++;
+        if (c < f->first_char || c > f->last_char) c = '?';
+        const Md3Glyph *g = &f->glyphs[c - f->first_char];
+        if (g->w > 0 && g->h > 0) {
+            int gx0 = pen_x + g->xoff;
+            int gy0 = baseline_y + g->yoff;
+            const uint8_t *bmp = &f->bitmap[g->offset];
+            for (int row = 0; row < g->h; row++) {
+                int py = gy0 + row;
+                if (py < 0 || py >= w->height) continue;
+                uint32_t *fb_row = &w->fb[py * w->width];
+                const uint8_t *src_row = &bmp[row * g->w];
+                for (int col = 0; col < g->w; col++) {
+                    uint8_t cov = src_row[col];
+                    if (cov == 0) continue;
+                    int px = gx0 + col;
+                    if (px < 0 || px >= w->width) continue;
+                    fb_row[px] = x11_blend_pixel(fb_row[px], color, cov);
+                }
+            }
+        }
+        pen_x += g->xadvance;
+    }
+}
+
+void x11_md3_button(X11Window *w, int x, int y, int bw, int bh, const char *label, int style, int hovered) {
+    int r = bh / 2;
+    uint32_t bg = MD3_PRIMARY;
+    uint32_t fg = MD3_ON_PRIMARY;
+    uint32_t border = 0;
+    int has_border = 0;
+
+    if (style == X11_BTN_PRIMARY) {
+        bg = hovered ? 0xBFD6FC : MD3_PRIMARY;
+        fg = MD3_ON_PRIMARY;
+    } else if (style == X11_BTN_TONAL) {
+        bg = hovered ? 0x1559BA : MD3_PRIMARY_CONTAINER;
+        fg = MD3_ON_PRIMARY_CONTAINER;
+    } else {
+        bg = hovered ? MD3_SURFACE_HIGH : MD3_SURFACE_CONTAINER;
+        fg = MD3_ON_SURFACE;
+        border = hovered ? MD3_PRIMARY : MD3_OUTLINE_VARIANT;
+        has_border = 1;
+    }
+
+    x11_fill_round_rect(w, x, y, bw, bh, r, bg);
+    if (has_border) {
+        x11_draw_round_outline(w, x, y, bw, bh, r, 1, border);
+    }
+    int tw = x11_md3_text_width(MD3_FONT_LABEL_LG, label);
+    int lh = x11_md3_line_height(MD3_FONT_LABEL_LG);
+    x11_md3_text(w, x + (bw - tw) / 2, y + (bh - lh) / 2, MD3_FONT_LABEL_LG, label, fg);
 }
 

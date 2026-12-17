@@ -33,7 +33,14 @@ if [ -t 0 ]; then
     echo "   * Hostname:   $HN                                      "
 
     if [ -n "$IP" ]; then
-        echo "   * Wi-Fi IP:   $IP (SSH: ssh root@$IP)                 "
+        SSH_USER="vita"
+        for bconf in /mnt/ux0/linux/boot.conf /mnt/ur0/linux/boot.conf; do
+            if [ -f "$bconf" ]; then
+                u=$(sed -n 's/^DEFAULT_USER=//p' "$bconf" | head -n1)
+                [ -n "$u" ] && SSH_USER="$u" && break
+            fi
+        done
+        echo "   * Wi-Fi IP:   $IP (SSH: ssh ${SSH_USER}@$IP)                 "
     else
         echo "   * Wi-Fi IP:   Connecting in background...             "
     fi

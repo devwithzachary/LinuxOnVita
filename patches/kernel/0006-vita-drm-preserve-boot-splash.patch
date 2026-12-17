@@ -1,0 +1,57 @@
+--- a/drivers/gpu/drm/vita/vita_drm.c
++++ b/drivers/gpu/drm/vita/vita_drm.c
+@@ -32,6 +32,7 @@
+ #include <linux/of_irq.h>
+ #include <linux/of_platform.h>
+ #include <linux/of_reserved_mem.h>
++#include <linux/fb.h>
+ #include <linux/platform_device.h>
+ #include <linux/signal.h>
+ #include <linux/slab.h>
+@@ -57,6 +58,7 @@
+ #include <drm/drm_drv.h>
+ #include <drm/drm_encoder.h>
+ #include <drm/drm_fb_dma_helper.h>
++#include <drm/drm_fb_helper.h>
+ #include <drm/drm_fbdev_dma.h>
+ #include <drm/drm_fourcc.h>
+ #include <drm/drm_framebuffer.h>
+@@ -6907,6 +6909,38 @@
+ 
+ 	drm_fbdev_dma_setup(drm, 32);
+ 
++	/* Carry the baremetal boot splash from 0x20000000 (ABGR8888) into the new
++	 * DRM fbdev buffer so the screen never turns black before vita-splash starts. */
++	if (drm->fb_helper && drm->fb_helper->info &&
++	    drm->fb_helper->info->screen_buffer &&
++	    drm->fb_helper->info->var.bits_per_pixel == 32) {
++		struct fb_info *fbinfo = drm->fb_helper->info;
++		u32 w = min_t(u32, vdev->width, fbinfo->var.xres);
++		u32 h = min_t(u32, vdev->height, fbinfo->var.yres);
++		u32 r_off = fbinfo->var.red.offset;
++		u32 g_off = fbinfo->var.green.offset;
++		u32 b_off = fbinfo->var.blue.offset;
++		u32 a_off = fbinfo->var.transp.length ? fbinfo->var.transp.offset : 24U;
++		void __iomem *boot_fb = ioremap_wc(VITA_CDRAM_BASE,
++						   (size_t)vdev->width * vdev->height * 4U);
++		if (boot_fb) {
++			u32 y, x;
++			for (y = 0; y < h; y++) {
++				u32 *dst = (u32 *)((u8 *)fbinfo->screen_buffer +
++						   (size_t)y * fbinfo->fix.line_length);
++				void __iomem *src_row = boot_fb + (size_t)y * vdev->width * 4U;
++				for (x = 0; x < w; x++) {
++					u32 px = readl(src_row + (size_t)x * 4U);
++					u32 r = px & 0xFFU;
++					u32 g = (px >> 8) & 0xFFU;
++					u32 b = (px >> 16) & 0xFFU;
++					dst[x] = (r << r_off) | (g << g_off) | (b << b_off) | (0xFFU << a_off);
++				}
++			}
++			iounmap(boot_fb);
++		}
++	}
++
+ 	/* Bring up SGX543MP4+ PTLA 2D engine asynchronously (or immediately if syscon ready) */
+ 	schedule_delayed_work(&vdev->sgx_init_work, 0);
+ 

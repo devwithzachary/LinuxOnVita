@@ -363,7 +363,8 @@ cmd_scan() {
     local elapsed=0
     local found_count=0
     while kill -0 "$scan_pid" 2>/dev/null; do
-        found_count=$(grep -c "Device [0-9A-Fa-f:]\{17\}" "$scan_tmp" 2>/dev/null || echo 0)
+        found_count=$(grep -c "Device [0-9A-Fa-f:]\{17\}" "$scan_tmp" 2>/dev/null || true)
+        [ -z "$found_count" ] && found_count=0
         printf "\r  Scanning... [%ds / %ds] (%d devices found) (Press Ctrl+C to stop)" "$elapsed" "$duration" "$found_count"
         sleep 1
         elapsed=$((elapsed + 1))

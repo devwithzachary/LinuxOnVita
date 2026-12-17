@@ -1,0 +1,8 @@
+/* XPM */
+static char * xpm_bottom_inactive_xpm[] = {
+"4 2 2 1",
+". c #111318",
+"# c #282A30",
+"....",
+"####"
+};

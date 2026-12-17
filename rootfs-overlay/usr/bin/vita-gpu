@@ -141,7 +141,11 @@ play_demo() {
 
     if [ -d "${TARGET}/usr" ] && ! [ -x "${TARGET}/usr/bin/mpv" ]; then
         if ip -4 route show 2>/dev/null | grep -q default; then
-            cp /etc/resolv.conf "${TARGET}/etc/resolv.conf" 2>/dev/null || true
+            if grep -qs '^nameserver[[:space:]]' /etc/resolv.conf 2>/dev/null; then
+                cat /etc/resolv.conf > "${TARGET}/etc/resolv.conf" 2>/dev/null || true
+            elif ! grep -qs '^nameserver[[:space:]]' "${TARGET}/etc/resolv.conf" 2>/dev/null; then
+                printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "${TARGET}/etc/resolv.conf" 2>/dev/null || true
+            fi
             echo "[vita-gpu] Installing mpv and xvinfo inside Alpine container..."
             chroot "${TARGET}" /sbin/apk add --no-cache mpv xvinfo || true
         fi

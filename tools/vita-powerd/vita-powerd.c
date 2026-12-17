@@ -36,7 +36,10 @@
 #include <unistd.h>
 
 #define POWERD_PID_FILE "/var/run/vita-powerd.pid"
+#define POWERD_PID_MIRROR "/tmp/vita-powerd.pid"
 #define POWERD_STATE_FILE "/var/run/vita-powerd.state"
+#define POWERD_STATE_MIRROR "/tmp/vita-powerd.state"
+#define POWERD_INHIBIT_FILE "/var/run/vita-powerd.inhibit"
 #define POWERD_CONF_FILE "/etc/vita-powerd.conf"
 #define BRIGHTNESS_STATE_FILE "/var/run/vita_brightness"
 #define FB_BLANK_PATH "/sys/class/graphics/fb0/blank"
@@ -57,7 +60,8 @@ static int g_dim_timeout = 180;        /* 3 minutes */
 static int g_sleep_timeout = 300;      /* 5 minutes */
 static int g_dim_brightness = 20;      /* 20% */
 static int g_low_battery_pct = 15;     /* 15% */
-static int g_crit_battery_pct = 5;     /* 5% */
+static int g_crit_battery_pct = 3;     /* 3% */
+static int g_crit_temp_dc = 600;       /* 60.0 C */
 static int g_power_hold_secs = 3;      /* 3 seconds */
 
 /* Runtime State */
@@ -68,6 +72,7 @@ static volatile sig_atomic_t g_reload_conf = 0;
 
 static display_state_t g_state = STATE_AWAKE;
 static int g_saved_brightness = 100;
+static int g_saved_cpu_max_freq = 444000;
 static time_t g_last_activity = 0;
 static bool g_power_pressed = false;
 static time_t g_power_press_time = 0;
@@ -77,6 +82,15 @@ static bool g_shutdown_initiated = false;
 static int g_battery_pct = -1;
 static bool g_battery_charging = false;
 static bool g_battery_monitored = false;
+static char g_battery_status[32] = "Unknown";
+static int g_battery_mv = -1;
+static int g_battery_ma = 0;
+static int g_battery_temp_dc = -999;
+static int g_pmic_temp_dc = -999;
+static int g_usb_online = -1;
+static bool g_ac_only = false;
+static int g_crit_batt_hits = 0;
+static int g_crit_temp_hits = 0;
 static int g_led_blink_counter = 0;
 
 struct input_dev_node {
@@ -200,8 +214,53 @@ static void set_led_state(int on) {
     }
 }
 
-static void write_state(void) {
-    FILE *f = fopen(POWERD_STATE_FILE, "w");
+static void write_sysfs_str(const char *path, const char *val) {
+    int fd = open(path, O_WRONLY);
+    if (fd >= 0) {
+        ssize_t w = write(fd, val, strlen(val));
+        (void)w;
+        close(fd);
+    }
+}
+
+static void enter_low_power_sleep(void) {
+    int cur_max = 0;
+    FILE *f = fopen("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq", "r");
+    if (f) {
+        if (fscanf(f, "%d", &cur_max) == 1 && cur_max >= 111000) {
+            g_saved_cpu_max_freq = cur_max;
+        }
+        fclose(f);
+    }
+    write_sysfs_str("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq", "111000");
+    write_sysfs_str("/sys/bus/platform/devices/e5020000.display/sleep_mode", "1");
+    write_sysfs_str("/sys/bus/platform/devices/e5030000.display/sleep_mode", "1");
+    write_sysfs_str("/sys/bus/platform/devices/e0400000.audio/standby", "1");
+    write_sysfs_str("/sys/bus/platform/devices/e0420000.audio/standby", "1");
+    write_sysfs_str("/sys/bus/platform/devices/vita-syscon-buttons/sleep_mode", "1");
+    set_led_state(0);
+    int res = system("chroot /mnt/alpine iw dev wlan0 set power_save on >/dev/null 2>&1 || true");
+    (void)res;
+}
+
+static void exit_low_power_sleep(void) {
+    char freq_buf[32];
+    int target_freq = (g_saved_cpu_max_freq >= 111000) ? g_saved_cpu_max_freq : 444000;
+
+    write_sysfs_str("/sys/bus/platform/devices/vita-syscon-buttons/sleep_mode", "0");
+    snprintf(freq_buf, sizeof(freq_buf), "%d", target_freq);
+    write_sysfs_str("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq", freq_buf);
+    write_sysfs_str("/sys/bus/platform/devices/e0400000.audio/standby", "0");
+    write_sysfs_str("/sys/bus/platform/devices/e0420000.audio/standby", "0");
+    write_sysfs_str("/sys/bus/platform/devices/e5020000.display/sleep_mode", "0");
+    write_sysfs_str("/sys/bus/platform/devices/e5030000.display/sleep_mode", "0");
+    int res = system("chroot /mnt/alpine iw dev wlan0 set power_save off >/dev/null 2>&1 || true");
+    (void)res;
+    set_led_state(1);
+}
+
+static void write_state_to_path(const char *path) {
+    FILE *f = fopen(path, "w");
     if (!f) return;
 
     time_t now = time(NULL);
@@ -221,11 +280,31 @@ static void write_state(void) {
     if (g_battery_monitored && g_battery_pct >= 0) {
         fprintf(f, "BATTERY_PCT=%d\n", g_battery_pct);
         fprintf(f, "BATTERY_CHARGING=%d\n", g_battery_charging ? 1 : 0);
+        fprintf(f, "BATTERY_STATUS=%s\n", g_battery_status);
+        fprintf(f, "BATTERY_MV=%d\n", g_battery_mv);
+        fprintf(f, "BATTERY_MA=%d\n", g_battery_ma);
+        fprintf(f, "BATTERY_TEMP_DC=%d\n", g_battery_temp_dc);
+        fprintf(f, "PMIC_TEMP_DC=%d\n", g_pmic_temp_dc);
+        fprintf(f, "USB_ONLINE=%d\n", g_usb_online);
+        fprintf(f, "AC_ONLY=0\n");
     } else {
         fprintf(f, "BATTERY_PCT=-1\n");
         fprintf(f, "BATTERY_CHARGING=0\n");
+        fprintf(f, "BATTERY_STATUS=Unknown\n");
+        fprintf(f, "BATTERY_MV=-1\n");
+        fprintf(f, "BATTERY_MA=0\n");
+        fprintf(f, "BATTERY_TEMP_DC=-999\n");
+        fprintf(f, "PMIC_TEMP_DC=%d\n", g_pmic_temp_dc);
+        fprintf(f, "USB_ONLINE=-1\n");
+        fprintf(f, "AC_ONLY=%d\n", g_ac_only ? 1 : 0);
     }
     fclose(f);
+    chmod(path, 0644);
+}
+
+static void write_state(void) {
+    write_state_to_path(POWERD_STATE_FILE);
+    write_state_to_path(POWERD_STATE_MIRROR);
 }
 
 static void transition_to(display_state_t new_state) {
@@ -249,8 +328,12 @@ static void transition_to(display_state_t new_state) {
         }
         apply_brightness(0);
         blank_screen(true);
+        enter_low_power_sleep();
         g_state = STATE_SLEEP;
     } else if (new_state == STATE_AWAKE) {
+        if (g_state == STATE_SLEEP) {
+            exit_low_power_sleep();
+        }
         blank_screen(false);
         int target = g_saved_brightness > 0 ? g_saved_brightness : 100;
         apply_brightness(target);
@@ -290,61 +373,152 @@ static void trigger_shutdown(const char *reason) {
     (void)res;
 }
 
-static void check_battery(void) {
-    DIR *d = opendir("/sys/class/power_supply");
-    if (!d) return;
+static bool read_sysfs_int(const char *path, int *out) {
+    FILE *f = fopen(path, "r");
+    if (!f) return false;
+    char buf[64];
+    bool ok = false;
+    if (fgets(buf, sizeof(buf), f)) {
+        *out = atoi(buf);
+        ok = true;
+    }
+    fclose(f);
+    return ok;
+}
 
+static void read_pmic_temp(void) {
+    DIR *d = opendir("/sys/class/hwmon");
+    if (!d) return;
     struct dirent *de;
     char path[512];
-    char buf[64];
-    bool found = false;
-
+    char name[64];
     while ((de = readdir(d)) != NULL) {
         if (de->d_name[0] == '.') continue;
-
-        snprintf(path, sizeof(path), "/sys/class/power_supply/%s/capacity", de->d_name);
+        snprintf(path, sizeof(path), "/sys/class/hwmon/%s/name", de->d_name);
         FILE *f = fopen(path, "r");
-        if (f) {
-            if (fgets(buf, sizeof(buf), f)) {
-                g_battery_pct = atoi(buf);
-                found = true;
-            }
-            fclose(f);
-        }
-
-        snprintf(path, sizeof(path), "/sys/class/power_supply/%s/status", de->d_name);
-        f = fopen(path, "r");
-        g_battery_charging = false;
-        if (f) {
-            if (fgets(buf, sizeof(buf), f)) {
-                if (strstr(buf, "Charging") || strstr(buf, "Full")) {
-                    g_battery_charging = true;
+        if (!f) continue;
+        if (fgets(name, sizeof(name), f)) {
+            name[strcspn(name, "\r\n")] = '\0';
+            if (strcmp(name, "vita_thermal") == 0) {
+                int mdeg = 0;
+                snprintf(path, sizeof(path), "/sys/class/hwmon/%s/temp2_input", de->d_name);
+                if (read_sysfs_int(path, &mdeg)) {
+                    g_pmic_temp_dc = mdeg / 100;
                 }
+                fclose(f);
+                break;
             }
-            fclose(f);
         }
-
-        if (found) break;
+        fclose(f);
     }
     closedir(d);
+}
 
+static void read_battery_dir(const char *name, bool *found) {
+    char path[512];
+    char buf[64];
+    int val = 0;
+
+    snprintf(path, sizeof(path), "/sys/class/power_supply/%s/capacity", name);
+    if (!read_sysfs_int(path, &val)) return;
+
+    g_battery_pct = val;
+    *found = true;
+
+    snprintf(path, sizeof(path), "/sys/class/power_supply/%s/status", name);
+    FILE *f = fopen(path, "r");
+    g_battery_charging = false;
+    snprintf(g_battery_status, sizeof(g_battery_status), "Unknown");
+    if (f) {
+        if (fgets(buf, sizeof(buf), f)) {
+            buf[strcspn(buf, "\r\n")] = '\0';
+            if (buf[0]) {
+                snprintf(g_battery_status, sizeof(g_battery_status), "%s", buf);
+            }
+            if (strstr(buf, "Charging") || strstr(buf, "Full")) {
+                g_battery_charging = true;
+            }
+        }
+        fclose(f);
+    }
+
+    snprintf(path, sizeof(path), "/sys/class/power_supply/%s/voltage_now", name);
+    if (read_sysfs_int(path, &val)) g_battery_mv = val / 1000;
+
+    snprintf(path, sizeof(path), "/sys/class/power_supply/%s/current_now", name);
+    if (read_sysfs_int(path, &val)) {
+        g_battery_ma = val / 1000;
+        if (g_battery_ma > 0 && strcmp(g_battery_status, "Discharging") == 0) {
+            g_battery_ma = -g_battery_ma;
+        }
+    }
+
+    snprintf(path, sizeof(path), "/sys/class/power_supply/%s/temp", name);
+    if (read_sysfs_int(path, &val)) g_battery_temp_dc = val;
+}
+
+static void check_battery(void) {
+    bool found = false;
+    int val = 0;
+
+    g_pmic_temp_dc = -999;
+    read_pmic_temp();
+
+    read_battery_dir("vita-battery", &found);
+    if (!found) {
+        DIR *d = opendir("/sys/class/power_supply");
+        if (d) {
+            struct dirent *de;
+            while ((de = readdir(d)) != NULL) {
+                if (de->d_name[0] == '.') continue;
+                read_battery_dir(de->d_name, &found);
+                if (found) break;
+            }
+            closedir(d);
+        }
+    }
+
+    g_usb_online = read_sysfs_int("/sys/class/power_supply/vita-usb/online", &val) ? val : -1;
+    g_ac_only = (!found && read_sysfs_int("/sys/class/power_supply/vita-ac/online", &val) && val == 1);
     g_battery_monitored = found;
 
-    if (!found) return;
-
-    /* Emergency critical battery protection */
-    if (!g_battery_charging && g_battery_pct >= 0 && g_battery_pct <= g_crit_battery_pct) {
-        trigger_shutdown("Critical battery level reached (<= 5%)");
+    if (!found) {
+        g_crit_batt_hits = 0;
+        g_crit_temp_hits = 0;
         return;
     }
 
-    /* Low battery alert: Blink PS button LED */
-    if (!g_battery_charging && g_battery_pct >= 0 && g_battery_pct <= g_low_battery_pct) {
-        g_led_blink_counter++;
-        set_led_state(g_led_blink_counter % 2 == 0);
+    /* Emergency critical battery protection (2 consecutive samples) */
+    if (!g_battery_charging && g_battery_pct >= 0 && g_battery_pct <= g_crit_battery_pct) {
+        g_crit_batt_hits++;
+        if (g_crit_batt_hits >= 2) {
+            trigger_shutdown("Critical battery level reached (<= 3%)");
+            return;
+        }
     } else {
-        /* Normal operation or charging: Keep LED steady ON */
-        set_led_state(1);
+        g_crit_batt_hits = 0;
+    }
+
+    /* Emergency thermal protection (2 consecutive samples >= 60.0 C) */
+    if (g_battery_temp_dc >= g_crit_temp_dc) {
+        g_crit_temp_hits++;
+        if (g_crit_temp_hits >= 2) {
+            trigger_shutdown("Critical battery temperature reached (>= 60C)");
+            return;
+        }
+    } else {
+        g_crit_temp_hits = 0;
+    }
+
+    /* Low battery alert: Blink PS button LED (never re-light while sleeping) */
+    if (g_state != STATE_SLEEP) {
+        if (!g_battery_charging && g_battery_pct >= 0 && g_battery_pct <= g_low_battery_pct) {
+            g_led_blink_counter++;
+            set_led_state(g_led_blink_counter % 2 == 0);
+        } else {
+            /* Normal operation or charging: Keep LED steady ON */
+            set_led_state(1);
+        }
     }
 }
 
@@ -380,13 +554,19 @@ static void close_input_devices(void) {
     g_num_devs = 0;
 }
 
-static int run_daemon(void) {
-    /* Write PID file */
-    FILE *pf = fopen(POWERD_PID_FILE, "w");
+static void write_pid_file(const char *path) {
+    FILE *pf = fopen(path, "w");
     if (pf) {
         fprintf(pf, "%d\n", getpid());
         fclose(pf);
+        chmod(path, 0644);
     }
+}
+
+static int run_daemon(void) {
+    /* Write PID file (and /tmp mirror for Alpine chroot visibility) */
+    write_pid_file(POWERD_PID_FILE);
+    write_pid_file(POWERD_PID_MIRROR);
 
     /* Setup signal handlers */
     signal(SIGTERM, sig_handler);
@@ -443,17 +623,24 @@ static int run_daemon(void) {
             write_state();
         }
 
-        /* Inactivity Timeout Evaluation */
-        int idle_secs = (int)(now - g_last_activity);
-        if (g_state == STATE_AWAKE) {
-            if (g_dim_timeout > 0 && idle_secs >= g_dim_timeout) {
-                transition_to(STATE_DIMMED);
-            } else if (g_sleep_timeout > 0 && idle_secs >= g_sleep_timeout) {
-                transition_to(STATE_SLEEP);
+        /* Inactivity Timeout Evaluation (inhibited during long tasks) */
+        if (access(POWERD_INHIBIT_FILE, F_OK) == 0) {
+            g_last_activity = now;
+            if (g_state != STATE_AWAKE) {
+                transition_to(STATE_AWAKE);
             }
-        } else if (g_state == STATE_DIMMED) {
-            if (g_sleep_timeout > 0 && idle_secs >= g_sleep_timeout) {
-                transition_to(STATE_SLEEP);
+        } else {
+            int idle_secs = (int)(now - g_last_activity);
+            if (g_state == STATE_AWAKE) {
+                if (g_dim_timeout > 0 && idle_secs >= g_dim_timeout) {
+                    transition_to(STATE_DIMMED);
+                } else if (g_sleep_timeout > 0 && idle_secs >= g_sleep_timeout) {
+                    transition_to(STATE_SLEEP);
+                }
+            } else if (g_state == STATE_DIMMED) {
+                if (g_sleep_timeout > 0 && idle_secs >= g_sleep_timeout) {
+                    transition_to(STATE_SLEEP);
+                }
             }
         }
 
@@ -519,7 +706,16 @@ static int run_daemon(void) {
                             continue; /* Do not treat power button as regular wake activity */
                         }
 
-                        /* Any other key press or release resets inactivity and wakes display */
+                        /* While in deep display sleep, only Power or PS button wakes */
+                        if (g_state == STATE_SLEEP) {
+                            if (ev.code == BTN_MODE && ev.value == 1) {
+                                g_last_activity = time(NULL);
+                                transition_to(STATE_AWAKE);
+                            }
+                            continue;
+                        }
+
+                        /* Any other key press or release resets inactivity and wakes from dim */
                         if (ev.value == 0 || ev.value == 1) {
                             g_last_activity = time(NULL);
                             if (g_state != STATE_AWAKE) {
@@ -527,6 +723,9 @@ static int run_daemon(void) {
                             }
                         }
                     } else if (ev.type == EV_ABS) {
+                        if (g_state == STATE_SLEEP) {
+                            continue;
+                        }
                         if (ev.code == ABS_X || ev.code == ABS_Y ||
                             ev.code == ABS_RX || ev.code == ABS_RY) {
                             /* Analog sticks: ignore slight jitter around center */
@@ -544,6 +743,9 @@ static int run_daemon(void) {
                             }
                         }
                     } else if (ev.type == EV_REL) {
+                        if (g_state == STATE_SLEEP) {
+                            continue;
+                        }
                         /* Relative mouse motion */
                         if (abs(ev.value) > 1) {
                             g_last_activity = time(NULL);
@@ -562,13 +764,16 @@ static int run_daemon(void) {
     set_led_state(1);
     close_input_devices();
     unlink(POWERD_PID_FILE);
+    unlink(POWERD_PID_MIRROR);
     unlink(POWERD_STATE_FILE);
+    unlink(POWERD_STATE_MIRROR);
     return 0;
 }
 
 /* CLI command helpers */
 static int send_signal_to_daemon(int sig) {
     FILE *f = fopen(POWERD_PID_FILE, "r");
+    if (!f) f = fopen(POWERD_PID_MIRROR, "r");
     if (!f) return -1;
     int pid = -1;
     if (fscanf(f, "%d", &pid) != 1) {
@@ -586,6 +791,7 @@ static void cmd_status(void) {
     printf("==================================================\n");
 
     FILE *pf = fopen(POWERD_PID_FILE, "r");
+    if (!pf) pf = fopen(POWERD_PID_MIRROR, "r");
     int pid = -1;
     if (pf) {
         if (fscanf(pf, "%d", &pid) != 1) pid = -1;
@@ -604,11 +810,15 @@ static void cmd_status(void) {
     printf(" Status:             Running (PID: %d)\n", pid);
 
     FILE *sf = fopen(POWERD_STATE_FILE, "r");
+    if (!sf) sf = fopen(POWERD_STATE_MIRROR, "r");
     if (sf) {
         char line[256];
         char state_str[64] = "UNKNOWN";
         int idle = -1, dim_t = -1, sleep_t = -1, dim_b = -1, saved_b = -1;
         int batt_pct = -1, batt_charging = 0;
+        int batt_mv = -1, batt_ma = 0, batt_temp = -999, pmic_temp = -999;
+        int usb_online = -1, ac_only = 0;
+        char batt_status[64] = "Unknown";
 
         while (fgets(line, sizeof(line), sf)) {
             char k[64], v[64];
@@ -621,6 +831,13 @@ static void cmd_status(void) {
                 else if (strcmp(k, "SAVED_BRIGHTNESS") == 0) saved_b = atoi(v);
                 else if (strcmp(k, "BATTERY_PCT") == 0) batt_pct = atoi(v);
                 else if (strcmp(k, "BATTERY_CHARGING") == 0) batt_charging = atoi(v);
+                else if (strcmp(k, "BATTERY_STATUS") == 0) snprintf(batt_status, sizeof(batt_status), "%s", v);
+                else if (strcmp(k, "BATTERY_MV") == 0) batt_mv = atoi(v);
+                else if (strcmp(k, "BATTERY_MA") == 0) batt_ma = atoi(v);
+                else if (strcmp(k, "BATTERY_TEMP_DC") == 0) batt_temp = atoi(v);
+                else if (strcmp(k, "PMIC_TEMP_DC") == 0) pmic_temp = atoi(v);
+                else if (strcmp(k, "USB_ONLINE") == 0) usb_online = atoi(v);
+                else if (strcmp(k, "AC_ONLY") == 0) ac_only = atoi(v);
             }
         }
         fclose(sf);
@@ -648,9 +865,27 @@ static void cmd_status(void) {
         }
         printf(" Power Key Short:    Toggle Display Sleep / Wake\n");
         printf(" Power Key Long:     3 Seconds -> Graceful Shutdown (poweroff)\n");
-        if (batt_pct >= 0) {
-            printf(" Battery Level:      %d%% (%s)\n", batt_pct,
-                   batt_charging ? "Charging" : "Discharging");
+        if (ac_only) {
+            printf(" Power Source:       AC Adapter (PlayStation TV)\n");
+        } else if (batt_pct >= 0) {
+            const char *st = (strcmp(batt_status, "Unknown") != 0)
+                                 ? batt_status
+                                 : (batt_charging ? "Charging" : "Discharging");
+            printf(" Battery:            %d%% (%s)", batt_pct, st);
+            if (batt_mv > 0) {
+                printf(" | %.2fV | %d mA", batt_mv / 1000.0, batt_ma);
+            }
+            printf("\n");
+            if (usb_online >= 0) {
+                printf(" USB Charger:        %s\n", usb_online ? "Connected" : "Disconnected");
+            }
+            if (batt_temp > -900) {
+                printf(" Temperature:        Battery %.1f C", batt_temp / 10.0);
+                if (pmic_temp > -900) {
+                    printf(" | PMIC %.1f C", pmic_temp / 10.0);
+                }
+                printf("\n");
+            }
         }
     }
     printf("==================================================\n");

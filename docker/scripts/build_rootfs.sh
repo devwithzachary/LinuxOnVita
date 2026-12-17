@@ -52,41 +52,31 @@ if [ -d "${TOOLS_DIR}" ]; then
     if ! command -v "${TARGET_CC}" >/dev/null 2>&1; then
         TARGET_CC="arm-linux-gcc"
     fi
+    rm -rf "${TOOLS_DIR}/fbdoom"
     make -C "${TOOLS_DIR}" clean
     make -C "${TOOLS_DIR}" CC="${TARGET_CC}"
     cp "${TOOLS_DIR}/fbkeyboard/fbkeyboard" "${ROOTFS_OVERLAY}/usr/bin/"
     cp "${TOOLS_DIR}/vita-input-mapper/vita-input-mapper" "${ROOTFS_OVERLAY}/usr/bin/"
-    cp "${TOOLS_DIR}/vita-tun/vita-tun" "${ROOTFS_OVERLAY}/usr/bin/"
     cp "${TOOLS_DIR}/vita-powerd/vita-powerd" "${ROOTFS_OVERLAY}/usr/bin/"
-    cp "${TOOLS_DIR}/vita-webui/vita-webui-server" "${ROOTFS_OVERLAY}/usr/bin/"
-    cp "${TOOLS_DIR}/vita-gui/vita-wifi-gui" "${ROOTFS_OVERLAY}/usr/bin/"
-    cp "${TOOLS_DIR}/vita-gui/vita-cpu-gui" "${ROOTFS_OVERLAY}/usr/bin/"
-    cp "${TOOLS_DIR}/vita-gui/vita-reboot-gui" "${ROOTFS_OVERLAY}/usr/bin/"
-    cp "${TOOLS_DIR}/vita-gui/vita-welcome-gui" "${ROOTFS_OVERLAY}/usr/bin/"
-    cp "${TOOLS_DIR}/vita-gui/vita-gpu-gui" "${ROOTFS_OVERLAY}/usr/bin/"
-    cp "${TOOLS_DIR}/vita-drm-test/vita-drm-test" "${ROOTFS_OVERLAY}/usr/bin/"
-    cp "${TOOLS_DIR}/vita-gles/vita-gl-test" "${ROOTFS_OVERLAY}/usr/bin/"
+    cp "${TOOLS_DIR}/vita-installer/vita-installer" "${ROOTFS_OVERLAY}/usr/bin/"
+    cp "${TOOLS_DIR}/vita-splash/vita-splash" "${ROOTFS_OVERLAY}/usr/bin/"
     rm -f "${ROOTFS_OVERLAY}/usr/bin/vita-3d-game" "${ROOTFS_OVERLAY}/usr/share/alpine/vita-3d-game"
-    arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-drm-test" 2>/dev/null || true
-    arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-gl-test" 2>/dev/null || true
+    arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-installer" 2>/dev/null || true
+    arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-splash" 2>/dev/null || true
     arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-powerd" 2>/dev/null || true
-    arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-webui-server" 2>/dev/null || true
-    arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-wifi-gui" 2>/dev/null || true
-    arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-cpu-gui" 2>/dev/null || true
-    arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-reboot-gui" 2>/dev/null || true
-    arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-welcome-gui" 2>/dev/null || true
-    arm-linux-gnueabihf-strip "${ROOTFS_OVERLAY}/usr/bin/vita-gpu-gui" 2>/dev/null || true
-    if [ -f "${TOOLS_DIR}/fbdoom/fbdoom" ]; then
-        arm-linux-gnueabihf-strip "${TOOLS_DIR}/fbdoom/fbdoom" 2>/dev/null || true
-        cp "${TOOLS_DIR}/fbdoom/fbdoom" "${ROOTFS_OVERLAY}/usr/bin/"
-    fi
     if [ -x "${TOOLS_DIR}/xf86-video-vita/build_vita_drv.sh" ]; then
         "${TOOLS_DIR}/xf86-video-vita/build_vita_drv.sh" "${ROOTFS_OVERLAY}/usr/share/alpine/vita_drv.so"
     fi
     if [ -x "${TOOLS_DIR}/vita-gles/build_vita_gles.sh" ]; then
         "${TOOLS_DIR}/vita-gles/build_vita_gles.sh" "${ROOTFS_OVERLAY}/usr/share/alpine"
     fi
+    if [ -x "${TOOLS_DIR}/vita-gui/build_vita_alpine_tools.sh" ]; then
+        "${TOOLS_DIR}/vita-gui/build_vita_alpine_tools.sh"
+    fi
     chmod +x "${ROOTFS_OVERLAY}/usr/bin/vita-gpu" 2>/dev/null || true
+    chmod +x "${ROOTFS_OVERLAY}/usr/bin/vita-extras" 2>/dev/null || true
+    chmod +x "${ROOTFS_OVERLAY}/usr/bin/vita-alpine-services" 2>/dev/null || true
+    chmod +x "${ROOTFS_OVERLAY}/usr/share/udhcpc/default.script.d/"* 2>/dev/null || true
     echo "Tools compiled and staged to ${ROOTFS_OVERLAY}/usr/bin/"
 fi
 
@@ -111,12 +101,16 @@ if [ ! -f "${REG_DB}" ]; then
 fi
 
 # Ensure Alpine Linux mini-rootfs is present in overlay
+ALPINE_VER="3.25.0"
+ALPINE_BRANCH="v3.25"
 ALPINE_TAR="${ROOTFS_OVERLAY}/usr/share/alpine/alpine-minirootfs-armv7.tar.gz"
-if [ ! -f "${ALPINE_TAR}" ]; then
-    echo "Downloading Alpine Linux ARMv7 mini-rootfs..."
+ALPINE_STAMP="${ROOTFS_OVERLAY}/usr/share/alpine/.alpine-version"
+if [ ! -f "${ALPINE_TAR}" ] || [ "$(cat "${ALPINE_STAMP}" 2>/dev/null || true)" != "${ALPINE_VER}" ]; then
+    echo "Downloading Alpine Linux ${ALPINE_VER} ARMv7 mini-rootfs..."
     mkdir -p "${ROOTFS_OVERLAY}/usr/share/alpine"
     curl -fsSL -o "${ALPINE_TAR}" \
-        https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/armv7/alpine-minirootfs-3.24.2-armv7.tar.gz
+        "https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/releases/armv7/alpine-minirootfs-${ALPINE_VER}-armv7.tar.gz"
+    printf '%s\n' "${ALPINE_VER}" > "${ALPINE_STAMP}"
 fi
 
 # 2. Clone or update vita-linux-port (shallow submodules to avoid OOM memory limits)
@@ -190,6 +184,61 @@ rm -f "${PORT_DIR}/buildroot-vita/board/vita/overlay/usr/bin/vita-battery"
 rm -f "${PORT_DIR}/buildroot-vita/board/vita/overlay/usr/bin/poweroff"
 rm -f "${PORT_DIR}/buildroot-vita/board/vita/overlay/usr/bin/halt"
 rm -rf "${PORT_DIR}/buildroot-vita/board/vita/overlay/sbin"
+rm -f "${PORT_DIR}/buildroot-vita/board/vita/overlay/etc/init.d/S50sshd"
+rm -f "${PORT_DIR}/buildroot-vita/board/vita/overlay/etc/ssh/sshd_config"
+rm -f "${PORT_DIR}/buildroot-vita/board/vita/overlay/etc/profile.d/00-alpine-ssh.sh"
+rm -f "${PORT_DIR}/buildroot-vita/board/vita/overlay/usr/bin/vita-alpine-shell"
+rm -f "${PORT_DIR}/buildroot/output/target/etc/init.d/S50sshd"
+rm -f "${PORT_DIR}/buildroot/output/target/etc/ssh/sshd_config"
+rm -f "${PORT_DIR}/buildroot/output/target/etc/profile.d/00-alpine-ssh.sh"
+rm -f "${PORT_DIR}/buildroot/output/target/usr/bin/vita-alpine-shell"
+rm -f "${PORT_DIR}/buildroot/output/target/usr/sbin/sshd"
+rm -f "${PORT_DIR}/buildroot/output/target/usr/bin/ssh" \
+      "${PORT_DIR}/buildroot/output/target/usr/bin/ssh-"* \
+      "${PORT_DIR}/buildroot/output/target/usr/bin/scp" \
+      "${PORT_DIR}/buildroot/output/target/usr/bin/sftp" \
+      "${PORT_DIR}/buildroot/output/target/usr/libexec/sftp-server"
+for ovdir in "${PORT_DIR}/buildroot-vita/board/vita/overlay" "${PORT_DIR}/buildroot/output/target"; do
+    rm -f "${ovdir}/etc/init.d/S60vita-webui" \
+          "${ovdir}/usr/share/alpine/vita-gpu-demo.mp4" \
+          "${ovdir}/usr/bin/fbdoom" \
+          "${ovdir}/usr/bin/vita-doom" \
+          "${ovdir}/usr/bin/vita-setup" \
+          "${ovdir}/usr/bin/vita-wifi-gui" \
+          "${ovdir}/usr/bin/vita-wifi-widget" \
+          "${ovdir}/usr/bin/vita-cpu-gui" \
+          "${ovdir}/usr/bin/vita-reboot-gui" \
+          "${ovdir}/usr/bin/vita-welcome-gui" \
+          "${ovdir}/usr/bin/vita-gpu-gui" \
+          "${ovdir}/usr/bin/vita-webui-server" \
+          "${ovdir}/usr/bin/vita-webui" \
+          "${ovdir}/usr/bin/vita-drm-test" \
+          "${ovdir}/usr/bin/vita-gl-test" \
+          "${ovdir}/usr/bin/vita-tun"
+done
+rm -rf "${PORT_DIR}/buildroot/output/target/lib/udev/hwdb.bin" \
+       "${PORT_DIR}/buildroot/output/target/etc/udev/hwdb.d" \
+       "${PORT_DIR}/buildroot/output/target/etc/ssh" \
+       "${PORT_DIR}/buildroot/output/target/usr/lib/pipewire-0.3" \
+       "${PORT_DIR}/buildroot/output/target/usr/lib/spa-0.2"
+rm -f "${PORT_DIR}/buildroot/output/target/usr/lib/libpipewire"* \
+      "${PORT_DIR}/buildroot/output/target/usr/lib/libfdk-aac"* \
+      "${PORT_DIR}/buildroot/output/target/usr/lib/libasound"* \
+      "${PORT_DIR}/buildroot/output/target/usr/lib/libsbc"* \
+      "${PORT_DIR}/buildroot/output/target/usr/lib/libopenaptx"* \
+      "${PORT_DIR}/buildroot/output/target/usr/lib/libgfortran"* \
+      "${PORT_DIR}/buildroot/output/target/usr/lib/libgomp"* \
+      "${PORT_DIR}/buildroot/output/target/usr/bin/pw-"* \
+      "${PORT_DIR}/buildroot/output/target/usr/bin/spa-"* \
+      "${PORT_DIR}/buildroot/output/target/usr/bin/pipewire"* \
+      "${PORT_DIR}/buildroot/output/target/usr/bin/amixer" \
+      "${PORT_DIR}/buildroot/output/target/usr/bin/aplay" \
+      "${PORT_DIR}/buildroot/output/target/usr/bin/speaker-test" \
+      "${PORT_DIR}/buildroot/output/target/usr/bin/strace" \
+      "${PORT_DIR}/buildroot/output/target/usr/bin/lsof" \
+      "${PORT_DIR}/buildroot/output/target/usr/bin/htop" \
+      "${PORT_DIR}/buildroot/output/target/usr/bin/evtest" \
+      "${PORT_DIR}/buildroot/output/target/bin/bash"
 cp -r "${ROOTFS_OVERLAY}/." "${PORT_DIR}/buildroot-vita/board/vita/overlay/"
 
 # 5. Build rootfs via Buildroot

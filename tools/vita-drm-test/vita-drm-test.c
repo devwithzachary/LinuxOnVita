@@ -3428,9 +3428,330 @@ out:
 	return rc;
 }
 
+static int stencil_submit_1draw(int fd, uint32_t w, uint32_t h,
+				const struct vita_heap_bo *dst,
+				const struct vita_heap_bo *vbo,
+				const struct vita_heap_bo *ibo,
+				const struct vita_heap_bo *zls,
+				uint8_t func, uint8_t ref, uint8_t cmp_mask,
+				uint8_t clear_st, uint32_t sub_flags,
+				uint32_t *out_mid)
+{
+	struct drm_vita_3d_cmd_ext ecmd;
+	struct drm_vita_submit_3d sub;
+
+	memset(dst->map, 0, dst->size);
+	memset(&ecmd, 0, sizeof(ecmd));
+	ecmd.base.vbo_handle = vbo->handle;
+	ecmd.base.vtx_stride = sizeof(struct drm_vita_3d_vertex);
+	ecmd.base.num_vertices = 8U;
+	ecmd.base.ibo_handle = ibo->handle;
+	ecmd.base.ibo_offset = 6U * sizeof(uint16_t);
+	ecmd.base.num_indices = 6U;
+	mat4_identity_bits(ecmd.base.mvp);
+	ecmd.base.frag_rgba[1] = f32_bits(1.0f);
+	ecmd.base.frag_rgba[3] = f32_bits(1.0f);
+	ecmd.ext_flags = VITA_3D_EXT_STENCIL_EN;
+	ecmd.stencil_ref = ref;
+	ecmd.stencil_cmp_mask = cmp_mask;
+	ecmd.stencil_write_mask = 0x00U;
+	ecmd.stencil_func = func;
+
+	memset(&sub, 0, sizeof(sub));
+	sub.cmds_ptr = (uint64_t)(uintptr_t)&ecmd;
+	sub.num_cmds = 1U;
+	sub.dst_handle = dst->handle;
+	sub.dst_stride = w * 4U;
+	sub.dst_fmt = VITA_PTLA_FMT_ARGB8888;
+	sub.width = w;
+	sub.height = h;
+	sub.zls_handle = zls ? zls->handle : 0U;
+	sub.flags = VITA_SUBMIT_3D_CMD_EXT | sub_flags |
+		    ((uint32_t)clear_st << VITA_SUBMIT_3D_CLEAR_STENCIL_SHIFT);
+	sub.clear_depth = f32_bits(1.0f);
+	sub.clear_rgba[0] = f32_bits(1.0f);
+	sub.clear_rgba[3] = f32_bits(1.0f);
+	sub.in_fence_fd = -1;
+	sub.out_fence_fd = -1;
+	if (xioctl(fd, DRM_IOCTL_VITA_SUBMIT_3D, &sub) < 0)
+		return -1;
+	if (out_mid)
+		*out_mid = ((const uint32_t *)dst->map)[(h / 2U) * w + (w / 2U)];
+	return 0;
+}
+
+static int stencil_submit_2draw(int fd, uint32_t w, uint32_t h,
+				const struct vita_heap_bo *dst,
+				const struct vita_heap_bo *vbo,
+				const struct vita_heap_bo *ibo,
+				const struct vita_heap_bo *zls,
+				uint8_t dppass0, uint8_t ref0, uint8_t wr_mask0,
+				uint8_t func1, uint8_t ref1, uint8_t cmp_mask1,
+				uint8_t clear_st, uint32_t sub_flags,
+				uint32_t *out_corner, uint32_t *out_mid)
+{
+	struct drm_vita_3d_cmd_ext ecmds[2];
+	struct drm_vita_submit_3d sub;
+	int i;
+
+	memset(dst->map, 0, dst->size);
+	memset(ecmds, 0, sizeof(ecmds));
+	for (i = 0; i < 2; i++) {
+		ecmds[i].base.vbo_handle = vbo->handle;
+		ecmds[i].base.vtx_stride = sizeof(struct drm_vita_3d_vertex);
+		ecmds[i].base.num_vertices = 8U;
+		ecmds[i].base.ibo_handle = ibo->handle;
+		ecmds[i].base.ibo_offset = (uint32_t)(i * 6 * sizeof(uint16_t));
+		ecmds[i].base.num_indices = 6U;
+		mat4_identity_bits(ecmds[i].base.mvp);
+		ecmds[i].ext_flags = VITA_3D_EXT_STENCIL_EN;
+	}
+	ecmds[0].ext_flags |= VITA_3D_EXT_COLOR_MASK_DIS;
+	ecmds[0].stencil_ref = ref0;
+	ecmds[0].stencil_cmp_mask = 0xFFU;
+	ecmds[0].stencil_write_mask = wr_mask0;
+	ecmds[0].stencil_func = 7U; /* ALWAYS */
+	ecmds[0].stencil_dppass = dppass0;
+
+	ecmds[1].base.frag_rgba[1] = f32_bits(1.0f);
+	ecmds[1].base.frag_rgba[3] = f32_bits(1.0f);
+	ecmds[1].stencil_ref = ref1;
+	ecmds[1].stencil_cmp_mask = cmp_mask1;
+	ecmds[1].stencil_write_mask = 0x00U;
+	ecmds[1].stencil_func = func1;
+
+	memset(&sub, 0, sizeof(sub));
+	sub.cmds_ptr = (uint64_t)(uintptr_t)ecmds;
+	sub.num_cmds = 2U;
+	sub.dst_handle = dst->handle;
+	sub.dst_stride = w * 4U;
+	sub.dst_fmt = VITA_PTLA_FMT_ARGB8888;
+	sub.width = w;
+	sub.height = h;
+	sub.zls_handle = zls ? zls->handle : 0U;
+	sub.flags = VITA_SUBMIT_3D_CMD_EXT | sub_flags |
+		    ((uint32_t)clear_st << VITA_SUBMIT_3D_CLEAR_STENCIL_SHIFT);
+	sub.clear_depth = f32_bits(1.0f);
+	sub.clear_rgba[0] = f32_bits(1.0f);
+	sub.clear_rgba[3] = f32_bits(1.0f);
+	sub.in_fence_fd = -1;
+	sub.out_fence_fd = -1;
+	if (xioctl(fd, DRM_IOCTL_VITA_SUBMIT_3D, &sub) < 0)
+		return -1;
+	if (out_corner)
+		*out_corner = ((const uint32_t *)dst->map)[8U * w + 8U];
+	if (out_mid)
+		*out_mid = ((const uint32_t *)dst->map)[(h / 2U) * w + (w / 2U)];
+	return 0;
+}
+
+static int run_stencil_probe(int fd)
+{
+	struct vita_heap_bo dst, vbo, ibo, zls;
+	struct drm_vita_3d_vertex verts[8];
+	static const uint16_t inds[12] = { 0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7 };
+	const float q0[4][2] = { { -0.5f, 0.5f }, { 0.5f, 0.5f }, { 0.5f, -0.5f }, { -0.5f, -0.5f } };
+	const float q1[4][2] = { { -1.0f, 1.0f }, { 1.0f, 1.0f }, { 1.0f, -1.0f }, { -1.0f, -1.0f } };
+	uint32_t w = 256U, h = 256U;
+	uint32_t zw = (w + 31U) & ~31U, zh = (h + 31U) & ~31U;
+	int fails = 0, fn, op, i;
+
+	memset(&dst, 0, sizeof(dst));
+	memset(&vbo, 0, sizeof(vbo));
+	memset(&ibo, 0, sizeof(ibo));
+	memset(&zls, 0, sizeof(zls));
+	if (create_heap_bo(fd, (uint64_t)w * 4U * h, 4096U, &dst) < 0 ||
+	    create_heap_bo(fd, 4096U, 4096U, &vbo) < 0 ||
+	    create_heap_bo(fd, 4096U, 4096U, &ibo) < 0 ||
+	    create_heap_bo(fd, (uint64_t)zw * zh * 5ULL, 4096U, &zls) < 0) {
+		printf("[stencil-probe] BO alloc failed (errno=%d)\n", errno);
+		destroy_heap_bo(fd, &dst);
+		destroy_heap_bo(fd, &vbo);
+		destroy_heap_bo(fd, &ibo);
+		destroy_heap_bo(fd, &zls);
+		return 1;
+	}
+
+	memset(verts, 0, sizeof(verts));
+	for (i = 0; i < 4; i++) {
+		verts[i].x = q0[i][0]; verts[i].y = q0[i][1]; verts[i].z = 0.5f;
+		verts[i].r = 1.0f; verts[i].g = 1.0f; verts[i].b = 1.0f; verts[i].a = 1.0f;
+		verts[4 + i].x = q1[i][0]; verts[4 + i].y = q1[i][1]; verts[4 + i].z = 0.5f;
+		verts[4 + i].r = 1.0f; verts[4 + i].g = 1.0f; verts[4 + i].b = 1.0f; verts[4 + i].a = 1.0f;
+	}
+	memcpy(vbo.map, verts, sizeof(verts));
+	memcpy(ibo.map, inds, sizeof(inds));
+
+	printf("\n=== SGX543 8-Bit Hardware Stencil Verification ===\n");
+
+	/* Part 1: Compare Funcs 0..7 against clear=0x40 with ref=0x20,0x40,0x60 */
+	printf("-- Part 1: Compare Funcs (clear=0x40, refs=20,40,60) --\n");
+	{
+		static const uint8_t refs[3] = { 0x20U, 0x40U, 0x60U };
+		static const int exp_ogl[8][3] = {
+			{ 0, 0, 0 }, /* 0: NEVER */
+			{ 1, 0, 0 }, /* 1: LESS */
+			{ 0, 1, 0 }, /* 2: EQUAL */
+			{ 1, 1, 0 }, /* 3: LEQUAL */
+			{ 0, 0, 1 }, /* 4: GREATER */
+			{ 1, 0, 1 }, /* 5: NOTEQUAL */
+			{ 0, 1, 1 }, /* 6: GEQUAL */
+			{ 1, 1, 1 }, /* 7: ALWAYS */
+		};
+
+		for (fn = 0; fn < 8; fn++) {
+			int obs[3] = { 0, 0, 0 };
+			int ok = 1;
+
+			for (i = 0; i < 3; i++) {
+				uint32_t mid = 0;
+
+				if (stencil_submit_1draw(fd, w, h, &dst, &vbo, &ibo, NULL,
+							 (uint8_t)fn, refs[i], 0xFFU,
+							 0x40U, VITA_SUBMIT_3D_STENCIL_CLEAR,
+							 &mid) == 0)
+					obs[i] = (mid == 0xFF00FF00U) ? 1 : 0;
+				else
+					obs[i] = -1;
+				if (obs[i] != exp_ogl[fn][i])
+					ok = 0;
+			}
+			printf("  fn=%d -> (%d,%d,%d) [%s]\n",
+			       fn, obs[0], obs[1], obs[2], ok ? "PASS" : "FAIL");
+			if (!ok)
+				fails++;
+		}
+	}
+
+	/* Part 2: All 8 dppass Ops (clear=0x40, ref=0x5A) + wrap edge cases */
+	printf("-- Part 2: Stencil dppass Ops (clear=0x40, ref=0x5A) --\n");
+	{
+		static const uint8_t exp_val[8] = {
+			0x40U, /* 0: KEEP */
+			0x00U, /* 1: ZERO */
+			0x5AU, /* 2: REPLACE */
+			0x41U, /* 3: INCR */
+			0x3FU, /* 4: DECR */
+			0xBFU, /* 5: INVERT */
+			0x41U, /* 6: INCR_WRAP */
+			0x3FU, /* 7: DECR_WRAP */
+		};
+		uint32_t cpx = 0, mpx = 0;
+
+		for (op = 0; op < 8; op++) {
+			uint32_t exp_c = (op == 0) ? 0xFF00FF00U : 0xFFFF0000U;
+			int ok = 0;
+
+			if (stencil_submit_2draw(fd, w, h, &dst, &vbo, &ibo, NULL,
+						 (uint8_t)op, 0x5AU, 0xFFU,
+						 2U /* EQUAL */, exp_val[op], 0xFFU,
+						 0x40U, VITA_SUBMIT_3D_STENCIL_CLEAR,
+						 &cpx, &mpx) == 0)
+				ok = (cpx == exp_c && mpx == 0xFF00FF00U);
+			printf("  op=%d exp=0x%02x -> corner=0x%08x mid=0x%08x [%s]\n",
+			       op, exp_val[op], cpx, mpx, ok ? "PASS" : "FAIL");
+			if (!ok)
+				fails++;
+		}
+
+		/* Wrap checks: INCR_WRAP(0xFF -> 0x00), DECR_WRAP(0x00 -> 0xFF) */
+		cpx = mpx = 0;
+		if (stencil_submit_2draw(fd, w, h, &dst, &vbo, &ibo, NULL,
+					 6U, 0x00U, 0xFFU, 2U, 0x00U, 0xFFU,
+					 0xFFU, VITA_SUBMIT_3D_STENCIL_CLEAR,
+					 &cpx, &mpx) == 0 &&
+		    cpx == 0xFFFF0000U && mpx == 0xFF00FF00U) {
+			printf("  INCR_WRAP 0xFF -> 0x00 [PASS]\n");
+		} else {
+			printf("  INCR_WRAP 0xFF -> 0x00 (c=0x%08x m=0x%08x) [FAIL]\n", cpx, mpx);
+			fails++;
+		}
+
+		cpx = mpx = 0;
+		if (stencil_submit_2draw(fd, w, h, &dst, &vbo, &ibo, NULL,
+					 7U, 0x00U, 0xFFU, 2U, 0xFFU, 0xFFU,
+					 0x00U, VITA_SUBMIT_3D_STENCIL_CLEAR,
+					 &cpx, &mpx) == 0 &&
+		    cpx == 0xFFFF0000U && mpx == 0xFF00FF00U) {
+			printf("  DECR_WRAP 0x00 -> 0xFF [PASS]\n");
+		} else {
+			printf("  DECR_WRAP 0x00 -> 0xFF (c=0x%08x m=0x%08x) [FAIL]\n", cpx, mpx);
+			fails++;
+		}
+	}
+
+	/* Part 3: write_mask & cmp_mask */
+	printf("-- Part 3: write_mask (0x0F) & cmp_mask (0x0F) --\n");
+	{
+		uint32_t c1 = 0, m1 = 0, c2 = 0, m2 = 0, c3 = 0, m3 = 0;
+		int ok1 = 0, ok2 = 0, ok3 = 0;
+
+		if (stencil_submit_2draw(fd, w, h, &dst, &vbo, &ibo, NULL,
+					 2U, 0x5AU, 0x0FU, 2U, 0x4AU, 0xFFU,
+					 0x40U, VITA_SUBMIT_3D_STENCIL_CLEAR,
+					 &c1, &m1) == 0)
+			ok1 = (c1 == 0xFFFF0000U && m1 == 0xFF00FF00U);
+		if (stencil_submit_2draw(fd, w, h, &dst, &vbo, &ibo, NULL,
+					 2U, 0x5AU, 0x0FU, 2U, 0x5AU, 0xFFU,
+					 0x40U, VITA_SUBMIT_3D_STENCIL_CLEAR,
+					 &c2, &m2) == 0)
+			ok2 = (c2 == 0xFFFF0000U && m2 == 0xFFFF0000U);
+		if (stencil_submit_2draw(fd, w, h, &dst, &vbo, &ibo, NULL,
+					 2U, 0x5AU, 0x0FU, 2U, 0xFAU, 0x0FU,
+					 0x40U, VITA_SUBMIT_3D_STENCIL_CLEAR,
+					 &c3, &m3) == 0)
+			ok3 = (c3 == 0xFFFF0000U && m3 == 0xFF00FF00U);
+
+		printf("  write_mask=0x0F ==0x4A: c=0x%08x m=0x%08x [%s]\n", c1, m1, ok1 ? "PASS" : "FAIL");
+		printf("  write_mask=0x0F ==0x5A: c=0x%08x m=0x%08x [%s]\n", c2, m2, ok2 ? "PASS" : "FAIL");
+		printf("  cmp_mask=0x0F   ==0xFA: c=0x%08x m=0x%08x [%s]\n", c3, m3, ok3 ? "PASS" : "FAIL");
+		if (!ok1) fails++;
+		if (!ok2) fails++;
+		if (!ok3) fails++;
+	}
+
+	/* Part 4: ZLS S8 Store + Cross-Submit S8 Load (diagnostic) */
+	printf("-- Part 4: ZLS S8 Store + Cross-Submit S8 Load (info) --\n");
+	{
+		const uint8_t *s8 = (const uint8_t *)zls.map + (size_t)zw * zh * 4U;
+		uint8_t s_c = 0, s_m = 0;
+		uint32_t c_load = 0, m_load = 0;
+		int ok_store = 0, ok_load = 0;
+
+		memset(zls.map, 0, zls.size);
+		if (stencil_submit_2draw(fd, w, h, &dst, &vbo, &ibo, &zls,
+					 2U, 0x5AU, 0xFFU, 2U, 0x5AU, 0xFFU,
+					 0x40U, VITA_SUBMIT_3D_STENCIL_CLEAR | VITA_SUBMIT_3D_STENCIL_STORE,
+					 &c_load, &m_load) == 0) {
+			s_c = s8[8U * zw + 8U];
+			s_m = s8[(h / 2U) * zw + (w / 2U)];
+			ok_store = (s_c == 0x40U && s_m == 0x5AU);
+		}
+		printf("  S8 store: corner=0x%02x mid=0x%02x [%s]\n",
+		       s_c, s_m, ok_store ? "PASS" : "INFO");
+
+		c_load = m_load = 0;
+		if (stencil_submit_1draw(fd, w, h, &dst, &vbo, &ibo, &zls,
+					 2U, 0x5AU, 0xFFU, 0x00U,
+					 VITA_SUBMIT_3D_STENCIL_LOAD, &m_load) == 0) {
+			c_load = ((const uint32_t *)dst.map)[8U * w + 8U];
+			ok_load = (c_load == 0xFFFF0000U && m_load == 0xFF00FF00U);
+		}
+		printf("  S8 load:  corner=0x%08x mid=0x%08x [%s]\n",
+		       c_load, m_load, ok_load ? "PASS" : "INFO");
+	}
+
+	destroy_heap_bo(fd, &dst);
+	destroy_heap_bo(fd, &vbo);
+	destroy_heap_bo(fd, &ibo);
+	destroy_heap_bo(fd, &zls);
+	printf("=== Stencil Probe Summary: %d failures ===\n", fails);
+	return fails ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
-	int info_only = 0, do_ptla = 0, do_3d = 0, do_overlay = 0, do_flip = 0, do_cursor = 0;
+	int info_only = 0, do_ptla = 0, do_3d = 0, do_overlay = 0, do_flip = 0, do_cursor = 0, do_stencil = 0;
 	int total_frames = 90, explicit_frames = 0, shader_explicit = 0;
 	int user_clock_mhz = -1;
 	uint32_t threed_flags = 0U, threed_shader = VITA_3D_SHADER_TUNNEL;
@@ -3458,6 +3779,8 @@ int main(int argc, char **argv)
 			do_overlay = 1;
 		else if (strcmp(argv[i], "--cursor") == 0)
 			do_cursor = 1;
+		else if (strcmp(argv[i], "--stencil-probe") == 0)
+			do_stencil = 1;
 		else if (strcmp(argv[i], "--flip") == 0)
 			do_flip = 1;
 		else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
@@ -3467,7 +3790,7 @@ int main(int argc, char **argv)
 	}
 
 	if (!info_only && !do_ptla && !do_3d && !do_overlay && !do_flip && !do_cursor &&
-	    user_clock_mhz < 0) {
+	    !do_stencil && user_clock_mhz < 0) {
 		do_ptla = 1;
 		do_3d = 1;
 		do_overlay = 1;
@@ -3498,9 +3821,17 @@ int main(int argc, char **argv)
 		printf("[vita-drm-test] SGX543 GPU Clock: %u/%u MHz -> %u/%u MHz (Core/XBAR)\n",
 		       prev_c.actual_mhz, prev_c.xbar_mhz,
 		       new_c.actual_mhz, new_c.xbar_mhz);
-		if (!info_only && !do_ptla && !do_3d && !do_overlay && !do_flip) {
+		if (!info_only && !do_ptla && !do_3d && !do_overlay && !do_flip && !do_stencil) {
 			close(fd);
 			return 0;
+		}
+	}
+
+	if (do_stencil) {
+		int s_rc = run_stencil_probe(fd);
+		if (!info_only && !do_ptla && !do_3d && !do_overlay && !do_flip && !do_cursor) {
+			close(fd);
+			return s_rc;
 		}
 	}
 

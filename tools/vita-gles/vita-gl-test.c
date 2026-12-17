@@ -141,6 +141,7 @@ extern void glClearStencil(GLint s);
 extern void glColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a);
 extern void glStencilFunc(GLenum f, GLint r, GLuint m);
 extern void glStencilOp(GLenum sf, GLenum dpf, GLenum dpp);
+extern void glStencilMask(GLuint m);
 extern void glEnable(GLenum cap);
 extern void glDisable(GLenum cap);
 extern void glBlendFunc(GLenum s, GLenum d);
@@ -197,9 +198,221 @@ extern void glDeleteFramebuffers(GLsizei n, const GLuint *f);
 extern void glBindFramebuffer(GLenum t, GLuint f);
 extern void glFramebufferTexture2D(GLenum t, GLenum a, GLenum tt, GLuint tx, GLint lv);
 extern GLenum glCheckFramebufferStatus(GLenum t);
+extern void glGenRenderbuffers(GLsizei n, GLuint *r);
+extern void glDeleteRenderbuffers(GLsizei n, const GLuint *r);
+extern void glBindRenderbuffer(GLenum t, GLuint r);
+extern void glRenderbufferStorage(GLenum t, GLenum ifmt, GLsizei w, GLsizei h);
+extern void glFramebufferRenderbuffer(GLenum t, GLenum a, GLenum rbt, GLuint r);
+extern void glBlitFramebuffer(GLint sx0, GLint sy0, GLint sx1, GLint sy1,
+			      GLint dx0, GLint dy0, GLint dx1, GLint dy1,
+			      GLbitfield mask, GLenum filter);
+extern void glGenerateMipmap(GLenum target);
+extern void glGetTexParameteriv(GLenum target, GLenum pname, GLint *params);
+extern void vita_gles2_get_tex_image(uint32_t target, int level, uint32_t format,
+				     uint32_t type, void *pixels);
+extern void vita_gles2_alpha_func(uint32_t func, float ref);
+extern GLboolean glIsEnabled(GLenum cap);
 extern void glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h,
 			 GLenum fmt, GLenum tp, void *px);
 extern void glFinish(void);
+
+static GLuint compile_program(const char *vs_src, const char *fs_src);
+
+static int run_polish_tests(void)
+{
+	int fails = 0;
+	GLuint tex = 0, fbo = 0, fbo2 = 0, rbo = 0, drbo = 0;
+	uint8_t src_px[4 * 4 * 4];
+	uint8_t dst_rgba[4 * 4 * 4];
+	uint8_t dst_rgb[4 * 4 * 3];
+	uint16_t dst_565[4 * 4];
+	GLenum st;
+	GLint gmip = 0;
+	uint8_t rb[4] = {0};
+	int i;
+
+	printf("\n--- Stage Polish: glGetTexImage / FBO / RBO / Blit / Mipmap / AlphaFunc ---\n");
+	for (i = 0; i < 16; i++) {
+		src_px[i * 4 + 0] = 200;
+		src_px[i * 4 + 1] = 100;
+		src_px[i * 4 + 2] = 40;
+		src_px[i * 4 + 3] = 255;
+	}
+
+	glGenTextures(1, &tex);
+	glBindTexture(GL_TEXTURE_2D, tex);
+	glTexParameteri(GL_TEXTURE_2D, 0x8191, 1); /* GL_GENERATE_MIPMAP */
+	glGetTexParameteriv(GL_TEXTURE_2D, 0x8191, &gmip);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, src_px);
+	glGenerateMipmap(GL_TEXTURE_2D);
+
+	memset(dst_rgba, 0, sizeof(dst_rgba));
+	memset(dst_rgb, 0, sizeof(dst_rgb));
+	memset(dst_565, 0, sizeof(dst_565));
+	vita_gles2_get_tex_image(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, dst_rgba);
+	vita_gles2_get_tex_image(GL_TEXTURE_2D, 0, 0x1907 /* GL_RGB */, GL_UNSIGNED_BYTE, dst_rgb);
+	vita_gles2_get_tex_image(GL_TEXTURE_2D, 0, 0x1907, 0x8363 /* GL_UNSIGNED_SHORT_5_6_5 */, dst_565);
+
+	if (dst_rgba[0] == 200 && dst_rgba[1] == 100 && dst_rgba[2] == 40 && dst_rgba[3] == 255 &&
+	    dst_rgb[0] == 200 && dst_rgb[1] == 100 && dst_rgb[2] == 40 && dst_565[0] != 0 && gmip == 1) {
+		printf("  [PASS] glGetTexImage (RGBA/RGB/565) + GL_GENERATE_MIPMAP\n");
+	} else {
+		printf("  [FAIL] glGetTexImage/mipmap: rgba=(%u,%u,%u,%u) rgb=(%u,%u,%u) 565=0x%04x gmip=%d\n",
+		       dst_rgba[0], dst_rgba[1], dst_rgba[2], dst_rgba[3],
+		       dst_rgb[0], dst_rgb[1], dst_rgb[2], dst_565[0], gmip);
+		fails++;
+	}
+
+	glGenFramebuffers(1, &fbo);
+	glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+	st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+	if (st != 0x8CD7 /* MISSING_ATTACHMENT */) {
+		printf("  [FAIL] Empty FBO status=0x%x (expected 0x8CD7)\n", st);
+		fails++;
+	}
+
+	glGenRenderbuffers(1, &rbo);
+	glBindRenderbuffer(0x8D41, rbo);
+	glRenderbufferStorage(0x8D41, GL_RGBA, 64, 64);
+	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, 0x8D41, rbo);
+
+	glGenRenderbuffers(1, &drbo);
+	glBindRenderbuffer(0x8D41, drbo);
+	glRenderbufferStorage(0x8D41, 0x81A5 /* GL_DEPTH_COMPONENT16 */, 32, 32);
+	glFramebufferRenderbuffer(GL_FRAMEBUFFER, 0x8D00 /* GL_DEPTH_ATTACHMENT */, 0x8D41, drbo);
+	st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+	if (st != 0x8CD9 /* INCOMPLETE_DIMENSIONS */) {
+		printf("  [FAIL] Mismatched FBO status=0x%x (expected 0x8CD9)\n", st);
+		fails++;
+	}
+
+	glRenderbufferStorage(0x8D41, 0x81A5, 64, 64);
+	st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+	if (st != GL_FRAMEBUFFER_COMPLETE) {
+		printf("  [FAIL] Complete RBO FBO status=0x%x\n", st);
+		fails++;
+	} else {
+		printf("  [PASS] FBO completeness checks (missing, dimensions, complete)\n");
+	}
+
+	glViewport(0, 0, 64, 64);
+	glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glReadPixels(16, 16, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rb);
+	if (rb[1] >= 250 && rb[0] <= 5) {
+		printf("  [PASS] Color RBO render + glReadPixels=(%u,%u,%u,%u)\n", rb[0], rb[1], rb[2], rb[3]);
+	} else {
+		printf("  [FAIL] Color RBO readback=(%u,%u,%u,%u)\n", rb[0], rb[1], rb[2], rb[3]);
+		fails++;
+	}
+
+	glGenFramebuffers(1, &fbo2);
+	glBindFramebuffer(0x8CA8 /* GL_READ_FRAMEBUFFER */, fbo);
+	glBindFramebuffer(0x8CA9 /* GL_DRAW_FRAMEBUFFER */, fbo2);
+	glFramebufferTexture2D(0x8CA9, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+	glBlitFramebuffer(0, 0, 4, 4, 0, 0, 4, 4, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	glBindFramebuffer(GL_FRAMEBUFFER, fbo2);
+	memset(rb, 0, sizeof(rb));
+	glReadPixels(1, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rb);
+	if (rb[1] >= 250 && rb[0] <= 5) {
+		printf("  [PASS] glBlitFramebuffer RBO -> Tex FBO=(%u,%u,%u,%u)\n", rb[0], rb[1], rb[2], rb[3]);
+	} else {
+		printf("  [FAIL] glBlitFramebuffer readback=(%u,%u,%u,%u)\n", rb[0], rb[1], rb[2], rb[3]);
+		fails++;
+	}
+
+	glEnable(0x0BC0 /* GL_ALPHA_TEST */);
+	vita_gles2_alpha_func(0x0204 /* GL_GREATER */, 0.5f);
+	if (glIsEnabled(0x0BC0)) {
+		printf("  [PASS] GL_ALPHA_TEST + alpha_func state wiring\n");
+	} else {
+		printf("  [FAIL] GL_ALPHA_TEST not enabled\n");
+		fails++;
+	}
+	glDisable(0x0BC0);
+
+	/* Hardware 8-bit stencil check on 64x64 RBO FBO */
+	{
+		static const float st_verts[16] = {
+			/* Center quad [-0.5..0.5] */
+			-0.5f,  0.5f,
+			 0.5f,  0.5f,
+			-0.5f, -0.5f,
+			 0.5f, -0.5f,
+			/* Full-screen quad [-1..1] */
+			-1.0f,  1.0f,
+			 1.0f,  1.0f,
+			-1.0f, -1.0f,
+			 1.0f, -1.0f,
+		};
+		GLuint st_prog = compile_program(
+			"attribute vec2 a_pos;"
+			"void main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }",
+			"precision mediump float;"
+			"uniform vec4 u_col;"
+			"void main(){ gl_FragColor = u_col; }");
+		GLuint st_vbo = 0;
+		GLint u_col = -1;
+		uint8_t c_px[4] = {0}, m_px[4] = {0};
+
+		glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+		glViewport(0, 0, 64, 64);
+		glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+		glClearStencil(0);
+		glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+
+		glGenBuffers(1, &st_vbo);
+		glBindBuffer(GL_ARRAY_BUFFER, st_vbo);
+		glBufferData(GL_ARRAY_BUFFER, sizeof(st_verts), st_verts, GL_STATIC_DRAW);
+
+		glUseProgram(st_prog);
+		u_col = glGetUniformLocation(st_prog, "u_col");
+		glEnableVertexAttribArray(0);
+		glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8, (const void *)0);
+
+		glEnable(GL_STENCIL_TEST);
+		glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+		glStencilFunc(GL_ALWAYS, 0x5A, 0xFF);
+		glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+		glStencilMask(0xFF);
+		glUniform4f(u_col, 0.0f, 0.0f, 1.0f, 1.0f);
+		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+		glStencilFunc(GL_EQUAL, 0x5A, 0xFF);
+		glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+		glStencilMask(0x00);
+		glUniform4f(u_col, 0.0f, 1.0f, 0.0f, 1.0f);
+		glDrawArrays(GL_TRIANGLE_STRIP, 4, 4);
+
+		glDisable(GL_STENCIL_TEST);
+		glStencilMask(0xFF);
+		glDisableVertexAttribArray(0);
+		glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+		glReadPixels(4, 4, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, c_px);
+		glReadPixels(32, 32, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, m_px);
+		if (c_px[0] >= 250 && c_px[1] <= 5 && m_px[1] >= 250 && m_px[0] <= 5) {
+			printf("  [PASS] Hardware 8-bit stencil (glStencilFunc/Op/Mask)\n");
+		} else {
+			printf("  [FAIL] Hardware 8-bit stencil: corner=(%u,%u,%u,%u) mid=(%u,%u,%u,%u)\n",
+			       c_px[0], c_px[1], c_px[2], c_px[3],
+			       m_px[0], m_px[1], m_px[2], m_px[3]);
+			fails++;
+		}
+
+		glDeleteBuffers(1, &st_vbo);
+		glDeleteProgram(st_prog);
+	}
+
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	glDeleteFramebuffers(1, &fbo);
+	glDeleteFramebuffers(1, &fbo2);
+	glDeleteRenderbuffers(1, &rbo);
+	glDeleteRenderbuffers(1, &drbo);
+	glDeleteTextures(1, &tex);
+	return fails;
+}
 
 static uint64_t now_ns(void)
 {
@@ -624,7 +837,7 @@ static int poll_x11_quit(struct x11_win_ctx *xc)
 
 int main(int argc, char **argv)
 {
-	int live_frames = 180, gears_only = 0, i, rc = 1;
+	int live_frames = 180, gears_only = 0, polish_only = 0, i, rc = 1;
 	struct x11_win_ctx xw;
 	int use_x11;
 	EGLDisplay edpy;
@@ -647,6 +860,8 @@ int main(int argc, char **argv)
 		else if (strcmp(argv[i], "--gears") == 0) {
 			gears_only = 1;
 			live_frames = 36000;
+		} else if (strcmp(argv[i], "--polish-test") == 0) {
+			polish_only = 1;
 		}
 	}
 
@@ -689,6 +904,12 @@ int main(int argc, char **argv)
 	printf("  GPU DVFS     : %u MHz idle -> %u MHz active 3D context\n",
 	       clk_before, clk_active);
 	fflush(stdout);
+
+	if (polish_only) {
+		int pf = run_polish_tests();
+		rc = (pf == 0) ? 0 : 1;
+		goto out;
+	}
 
 	/*
 	 * Stage 1: Offscreen FBO Render-to-Texture + GL_RGBA + GL_ALPHA Blend

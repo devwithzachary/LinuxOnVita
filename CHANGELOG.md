@@ -3,6 +3,192 @@
 All notable changes to LinuxOnVita are documented here.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) conventions.
 
+## [v2.0.0] - 2026-12-17
+
+### What's New
+- Added a guided 4-step installer inside the Vita launcher app for checking hardware, choosing storage, installing boot files, and launching Linux.
+- Added a guided 8-step first-launch setup wizard supporting touch, gamepad, mouse, and USB keyboard input to configure Wi-Fi or wired Ethernet, desktop or command-line mode, storage sizing, swap memory, user accounts, and optional extras.
+- Added direct Alpine Linux 3.25 boot with an animated boot splash screen so your console starts straight into your persistent desktop or command-line environment.
+- Added native stereo audio playback and recording on PS Vita handhelds with built-in speakers, automatic 3.5mm headphone switching, built-in microphone support, desktop volume controls, and physical volume button support.
+- Added PlayStation TV HDMI digital audio output, rear USB Host support for keyboards, mice, touchscreens, gamepads, and storage devices, and built-in wired Ethernet support.
+- Added live battery fuel gauge monitoring on handheld consoles with charge percentage, remaining runtime, voltage, current draw, charging state, and battery and power-controller temperature sensors.
+- Added hardware display sleep on a short Power button press that turns off the OLED or LCD panel and lowers power draw until woken by the Power or PS button, along with automatic low-battery and overheating shutdown protection.
+- Added hardware 8-bit stencil buffer support and expanded desktop OpenGL compatibility including texture readback, automatic mipmaps, display lists, alpha-test discard, and expanded framebuffer support.
+- Added an optional extras manager so you can install or remove the Web Management Portal, GPU utilities, VPN tools, and Quake on demand.
+- Added native SSH access directly inside Alpine Linux using your configured user account.
+
+### What's Changed
+- Upgraded the system environment to Alpine Linux 3.25 and replaced the previous window manager with a lightweight XFCE4 desktop styled in a unified Material Design 3 theme across the launcher, setup wizard, Welcome Guide, CPU Power Profiles, and session power dialog.
+- Replaced custom Wi-Fi and Bluetooth wrappers with standard Linux desktop and terminal tools for managing wireless networks and paired Bluetooth devices directly from the system tray.
+- Configured the system to log directly into your configured user account on boot instead of root.
+- Reassigned the physical Volume buttons to control system audio volume, moving PS Vita 2000 LCD brightness control to holding the PS button while pressing Volume Up or Volume Down.
+- Reduced the boot image and installer package size by removing legacy bundled utilities and moving optional tools into selectable packages.
+- Updated the Vita launcher app and package metadata to v2.0.0.
+
+### What's Fixed
+- Fixed the system clock running too fast at higher CPU speeds so timers, logs, and clocks stay accurate across all CPU frequency profiles.
+- Fixed window titlebars turning into striped bars after exiting 3D applications or waking from sleep.
+- Fixed PlayStation TV 1280x720 HDMI video output alignment so the display renders cleanly without horizontal shearing or offset.
+- Fixed safe rebooting back to VitaOS freezing over SSH or failing to trigger from the desktop power controls.
+- Fixed DNS resolution sometimes starting empty inside Alpine Linux when Wi-Fi connects after boot.
+- Fixed joystick mouse control occasionally failing to activate right after boot or after exiting 3D games.
+- Fixed Bluetooth device scanning crashes and missing OpenGL ES 2.0 symbols that prevented some 3D and Qt6 applications from starting.
+
+## [v2.0.0-BETA-6] - 2026-12-16
+
+### What's New
+- Added PlayStation TV HDMI digital audio output so sound plays cleanly through your television or monitor speakers.
+- Added PlayStation TV USB Host support for wired keyboards, mice, touchscreens, gamepads, and USB storage devices.
+- Added PlayStation TV wired Ethernet support with automatic network startup and status reporting in the first-launch installer.
+- Added physical USB keyboard typing, USB mouse cursor control, and USB touchscreen support inside the first-launch setup wizard.
+- Added a dedicated Power and Session dialog for the bottom-right taskbar power icon with Log Out, Restart to VitaOS, and Power Off buttons.
+
+### What's Changed
+- Expanded the boot splash screen to fill 1280x720 HDMI displays edge-to-edge on PlayStation TV consoles.
+- Updated the Wi-Fi setup step in the first-launch installer to highlight active wired Ethernet connections and allow continuing directly with Cross or Enter.
+- Updated repository documentation, hardware compatibility tables, and contributor guidelines for v2.0.0.
+- Updated the Vita launcher app and package metadata to v2.0.0-BETA-6.
+
+### What's Fixed
+- Fixed PlayStation TV 1280x720 HDMI video output alignment so the screen renders cleanly without horizontal shearing or offset.
+- Fixed console boot messages bleeding over the first-launch installer screen on startup.
+- Fixed the bottom-right desktop taskbar power button failing to respond to clicks on its session action buttons.
+
+### Not Yet Done
+- Final cross-hardware verification across PS Vita 1000, PS Vita 2000, and PlayStation TV before cutting the stable v2.0.0 release.
+
+## [v2.0.0-BETA-5] - 2026-12-16
+
+### What's New
+- Added hardware 8-bit stencil buffer support for 3D games and graphics applications.
+- Added additional 3D and desktop OpenGL compatibility features, including texture readback, automatic mipmap generation, display lists, alpha-test discard, and expanded framebuffer support.
+- Added an optional extras manager so you can install or remove the Web Management Portal, GPU diagnostic utilities, VPN tools, and Quake on demand instead of keeping them in the base boot image.
+- Added automatic in-place upgrade support so existing Beta 4 installations receive the updated desktop apps, power buttons, and bug fixes on first boot.
+
+### What's Changed
+- Reduced the boot image and installer package size by removing legacy bundled utilities and moving optional tools out of the base image.
+- Rebuilt the Welcome Guide and CPU Power Profiles apps to match the Material Design 3 visual style used across the launcher and setup wizard.
+- Wired the desktop application menu Log Out, Restart, and Shut Down buttons directly to session logout, reboot to VitaOS, and full console power-off.
+- Simplified the default desktop layout to Home, Terminal, Files, and On-Screen Keyboard icons, moving Quake into the optional Games bundle and dropping unused legacy media and dialog wrappers.
+- Expanded the boot log saved on the memory card to include networking, Bluetooth, and desktop startup logs for easier troubleshooting.
+- Updated the Vita launcher app and package metadata to v2.0.0-BETA-5.
+
+### What's Fixed
+- Fixed window titlebars turning into striped bars on boot, after waking from sleep, or after exiting 3D games.
+- Fixed physical Volume buttons and desktop volume slider changes not adjusting actual speaker and headphone output volume.
+- Fixed the desktop Bluetooth panel icon failing to appear and the Bluetooth device manager crashing on launch.
+- Fixed Wi-Fi failing to reconnect after logging out of the desktop and starting it again.
+- Fixed the desktop battery indicator occasionally showing 0% with a warning icon or an invalid remaining-time estimate.
+
+### Not Yet Done
+- Dedicated PlayStation TV hardware bring-up, HDMI digital audio, and TV display scaling polish.
+- Preserving stencil buffer contents across mid-frame flushes for complex scenes that exceed a single scene submission.
+- Full cross-hardware testing across PS Vita 1000, PS Vita 2000, and PlayStation TV and updated documentation for the stable v2.0.0 release.
+
+## [v2.0.0-BETA-4] - 2026-12-15
+
+### What's New
+- Added hardware battery fuel gauge monitoring with real percentage, remaining runtime, voltage, current draw, cycle count, and charging state.
+- Added a desktop taskbar battery indicator with live percentage, remaining time tooltip, and charging icon updates on handheld models.
+- Added hardware temperature sensors for the battery pack and power management controller, accessible from standard Linux sensor tools.
+- Added hardware OLED and LCD panel sleep on a short Power button press, turning off the display and PS button LED while lowering CPU, GPU, and audio power draw until woken by the Power or PS button.
+- Added system watchdog support and automatic emergency shutdown protection for critically low battery levels or excessive battery temperatures.
+- Added automatic in-place upgrade support so existing Beta 3 installations receive the battery panel indicator and sensor tools on first boot.
+
+### What's Changed
+- Updated the power daemon to ignore accidental touchscreen and analog stick bumps while asleep and wake cleanly on a short Power or PS button press.
+- Updated the Vita launcher app and package metadata to v2.0.0-BETA-4.
+
+### Not Yet Done
+- Remaining 3D graphics compatibility items including hardware stencil support, alpha-test discard, uncommon desktop OpenGL 1.x features, and the window titlebar striping glitch after exiting 3D apps or waking from sleep.
+- Removing legacy bundled test apps from the boot image and moving optional extras like the Web Management Portal into selectable Alpine packages.
+- Dedicated PlayStation TV hardware bring-up, HDMI audio, and TV display scaling polish.
+
+## [v2.0.0-BETA-3] - 2026-12-15
+
+### What's New
+- Added native on-board audio playback through the PlayStation Vita built-in stereo speakers and 3.5mm headphone jack.
+- Added automatic speaker and headphone switching when plugging or unplugging 3.5mm headphones.
+- Added built-in microphone recording support alongside audio playback.
+- Added desktop audio controls with a taskbar speaker icon, volume slider, mute toggle, mixer window, and on-screen volume popups.
+- Added automatic in-place upgrade support so existing Beta 2 installations receive the audio services and volume controls on first boot.
+
+### What's Changed
+- Reassigned the physical volume buttons to control system audio volume, with on-screen volume indicators on the desktop and direct mixer control in command-line mode.
+- Moved PlayStation Vita 2000 LCD brightness control to holding the PS button while pressing Volume Up or Volume Down, while tapping the PS button continues to toggle the on-screen keyboard.
+- Updated the Vita launcher app and package metadata to v2.0.0-BETA-3.
+
+### What's Fixed
+- Fixed device permission conflicts at boot that could prevent non-root accounts from accessing audio and gamepad hardware cleanly.
+
+### Not Yet Done
+- Hardware battery level telemetry, charging status reporting, and thermal sensors.
+- True deep sleep (suspend-to-RAM) on short Power button press.
+- Remaining 3D graphics compatibility items including hardware stencil support, alpha-test discard, uncommon desktop OpenGL 1.x features, and a post-3D window titlebar visual glitch after exiting Quake.
+- Removing legacy bundled test apps from the boot image and moving optional extras like the Web Management Portal into selectable Alpine packages.
+- Dedicated PlayStation TV hardware bring-up, HDMI audio, and TV display scaling polish.
+
+## [v2.0.0-BETA-2] - 2026-12-14
+
+### What's New
+- Added native system tray controls for Wi-Fi and Bluetooth in the desktop panel so you can scan, connect, and manage networks and paired devices directly from the desktop.
+- Added automatic image space validation during first-time setup to warn you when your selected optional extras will not fit inside the chosen storage image size.
+- Added automatic in-place upgrade support so existing Beta 1 installations update to Alpine Linux 3.25 and the new networking and Bluetooth tools on first boot.
+
+### What's Changed
+- Upgraded the Alpine Linux base system from 3.24 to 3.25.
+- Replaced the custom Wi-Fi and Bluetooth desktop utilities with standard Linux network and Bluetooth managers, while automatically importing saved Wi-Fi networks on boot.
+- Updated the Vita launcher app and package metadata to v2.0.0-BETA-2.
+
+### What's Fixed
+- Fixed the On-Screen Keyboard desktop shortcut failing to open.
+- Fixed the touch keyboard not appearing when using Alpine command-line mode.
+- Fixed window titlebars showing striped bars instead of minimize, maximize, and close buttons.
+- Fixed the application menu scrollbar overlapping category names.
+- Fixed the Desktop Welcome Guide still referencing the previous desktop environment.
+
+### Not Yet Done
+- Native on-board audio for Vita speakers, headphones, microphone, and PlayStation TV HDMI.
+- Hardware battery level telemetry, charging status reporting, and thermal sensors.
+- True deep sleep (suspend-to-RAM) on short Power button press.
+- Remaining 3D graphics compatibility items such as hardware stencil support, alpha-test discard, and uncommon desktop OpenGL 1.x features.
+- Removing legacy bundled test apps from the boot image and moving optional extras like the Web Management Portal into selectable Alpine packages.
+- Dedicated PlayStation TV hardware bring-up, HDMI audio, and TV display scaling polish.
+
+## [v2.0.0-BETA-1] - 2026-12-13
+
+### What's New
+- Added a 4-step Material Design 3 guided installer inside the Vita launcher app for checking hardware, choosing storage, installing boot files, and launching Linux.
+- Added a first-launch graphical setup wizard in Linux that walks through storage setup, desktop or command-line boot mode, Wi-Fi connection, user account creation, and swap configuration.
+- Added direct Alpine Linux boot so the console starts straight into your persistent Alpine desktop or command line instead of landing in the temporary recovery shell.
+- Added a Material Design 3 boot splash screen with live startup status.
+- Added configurable compressed RAM (zRAM) and swapfile setup during installation with recommended defaults and custom sizing options.
+- Moved SSH natively into the Alpine Linux system so remote connections log directly into your configured user account with full package manager and sudo access.
+
+### What's Changed
+- Replaced the IceWM desktop with a lightweight XFCE4 desktop using a custom Material Design 3 theme and improved touch and gamepad navigation.
+- Sped up first-time Alpine setup with single-pass package installation, faster boot image compression, and tuned disk and memory settings for everyday responsiveness.
+- Configured the system to log directly into your regular user account on boot instead of root.
+- Updated the Vita launcher app and package metadata to v2.0.0-BETA-1.
+
+### What's Fixed
+- Fixed the system clock running too fast at higher CPU speeds so timers, logs, and clocks stay accurate across all CPU frequency profiles.
+- Fixed an issue where exiting Quake could leave joystick mouse control unresponsive, and restored twin-stick controls when running as a regular user.
+- Fixed joystick mouse control occasionally failing to activate right after boot.
+- Fixed safe rebooting back to VitaOS freezing over SSH or failing to launch from the desktop shortcut.
+- Fixed DNS resolution sometimes starting empty inside Alpine Linux when Wi-Fi connects after boot.
+- Fixed a crash in the Bluetooth manager when scanning for nearby devices.
+- Fixed missing OpenGL ES 2.0 symbols and library loading order that prevented some Qt6 and 3D applications from starting.
+- Fixed desktop icon rendering, application menu sizing, and window titlebar buttons under non-root accounts.
+
+### Not Yet Done
+- Native on-board audio for Vita speakers, headphones, microphone, and PlayStation TV HDMI.
+- Hardware battery level telemetry, charging status reporting, and thermal sensors.
+- True deep sleep (suspend-to-RAM) on short Power button press.
+- Replacing remaining custom Wi-Fi and Bluetooth utilities with standard upstream Linux desktop tools.
+- Remaining 3D GPU compatibility items such as hardware stencil support, alpha-test discard, and uncommon desktop OpenGL 1.x features.
+- Removing legacy bundled test apps from the boot image and moving optional extras like the Web Management Portal into selectable Alpine packages.
+
 ## [v1.8.0] - 2026-12-07
 
 ### What's New

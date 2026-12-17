@@ -1,0 +1,421 @@
+#!/bin/sh
+# vita-alpine-services: Hand off Wi-Fi (NetworkManager) and Bluetooth (BlueZ)
+# from the Buildroot initramfs into the mounted Alpine Linux container.
+
+ACTION="${1:-}"
+TARGET="${2:-/mnt/alpine}"
+
+has_root_proc() {
+    _hr_root="$1"
+    _hr_name="$2"
+    for _p in $(pidof "$_hr_name" 2>/dev/null); do
+        if [ "$(readlink "/proc/${_p}/root" 2>/dev/null)" = "$_hr_root" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+kill_root_proc() {
+    _kr_root="$1"
+    _kr_name="$2"
+    _kr_found=0
+    for _p in $(pidof "$_kr_name" 2>/dev/null); do
+        if [ "$(readlink "/proc/${_p}/root" 2>/dev/null)" = "$_kr_root" ]; then
+            kill -15 "$_p" 2>/dev/null || true
+            _kr_found=1
+        fi
+    done
+    [ "$_kr_found" -eq 0 ] && return 0
+    _kr_w=0
+    while [ "$_kr_w" -lt 15 ]; do
+        has_root_proc "$_kr_root" "$_kr_name" || return 0
+        usleep 100000 2>/dev/null || sleep 1
+        _kr_w=$((_kr_w + 1))
+    done
+    for _p in $(pidof "$_kr_name" 2>/dev/null); do
+        if [ "$(readlink "/proc/${_p}/root" 2>/dev/null)" = "$_kr_root" ]; then
+            kill -9 "$_p" 2>/dev/null || true
+        fi
+    done
+    return 0
+}
+
+make_uuid() {
+    if [ -r /proc/sys/kernel/random/uuid ]; then
+        cat /proc/sys/kernel/random/uuid 2>/dev/null
+        return 0
+    fi
+    _h=$(printf '%s' "$1" | md5sum | awk '{print $1}')
+    printf '%s-%s-4%s-8%s-%s\n' \
+        "$(printf '%s' "$_h" | cut -c1-8)" \
+        "$(printf '%s' "$_h" | cut -c9-12)" \
+        "$(printf '%s' "$_h" | cut -c14-16)" \
+        "$(printf '%s' "$_h" | cut -c18-20)" \
+        "$(printf '%s' "$_h" | cut -c21-32)"
+}
+
+import_wpa_to_nm() {
+    _nm_dir="${TARGET}/etc/NetworkManager/system-connections"
+    mkdir -p "${_nm_dir}"
+    chmod 0700 "${_nm_dir}" 2>/dev/null || true
+
+    for wconf in /mnt/ux0/linux/wpa_supplicant.conf /mnt/ux0/wpa_supplicant.conf /mnt/ur0/linux/wpa_supplicant.conf /mnt/ur0/wpa_supplicant.conf /etc/wpa_supplicant.conf; do
+        [ -f "$wconf" ] || continue
+        grep -q "network=" "$wconf" 2>/dev/null || continue
+        grep -Eq "YourWiFiNetworkName|YourWiFiSSID|YourNetworkName" "$wconf" 2>/dev/null && continue
+
+        # Parse simple network={ ssid="..." psk="..." } blocks
+        awk '
+            /network[[:space:]]*=/ { in_blk=1; ssid=""; psk=""; key_mgmt=""; next }
+            in_blk && /\}/ {
+                if (ssid != "") printf "%s\t%s\t%s\n", ssid, psk, key_mgmt
+                in_blk=0; next
+            }
+            in_blk {
+                gsub(/\r/, "", $0)
+                if ($0 ~ /^[[:space:]]*ssid=/) {
+                    v=$0; sub(/^[[:space:]]*ssid=[[:space:]]*/, "", v); sub(/[[:space:]]*$/, "", v); gsub(/^"|"$/, "", v); ssid=v
+                } else if ($0 ~ /^[[:space:]]*psk=/) {
+                    v=$0; sub(/^[[:space:]]*psk=[[:space:]]*/, "", v); sub(/[[:space:]]*$/, "", v); gsub(/^"|"$/, "", v); psk=v
+                } else if ($0 ~ /^[[:space:]]*key_mgmt=/) {
+                    v=$0; sub(/^[[:space:]]*key_mgmt=[[:space:]]*/, "", v); sub(/[[:space:]]*$/, "", v); key_mgmt=v
+                }
+            }
+        ' "$wconf" | while IFS='	' read -r _ssid _psk _km; do
+            [ -n "$_ssid" ] || continue
+            case "$_ssid" in
+                YourWiFiNetworkName|YourWiFiSSID|YourNetworkName) continue ;;
+            esac
+            if grep -qsF "ssid=${_ssid}" "${_nm_dir}/"*.nmconnection 2>/dev/null; then
+                continue
+            fi
+
+            _safe=$(printf '%s' "$_ssid" | tr -c 'A-Za-z0-9._-' '_' | sed 's/^_//;s/_$//')
+            [ -z "$_safe" ] && _safe="vita-wifi"
+            _conn="${_nm_dir}/${_safe}.nmconnection"
+            _uuid=$(make_uuid "$_ssid")
+
+            {
+                printf '[connection]\n'
+                printf 'id=%s\n' "$_ssid"
+                printf 'uuid=%s\n' "$_uuid"
+                printf 'type=wifi\n'
+                printf 'autoconnect=true\n'
+                printf 'autoconnect-priority=10\n'
+                printf 'permissions=\n\n'
+                printf '[wifi]\n'
+                printf 'mode=infrastructure\n'
+                printf 'ssid=%s\n\n' "$_ssid"
+                if [ -n "$_psk" ] && [ "$_km" != "NONE" ]; then
+                    printf '[wifi-security]\n'
+                    printf 'key-mgmt=wpa-psk\n'
+                    printf 'psk=%s\n\n' "$_psk"
+                fi
+                printf '[ipv4]\n'
+                printf 'method=auto\n\n'
+                printf '[ipv6]\n'
+                printf 'method=auto\n'
+            } > "$_conn"
+            chown 0:0 "$_conn" 2>/dev/null || true
+            chmod 0600 "$_conn" 2>/dev/null || true
+        done
+    done
+}
+
+start_services() {
+    [ -d "${TARGET}/etc" ] || return 0
+
+    HAS_NM=0
+    HAS_BT=0
+    BT_BIN=""
+
+    if [ -x "${TARGET}/usr/sbin/NetworkManager" ]; then
+        for _wp in "${TARGET}"/usr/lib/NetworkManager/*/libnm-device-plugin-wifi.so; do
+            if [ -f "$_wp" ]; then
+                HAS_NM=1
+                break
+            fi
+        done
+    fi
+    if [ -x "${TARGET}/usr/libexec/bluetooth/bluetoothd" ]; then
+        HAS_BT=1
+        BT_BIN="/usr/libexec/bluetooth/bluetoothd"
+    elif [ -x "${TARGET}/usr/lib/bluetooth/bluetoothd" ]; then
+        HAS_BT=1
+        BT_BIN="/usr/lib/bluetooth/bluetoothd"
+    fi
+
+    if [ "$HAS_NM" -eq 0 ] && [ "$HAS_BT" -eq 0 ]; then
+        return 0
+    fi
+
+    if [ "$HAS_NM" -eq 1 ]; then
+        mkdir -p "${TARGET}/etc/NetworkManager/conf.d" "${TARGET}/etc/NetworkManager/system-connections" "${TARGET}/var/lib/NetworkManager"
+        chmod 0700 "${TARGET}/etc/NetworkManager/system-connections" 2>/dev/null || true
+        cat << 'NM_EOF' > "${TARGET}/etc/NetworkManager/conf.d/10-linuxonvita.conf"
+[main]
+plugins=keyfile
+auth-polkit=false
+dhcp=internal
+dns=default
+
+[ifupdown]
+managed=true
+
+[keyfile]
+unmanaged-devices=none
+
+[connection]
+wifi.powersave=2
+
+[device]
+wifi.backend=wpa_supplicant
+wifi.scan-rand-mac-address=no
+managed=true
+NM_EOF
+        import_wpa_to_nm
+    fi
+
+    mkdir -p "${TARGET}/etc/dbus-1/system.d"
+    cat << 'DBUS_EOF' > "${TARGET}/etc/dbus-1/system.d/90-linuxonvita-nm-bt.conf"
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <policy group="wheel">
+    <allow send_destination="org.freedesktop.NetworkManager"/>
+    <allow send_destination="org.bluez"/>
+    <allow send_destination="org.blueman.Mechanism"/>
+    <allow send_interface="org.bluez.Agent1"/>
+    <allow send_interface="org.bluez.Profile1"/>
+    <allow send_interface="org.bluez.GattCharacteristic1"/>
+    <allow send_interface="org.bluez.GattDescriptor1"/>
+    <allow send_interface="org.freedesktop.DBus.ObjectManager"/>
+    <allow send_interface="org.freedesktop.DBus.Properties"/>
+    <allow receive_sender="org.bluez"/>
+  </policy>
+  <policy group="plugdev">
+    <allow send_destination="org.freedesktop.NetworkManager"/>
+    <allow send_destination="org.bluez"/>
+    <allow send_destination="org.blueman.Mechanism"/>
+    <allow send_interface="org.bluez.Agent1"/>
+    <allow send_interface="org.bluez.Profile1"/>
+    <allow send_interface="org.bluez.GattCharacteristic1"/>
+    <allow send_interface="org.bluez.GattDescriptor1"/>
+    <allow send_interface="org.freedesktop.DBus.ObjectManager"/>
+    <allow send_interface="org.freedesktop.DBus.Properties"/>
+    <allow receive_sender="org.bluez"/>
+  </policy>
+  <policy group="netdev">
+    <allow send_destination="org.freedesktop.NetworkManager"/>
+    <allow send_destination="org.bluez"/>
+    <allow send_destination="org.blueman.Mechanism"/>
+    <allow send_interface="org.bluez.Agent1"/>
+    <allow send_interface="org.bluez.Profile1"/>
+    <allow send_interface="org.bluez.GattCharacteristic1"/>
+    <allow send_interface="org.bluez.GattDescriptor1"/>
+    <allow send_interface="org.freedesktop.DBus.ObjectManager"/>
+    <allow send_interface="org.freedesktop.DBus.Properties"/>
+    <allow receive_sender="org.bluez"/>
+  </policy>
+</busconfig>
+DBUS_EOF
+
+    if [ -f "${TARGET}/etc/passwd" ] && [ -f "${TARGET}/etc/group" ]; then
+        awk -F: '$3 >= 1000 && $3 < 65000 && $1 != "nobody" {print $1}' "${TARGET}/etc/passwd" 2>/dev/null | while read -r _u; do
+            for _g in plugdev netdev video input audio; do
+                if grep -q "^${_g}:" "${TARGET}/etc/group" 2>/dev/null; then
+                    chroot "${TARGET}" addgroup "$_u" "$_g" >/dev/null 2>&1 || true
+                fi
+            done
+        done
+    fi
+
+    if [ "$HAS_BT" -eq 1 ]; then
+        mkdir -p "${TARGET}/etc/bluetooth" "${TARGET}/var/lib/bluetooth"
+        [ -f /etc/bluetooth/main.conf ] && cp -f /etc/bluetooth/main.conf "${TARGET}/etc/bluetooth/main.conf" 2>/dev/null || true
+        [ -f /etc/bluetooth/input.conf ] && cp -f /etc/bluetooth/input.conf "${TARGET}/etc/bluetooth/input.conf" 2>/dev/null || true
+    fi
+
+    if [ "$HAS_NM" -eq 1 ]; then
+        touch /var/run/alpine-nm-active
+        /etc/init.d/S45wifi stop >/dev/null 2>&1 || true
+        kill_root_proc "/" wpa_supplicant
+        kill_root_proc "/" udhcpc
+        umount "${TARGET}/run/wpa_supplicant" 2>/dev/null || true
+        umount "${TARGET}/var/run/wpa_supplicant" 2>/dev/null || true
+    fi
+    if [ "$HAS_BT" -eq 1 ]; then
+        touch /var/run/alpine-bt-active
+        /etc/init.d/S40bluetoothd stop >/dev/null 2>&1 || true
+        kill_root_proc "/" bluetoothd
+    fi
+
+    for rfk in /sys/class/rfkill/rfkill*; do
+        [ -f "$rfk/soft" ] && echo 0 > "$rfk/soft" 2>/dev/null || true
+    done
+    for _if in mlan0 wlan0; do
+        [ -d "/sys/class/net/${_if}" ] && ip link set "$_if" up 2>/dev/null || true
+    done
+
+    mkdir -p "${TARGET}/run/dbus" "${TARGET}/run/NetworkManager" "${TARGET}/run/wpa_supplicant"
+    chroot "${TARGET}" dbus-uuidgen --ensure 2>/dev/null || true
+
+    if ! has_root_proc "${TARGET}" dbus-daemon; then
+        rm -f "${TARGET}/run/dbus/pid" "${TARGET}/run/dbus/system_bus_socket" 2>/dev/null || true
+        chroot "${TARGET}" /usr/bin/dbus-daemon --system --fork >/dev/null 2>&1 || true
+        _w=0
+        while [ "$_w" -lt 20 ]; do
+            [ -S "${TARGET}/run/dbus/system_bus_socket" ] && break
+            usleep 100000 2>/dev/null || sleep 1
+            _w=$((_w + 1))
+        done
+    fi
+
+    for _p in $(pidof udevd 2>/dev/null); do
+        if [ "$(readlink "/proc/${_p}/root" 2>/dev/null)" = "/" ]; then
+            kill "${_p}" 2>/dev/null || true
+        fi
+    done
+
+    if [ -x "${TARGET}/sbin/udevd" ]; then
+        mkdir -p "${TARGET}/run/udev"
+        _c_udev=0
+        for _p in $(pidof udevd 2>/dev/null); do
+            if [ "$(readlink "/proc/${_p}/root" 2>/dev/null)" = "${TARGET}" ]; then
+                _c_udev=1
+                break
+            fi
+        done
+        if [ "$_c_udev" -eq 0 ]; then
+            chroot "${TARGET}" /sbin/udevd --daemon 2>/dev/null || true
+        fi
+        chroot "${TARGET}" /bin/udevadm trigger --subsystem-match=input --action=add >/dev/null 2>&1 || true
+        chroot "${TARGET}" /bin/udevadm trigger --subsystem-match=net --action=add >/dev/null 2>&1 || true
+        chroot "${TARGET}" /bin/udevadm trigger --subsystem-match=bluetooth --action=add >/dev/null 2>&1 || true
+        chroot "${TARGET}" /bin/udevadm trigger --subsystem-match=sound --action=add >/dev/null 2>&1 || true
+        chroot "${TARGET}" /bin/udevadm trigger --subsystem-match=misc --action=add >/dev/null 2>&1 || true
+        chroot "${TARGET}" /bin/udevadm settle --timeout=3 >/dev/null 2>&1 || true
+        chmod 0666 /dev/snd/* /dev/input/event* /dev/dri/* /dev/fb0 /dev/rfkill 2>/dev/null || true
+    fi
+
+    if [ "$HAS_NM" -eq 1 ]; then
+        if ! has_root_proc "${TARGET}" wpa_supplicant; then
+            rm -rf "${TARGET}/run/wpa_supplicant/"* 2>/dev/null || true
+            if [ -x "${TARGET}/sbin/wpa_supplicant" ]; then
+                chroot "${TARGET}" /sbin/wpa_supplicant -B -u -s -O /run/wpa_supplicant >/dev/null 2>&1 || true
+            elif [ -x "${TARGET}/usr/sbin/wpa_supplicant" ]; then
+                chroot "${TARGET}" /usr/sbin/wpa_supplicant -B -u -s -O /run/wpa_supplicant >/dev/null 2>&1 || true
+            fi
+            _ws=0
+            while [ "$_ws" -lt 20 ]; do
+                if chroot "${TARGET}" dbus-send --system --dest=org.freedesktop.DBus --type=method_call --print-reply /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:fi.w1.wpa_supplicant1 2>/dev/null | grep -q "boolean true"; then
+                    break
+                fi
+                usleep 100000 2>/dev/null || sleep 1
+                _ws=$((_ws + 1))
+            done
+        fi
+        if ! has_root_proc "${TARGET}" NetworkManager; then
+            rm -f "${TARGET}/run/NetworkManager/NetworkManager.pid" 2>/dev/null || true
+            chroot "${TARGET}" /bin/sh -c '/usr/sbin/NetworkManager --no-daemon >/tmp/nm.log 2>&1 &'
+        fi
+        (
+            _n=0
+            while [ "$_n" -lt 16 ]; do
+                if chroot "${TARGET}" /usr/bin/nmcli general status >/dev/null 2>&1; then
+                    chroot "${TARGET}" /usr/bin/nmcli radio wifi on >/dev/null 2>&1 || true
+                    for _if in mlan0 wlan0; do
+                        if [ -d "/sys/class/net/${_if}" ]; then
+                            chroot "${TARGET}" /usr/bin/nmcli device set "$_if" managed yes >/dev/null 2>&1 || true
+                        fi
+                    done
+                    sleep 1
+                    _nm_st=$(chroot "${TARGET}" /usr/bin/nmcli -t -f STATE general 2>/dev/null || true)
+                    if [ "$_nm_st" != "connected" ]; then
+                        for _if in mlan0 wlan0; do
+                            if [ -d "/sys/class/net/${_if}" ]; then
+                                chroot "${TARGET}" /usr/bin/nmcli device connect "$_if" >/dev/null 2>&1 || true
+                            fi
+                        done
+                    fi
+                    break
+                fi
+                usleep 500000 2>/dev/null || sleep 1
+                _n=$((_n + 1))
+            done
+        ) &
+    fi
+
+    if [ "$HAS_BT" -eq 1 ]; then
+        mkdir -p "${TARGET}/run/bluetooth" "${TARGET}/var/lib/bluetooth"
+        if ! has_root_proc "${TARGET}" bluetoothd; then
+            chroot "${TARGET}" /bin/sh -c "${BT_BIN} -n -f /etc/bluetooth/main.conf -C -E >/tmp/bluetoothd.log 2>&1 &"
+        fi
+        _bt_w=0
+        while [ "$_bt_w" -lt 30 ]; do
+            if chroot "${TARGET}" dbus-send --system --dest=org.freedesktop.DBus --type=method_call --print-reply /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:org.bluez 2>/dev/null | grep -q "boolean true"; then
+                break
+            fi
+            usleep 100000 2>/dev/null || sleep 1
+            _bt_w=$((_bt_w + 1))
+        done
+        (
+            _b=0
+            while [ "$_b" -lt 12 ]; do
+                if [ -d /sys/class/bluetooth/hci0 ]; then
+                    usleep 300000 2>/dev/null || sleep 1
+                    command -v hciconfig >/dev/null 2>&1 && hciconfig hci0 up >/dev/null 2>&1 || true
+                    chroot "${TARGET}" /usr/bin/bluetoothctl power on >/dev/null 2>&1 || true
+                    chroot "${TARGET}" /usr/bin/bluetoothctl pairable on >/dev/null 2>&1 || true
+                    chroot "${TARGET}" /usr/bin/bluetoothctl discoverable on >/dev/null 2>&1 || true
+                    break
+                fi
+                usleep 500000 2>/dev/null || sleep 1
+                _b=$((_b + 1))
+            done
+        ) &
+    fi
+
+    if [ -x "${TARGET}/usr/bin/vita-webui-server" ] && ! pidof vita-webui-server >/dev/null 2>&1; then
+        _wu_auto=0
+        _wu_port=8080
+        _wu_doc="/mnt/ux0"
+        for _wcfg in /mnt/ux0/linux/webui.conf "${TARGET}/etc/vita-webui.conf"; do
+            if [ -f "$_wcfg" ]; then
+                grep -Eq '^AUTOSTART=1' "$_wcfg" 2>/dev/null && _wu_auto=1
+                _p=$(grep -E '^PORT=' "$_wcfg" 2>/dev/null | tail -n1 | cut -d= -f2 || true)
+                [ -n "$_p" ] && _wu_port="$_p"
+                _d=$(grep -E '^DOCROOT=' "$_wcfg" 2>/dev/null | tail -n1 | cut -d= -f2 || true)
+                [ -n "$_d" ] && _wu_doc="$_d"
+            fi
+        done
+        if [ "$_wu_auto" -eq 1 ]; then
+            chroot "${TARGET}" /bin/sh -c "/usr/bin/vita-webui-server -p ${_wu_port} -d ${_wu_doc} -daemon >/tmp/vita-webui.log 2>&1 &"
+        fi
+    fi
+}
+
+stop_services() {
+    kill_root_proc "${TARGET}" NetworkManager
+    kill_root_proc "${TARGET}" bluetoothd
+    kill_root_proc "${TARGET}" wpa_supplicant
+    kill_root_proc "${TARGET}" dbus-daemon
+    rm -f /var/run/alpine-nm-active /var/run/alpine-bt-active \
+        "${TARGET}/run/dbus/pid" "${TARGET}/run/dbus/system_bus_socket" \
+        "${TARGET}/run/NetworkManager/NetworkManager.pid" 2>/dev/null || true
+    rm -rf "${TARGET}/run/wpa_supplicant/"* 2>/dev/null || true
+}
+
+case "$ACTION" in
+    start)
+        start_services
+        ;;
+    stop)
+        stop_services
+        ;;
+    *)
+        echo "Usage: $0 {start|stop} [target_dir]" >&2
+        exit 1
+        ;;
+esac

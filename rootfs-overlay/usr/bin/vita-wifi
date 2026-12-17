@@ -15,6 +15,29 @@
 set -e
 export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
+get_ssh_user() {
+    local u=""
+    for bconf in /mnt/ux0/linux/boot.conf /mnt/ur0/linux/boot.conf; do
+        if [ -f "$bconf" ]; then
+            u=$(sed -n 's/^DEFAULT_USER=//p' "$bconf" | head -n1 || true)
+            if [ -n "$u" ]; then
+                echo "$u"
+                return 0
+            fi
+        fi
+    done
+    echo "vita"
+}
+
+sync_dns() {
+    if ! grep -qs '^nameserver[[:space:]]' /etc/resolv.conf 2>/dev/null; then
+        printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' >> /etc/resolv.conf 2>/dev/null || true
+    fi
+    if [ -d /mnt/alpine/etc ] && grep -qs '^nameserver[[:space:]]' /etc/resolv.conf 2>/dev/null; then
+        cat /etc/resolv.conf > /mnt/alpine/etc/resolv.conf 2>/dev/null || true
+    fi
+}
+
 # ANSI Colors (disabled if not a tty)
 if [ -t 1 ]; then
     C_RESET="\033[0m"
@@ -336,19 +359,15 @@ EOF
         done
 
         if [ -n "$ip" ]; then
+            sync_dns
+            local ssh_user
+            ssh_user=$(get_ssh_user)
             echo ""
             echo "=================================================="
             echo -e "${C_GREEN}${C_BOLD}  Wi-Fi Connected Successfully!${C_RESET}"
             echo -e "  Network:     ${C_CYAN}${target_ssid}${C_RESET}"
             echo -e "  IP Address:  ${C_GREEN}${ip}${C_RESET}"
-            echo -e "  SSH Ready:   ${C_BOLD}ssh root@${ip}${C_RESET}"
-            if ! pidof sshd >/dev/null 2>&1; then
-                if [ -x /etc/init.d/S50sshd ]; then
-                    /etc/init.d/S50sshd start >/dev/null 2>&1 || true
-                elif [ -x /usr/sbin/sshd ]; then
-                    /usr/sbin/sshd 2>/dev/null || true
-                fi
-            fi
+            echo -e "  SSH Ready:   ${C_BOLD}ssh ${ssh_user}@${ip}${C_RESET}"
             return 0
         else
             echo -e "${C_YELLOW}[!] Associated with '${target_ssid}', waiting for DHCP lease in background.${C_RESET}"
@@ -433,7 +452,9 @@ cmd_status() {
     echo " IP Address:  ${ip:-None (Not assigned)}"
     echo " MAC Address: ${mac:-Unknown}"
     if [ -n "$ip" ]; then
-        echo -e " SSH Ready:   ${C_BOLD}ssh root@${ip}${C_RESET}"
+        local ssh_user
+        ssh_user=$(get_ssh_user)
+        echo -e " SSH Ready:   ${C_BOLD}ssh ${ssh_user}@${ip}${C_RESET}"
     fi
     echo "=================================================="
 }
@@ -491,8 +512,11 @@ cmd_dhcp() {
     done
     [ -x /usr/bin/vita-wifi-daemon ] && /usr/bin/vita-wifi-daemon start >/dev/null 2>&1 || true
     if [ -n "$ip" ]; then
+        sync_dns
+        local ssh_user
+        ssh_user=$(get_ssh_user)
         echo -e "${C_GREEN}[OK] Assigned IP Address: ${ip}${C_RESET}"
-        echo -e "     SSH Ready: ${C_BOLD}ssh root@${ip}${C_RESET}"
+        echo -e "     SSH Ready: ${C_BOLD}ssh ${ssh_user}@${ip}${C_RESET}"
         return 0
     else
         echo -e "${C_YELLOW}[!] Still waiting for DHCP response on $iface.${C_RESET}"
@@ -539,9 +563,6 @@ cmd_status_gui() {
 }
 
 cmd_gui() {
-    if [ -n "$DISPLAY" ] && [ -x /usr/bin/vita-wifi-gui ]; then
-        exec /usr/bin/vita-wifi-gui
-    fi
     if [ -z "$DISPLAY" ] || ! command -v yad >/dev/null 2>&1; then
         cmd_menu
         return $?
@@ -726,10 +747,13 @@ EOF
                 local new_ip=""
                 new_ip=$(ip -4 addr show "$iface" 2>/dev/null | grep -o 'inet [0-9.]*' | cut -d' ' -f2 || true)
                 if [ -n "$new_ip" ]; then
+                    sync_dns
+                    local ssh_user
+                    ssh_user=$(get_ssh_user)
                     yad --info --title="Wi-Fi Connected" \
                         --window-icon="network-wireless" \
                         --width=380 --center \
-                        --text="<b>Successfully connected to ${sel_ssid}!</b>\n\nIP Address: <b>${new_ip}</b>\nSSH Access: <code>ssh root@${new_ip}</code>" \
+                        --text="<b>Successfully connected to ${sel_ssid}!</b>\n\nIP Address: <b>${new_ip}</b>\nSSH Access: <code>ssh ${ssh_user}@${new_ip}</code>" \
                         --button="OK:0" || true
                 else
                     yad --error --title="Connection Incomplete" \

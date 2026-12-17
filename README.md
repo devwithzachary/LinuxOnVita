@@ -6,240 +6,151 @@
 [![Discord](https://img.shields.io/badge/Discord-Join%20Community-5865F2.svg?logo=discord&logoColor=white)](https://discord.gg/QdT9yCrKmV)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 
-A complete distribution, automated build environment, and handheld userland for running **Linux 6.12** on hacked PlayStation Vita consoles ([HENlo](https://vita.hacks.guide/using-henlo) / HENkaku / Ensō 3.60 & 3.65).
+A complete distribution, automated build environment, and userland for running **Linux 6.12** and **Alpine Linux 3.25** on hacked PlayStation Vita consoles (PS Vita 1000 OLED, PS Vita 2000 Slim LCD, and PlayStation TV VTE-1000) running [HENlo](https://vita.hacks.guide/using-henlo) / HENkaku / Enso 3.60 or 3.65.
 
-While original proof-of-concept projects proved that modern Linux can boot on the PS Vita SoC, they required specialized developer equipment such as soldered UART serial cables. LinuxOnVita bridges the gap into a **fully standalone, interactive handheld Linux device** with out-of-the-box touch typing, physical gamepad navigation, automated on-device Wi-Fi, memory-safe ZRAM swap, full package management (`apk`), and native framebuffer gaming.
-
-<div align="center">
-  <img src="screenshot5.png" alt="Lightweight IceWM Graphical Desktop and Handheld Welcome Guide" width="85%" /><br />
-  <sub><b>Lightweight IceWM Graphical Desktop & Handheld Welcome Guide (<code>alpine-desktop</code>)</b></sub>
-  <br /><br />
-  <table>
-    <tr>
-      <td width="50%" align="center">
-        <img src="screenshot.png" alt="Interactive Welcome Screen & On-Screen Touch Keyboard" /><br />
-        <sub><b>Interactive Welcome Screen & Touch Keyboard</b></sub>
-      </td>
-      <td width="50%" align="center">
-        <img src="screenshot2.png" alt="Native Framebuffer DOOM Running Full Screen (960x544)" /><br />
-        <sub><b>Native Framebuffer DOOM (Full Screen 960x544)</b></sub>
-      </td>
-    </tr>
-    <tr>
-      <td width="50%" align="center">
-        <img src="screenshot3.png" alt="Fastfetch Running inside Alpine Linux Chroot" /><br />
-        <sub><b>Fastfetch & Package Management in Alpine Linux</b></sub>
-      </td>
-      <td width="50%" align="center">
-        <img src="screenshot4.png" alt="Interactive On-Device Wi-Fi Setup (vita-wifi)" /><br />
-        <sub><b>Interactive On-Device Wi-Fi Manager (<code>vita-wifi</code>)</b></sub>
-      </td>
-    </tr>
-  </table>
-</div>
+LinuxOnVita turns your console into a **standalone, interactive handheld or TV Linux system** with a Material Design 3 launcher and first-launch setup wizard, hardware 2D/3D PowerVR SGX543MP4+ GPU acceleration, native stereo audio, live battery fuel gauge and thermal telemetry, OLED/LCD hardware sleep, standard Linux networking and Bluetooth tools, and full `apk` package management.
 
 ---
 
-## 📚 Documentation & Roadmap
+## Documentation & Roadmap
 
 > [!TIP]
-> * Looking for the comprehensive user manual? Check out the **[Complete User Guide](USER_GUIDE.md)** for detailed walkthroughs on every built-in utility (`vita-wifi`, `vita-bluetooth`, `vita-webui`, `vita-brightness`, `vita-swap`, `vita-doom`, `alpine-desktop`), on-screen touch typing, physical gamepad controls, remote SSH access, and package management.
-> * Want to see what is coming next? Check out the **[Project Roadmap](ROADMAP.md)** for upcoming release plans from v1.4.0 through v1.8.0 and beyond.
+> * Looking for the complete manual? Read the **[Complete User Guide](USER_GUIDE.md)** for walkthroughs on installation, the guided first-launch setup wizard, XFCE4 Desktop and Alpine CLI modes, gamepad and USB controls, audio, battery and sleep, `vita-extras`, and troubleshooting.
+> * Want to see upcoming milestones? Check out the **[Project Roadmap](ROADMAP.md)** for `v2.0.0` through `v2.4.0`.
 
 ---
 
-## ✨ Features
+## Features
 
-- **Hardware 2D Graphics & Video Acceleration (`vita-gpu`):** Kernel DRM/KMS display and PowerVR SGX543MP4+ 2D acceleration across PS Vita 1000, PS Vita 2000, and PlayStation TV, paired with a custom Xorg EXA 2D and XVideo driver in `alpine-desktop`, an interactive CPU-vs-GPU benchmark utility, and a bundled H.264 Big Buck Bunny test clip.
-- **Web-Based Management Portal & Wireless File Transfer (`vita-webui`):** Zero-dependency native HTTP server listening on port 8080 (`http://vita.local:8080` or `http://<VITA_IP>:8080`) featuring live telemetry dashboards (CPU, RAM, storage, Wi-Fi), drag-and-drop file transfers directly to `/mnt/ux0/` with storage protection auto-elevation, an in-browser web terminal, and hardware controls.
-- **Handheld Control Center TUI (`vita-config` / `config`):** Unified, interactive handheld configuration console (inspired by `raspi-config`) with live dashboard telemetry (Hardware Model, CPU Profile, Wi-Fi, Bluetooth, Storage, Display) and submenus for networking, bluetooth, model-aware display backlight, CPU profiles, storage safety, and desktop preferences.
-- **Bluetooth Subsystem & Peripheral Manager (`vita-bluetooth`):** Marvell 88W8787 combo Bluetooth driver enablement (`CONFIG_BT_MRVL_SDIO=y`) with BlueZ 5 daemon, automatic discovery, one-touch peripheral pairing (keyboards, mice, gamepads, audio), and desktop GUI integration.
-- **Interactive First-Boot Setup Wizard (`vita-setup`):** Automated guided onboarding wizard on first boot for Wi-Fi scanning, storage protection mode selection, ZRAM memory optimization, permanent Alpine container creation, desktop autostart, and PS Button LED configuration.
-- **Display Sleep, Auto-Dimming & Power Management (`vita-powerd`):** OLED and LCD burn-in protection daemon with 3-minute dimming, 5-minute display blanking / sleep (keeping background tasks running), and Power button sleep / graceful shutdown integration.
-- **Hardware Power & Dynamic CPU Frequency Scaling (`vita-cpu` / `vita-power`):** Dynamic clock frequency control across 111, 166, 222, 333, and 444 MHz operating points via native kernel driver (`vita-cpufreq`), standard cpufreq governors, CLI utility, native C + X11 GUI (`vita-cpu-gui`), and an IceWM desktop taskbar widget.
-- **PlayStation Button Blue LED Control (`vita-led`):** Native hardware LED control supporting heartbeat pulse, storage/disk I/O activity, solid glow, or low-distraction disabled mode.
-- **Sony Memory Card Independence:** Boot Linux directly from SD2Vita (`ux0:`) or internal eMMC storage (`ur0:`) without requiring a proprietary Sony memory card, powered by in-memory kernel pre-staging.
-- **Touchscreen Graphical Bootstrapper & In-App Update Checker (`LinuxOnVita.vpk`):** Modern touch-driven handheld UI with double-buffered tear-free rendering at 60 FPS, smart partition recommendation badges (`ux0:` SD2Vita, `ur0:` internal eMMC), modal progress dialogs, a full-screen graphical boot log viewer, and built-in GitHub release update checking with one-click download directly to `ux0:data/LinuxOnVita.vpk` via `libcurl`.
-- **Virtual Network Tunnels & Mesh VPNs (`CONFIG_TUN` & WireGuard):** Built-in kernel support for TUN devices and WireGuard, enabling Tailscale, ZeroTier, and secure overlay networks, plus the native `vita-tun` management tool.
-- **Built-in Touch Keyboard (`fbkeyboard`):** Type directly on the console screen with an on-framebuffer virtual keyboard featuring dual ABC / ?123 layouts, Caps Lock double-tap, long-press key repeat, hardware PS button visibility toggle, and damage auto-healing.
-- **Physical Gamepad Navigation (`vita-input-mapper`):** Complete console shell and desktop navigation with D-Pad, face buttons, Select mapped to Escape (`KEY_ESC`), Start mapped to Enter/Super, Volume buttons for backlight stepping, and shoulder triggers synthesized through `/dev/uinput`.
-- **Fixed Controller Logic:** Corrected inverted button mask issues and initialized analog sticks via Syscon for smooth twin-stick controls in games and terminal navigation.
-- **Full Display Brightness:** Patched baremetal bootloaders to initialize displays at 100% brightness on both OLED and LCD models, plus runtime backlight adjustment on PS Vita 2000 via `vita-brightness`.
-- **Interactive Wi-Fi Manager, Native X11 GUI & System Tray Applet (`vita-wifi`):** Scan, connect, and switch wireless networks directly on the console with an ASCII signal table, instant-render native C + X11 GUI (`vita-wifi-gui`), and an IceWM system tray applet (`vita-wifi-widget`) with real-time signal strength indicators and an automatic background reconnection daemon (`vita-wifi-daemon`). Saves credentials permanently while respecting read-only storage safety.
-- **Fast Boot & OpenSSH:** Boots straight into the Linux terminal. Wi-Fi connects automatically with OpenSSH and mDNS (`vita.local`), ready in ~12 seconds.
-- **Alpine Linux Chroot (`alpine-chroot`):** Run an isolated, persistent Alpine Linux userland on storage with full `apk add` package management and automated space pre-allocation checks.
-- **Turnkey Graphical Desktop & Autostart (`alpine-desktop`, `vita-autostart`):** Run an ultra-lightweight IceWM desktop environment on `/dev/fb0` with analog mouse emulation, touchscreen gestures, bundled apps, and the option to boot directly into the desktop with a 3-second failsafe countdown.
-- **Compressed ZRAM & Memory Safety (`vita-swap`):** Zero-latency LZ4 compressed RAM swap expands usable memory from 512MB to ~768MB-1GB, preventing Out-Of-Memory (OOM) crashes during heavy package installs, Python scripts, or C compilation. Includes physical SD card swapfile auto-mounting.
-- **Storage Auto-Mounting & Protection:** Automatically detects and mounts SD2Vita (`/mnt/ux0`), internal memory (`/mnt/ur0`), and secondary storage (`/mnt/uma0`) in read-only mode by default to prevent filesystem corruption and database rebuilds.
-- **Framebuffer DOOM (`vita-doom`):** Pre-installed pure-C `fbdoom` engine with twin-stick controls, analog deadzones, and input isolation.
-- **Automated Docker Build:** Build the entire stack (kernel, rootfs, loaders, and VPK) with a single command (`./build.sh all`).
+- **Direct Alpine Linux 3.25 Boot (`XFCE4 Desktop` or `Alpine CLI`):** Boots straight into your persistent Alpine Linux environment with an animated Material Design 3 boot splash (`vita-splash`), pressing `SELECT` at boot to reveal live kernel and init logs.
+- **Guided 8-Step First-Launch Installer (`vita-installer`):** Touch, gamepad, mouse, and USB-keyboard driven setup wizard for Wi-Fi / Ethernet onboarding, Desktop vs CLI selection, storage image creation or in-place upgrade, ZRAM + swap sizing, user account creation, and optional software bundles.
+- **PowerVR SGX543MP4+ 2D & 3D GPU (`vita-drm` + `vita-gles`):** Kernel DRM/KMS display across OLED, LCD, and PSTV 720p HDMI, PTLA 2D Xorg EXA/Xv acceleration (`xf86-video-vita`), 56 MB CDRAM + 256 MB BIF MMU DRAM GPU heaps, GPU DVFS (111-222 MHz), hardware 8-bit stencil, and drop-in `libEGL`, `libGLESv2`, `libGLESv1_CM`, and desktop `libGL`.
+- **Native Audio (`vita-audio` + PipeWire):**
+  - **PS Vita 1000 / 2000:** Wolfson `WM1803E` stereo speakers, 3.5mm headphones with automatic jack switching, built-in microphone, physical volume buttons, and PipeWire mixer integration.
+  - **PlayStation TV:** Native HDMI digital audio (`ADV7533` + Kermit `SPDIF`) over your TV or monitor speakers.
+- **PlayStation TV USB Host & Wired Ethernet:** Rear USB-A Host port (`EHCI`/`OHCI` + `phy-vita-usb`) supporting USB keyboards, mice, touchscreens, gamepads, and USB drives, plus built-in Realtek `RTL8152` wired Ethernet (`eth0`).
+- **Syscon Battery Fuel Gauge, Thermals & Hardware Sleep (`vita-battery`, `vita-powerd`):** Live battery percentage, remaining runtime, voltage, current draw, cycle count, charging status, and battery/PMIC temperature sensors (`lm-sensors`), plus short-press Power button hardware display sleep (MIPI DCS Sleep In, 111 MHz CPU, 41 MHz GPU, audio standby).
+- **Standard Linux Desktop & System Tray:** XFCE4 desktop with the Material Design 3 `Vita-Cobalt-MD3` theme, NetworkManager (`nm-applet` / `nmtui`), BlueZ (`blueman-manager` / `bluetoothctl`), PipeWire (`pavucontrol`), and native C MD3 utilities (`vita-welcome-gui`, `vita-cpu-gui`, `vita-power-gui`).
+- **On-Demand Optional Extras (`vita-extras`):** Keep the base image lean and install optional bundles only when needed (`webui` Web Management Portal on port 8080, `gputools`, `vpn` WireGuard/TUN tools, and `games`).
+- **Sony Memory Card Independence & Storage Safety:** Boot directly from SD2Vita (`ux0:`) or internal eMMC (`ur0:`) via in-memory kernel pre-staging, with Vita partitions mounted read-only by default.
+- **Automated Docker Build:** Build the entire distribution (RootFS, Linux 6.12 kernel, loaders, and `LinuxOnVita.vpk`) with `./build.sh all`.
 
 ---
 
-## 📦 Quick Installation
+## Quick Installation
 
 ### Prerequisites
-1. **Custom Firmware:** Any PS Vita (1000 OLED, 2000 Slim, or PlayStation TV) running **3.60 or 3.65** with HENkaku / Ensō (see [vita.hacks.guide](https://vita.hacks.guide)).
+1. **Custom Firmware:** PS Vita 1000 (OLED), PS Vita 2000 (Slim LCD), or PlayStation TV (VTE-1000) running **3.60 or 3.65** with HENkaku / Enso (see [vita.hacks.guide](https://vita.hacks.guide)).
 2. **Enable Unsafe Homebrew (Critical):**
-   - Open **Settings** -> **HENkaku Settings** -> check **Enable Unsafe Homebrew [✓]**. If unchecked, the loader plugin will fail with error `0x8002D003`.
+   - Open **Settings** -> **HENkaku Settings** -> check **Enable Unsafe Homebrew**. If unchecked, the loader plugin will fail with error `0x8002D003`.
 3. **Supported Storage (SD2Vita or Internal eMMC):**
-   - **No Sony memory card required!** Linux boot files and runtime storage can be installed directly to your **SD2Vita** (`ux0:`) or internal system storage (**`ur0:`**).
-   - *Note on Sony Memory Cards:* The proprietary Sony memory card interface (MSIF) cannot be detected or accessed by Linux at runtime. You do not need an official Sony memory card to install or boot Linux.
+   - **No Sony memory card required!** Linux boot files and your persistent Alpine image can live on **SD2Vita (`ux0:`)** or **internal system storage (`ur0:`)**.
 
 > [!WARNING]
 > **Kernel Plugin Compatibility - Read Before Installing**
 >
-> LinuxOnVita is developed and tested on a **PS Vita 1000 (OLED) running 3.65 Ensō with no additional plugins or mods installed**. Behaviour on other configurations is not guaranteed.
+> LinuxOnVita is developed and tested primarily on **PS Vita 1000 (OLED), PS Vita 2000 (Slim), and PlayStation TV (3.65 Enso)** without conflicting kernel hooks.
 >
 > Several users have reported **boot loops on return to VitaOS** after running Linux when USB streaming, storage remapping, or other kernel-level plugins are active. Known problematic plugins include:
 > - **VitaUSBStream** (and related streaming plugins)
 > - **YAMT** (Yet Another Mount Tool) and **StorageMgr**
 > - Any other `*KERNEL*` section plugin that hooks USB, storage, or partition remapping
 >
-> These plugins re-initialise hardware at startup. Because the baremetal loader reconfigures the MSIF memory card controller and USB subsystem directly during Linux boot, some plugins can encounter unexpected hardware state on the return reboot and crash.
->
 > **If you experience a boot loop after using LinuxOnVita:**
 > 1. Hold the **L trigger** while powering on to temporarily bypass all taiHEN plugins and boot to the LiveArea.
 > 2. Open **VitaShell** and navigate to `ur0:tai/config.txt` (or `ux0:tai/config.txt`).
 > 3. Comment out or remove the offending kernel plugin lines (prefix with `#`).
 > 4. Save and reboot normally.
->
-> If you are running a heavily modded Vita with multiple kernel plugins, consider testing LinuxOnVita on a cleaner setup first.
 
 > [!WARNING]
 > **MicroSD Card Backup Notice for SD2Vita Users**
 >
 > **Always back up your SD2Vita microSD card before testing baremetal Linux or experimental homebrew.**
 >
-> Baremetal OS execution bypasses VitaOS storage drivers and low-level power safeguards. If an experimental kernel boot hangs and requires a 30-second hard power-off (holding the Power button), lower-end or budget microSD cards (particularly cards lacking power-loss protection capacitors) can suffer FTL (Flash Translation Layer) controller lockups where the internal controller panics and all sectors return `0xFF`.
->
-> LinuxOnVita minimizes storage risk by mounting partitions **read-only by default**, executing synchronous device-level filesystem flushes (`sceIoSync` / `ksceIoSync`) and hardware settling delays prior to Syscon soft-reset, and pre-staging boot files directly in DRAM. However, hardware hangs can happen with early software. Always maintain a full backup of your microSD card image or vital data.
-
-> [!TIP]
-> **Storage & SD Card Safety Protection**
-> LinuxOnVita automatically mounts your SD2Vita (`ux0:`) and internal eMMC (`ur0:`) partitions in **read-only mode by default**. This ensures VitaOS database files and exFAT/FAT volumes are never marked dirty or exposed to write interruptions during reboots or crashes. To temporarily enable write access, run `vita-storage rw ux0`, and always reboot cleanly using `vita-reboot`.
+> Baremetal OS execution bypasses VitaOS storage drivers. LinuxOnVita minimizes storage risk by mounting partitions **read-only by default**, flushing filesystems before reset, and pre-staging boot files in DRAM, but hardware hangs can happen. Always keep a backup of important data.
 
 ### Installation Steps
 1. Download **`LinuxOnVita.vpk`** from the [GitHub Releases page](https://github.com/devwithzachary/LinuxOnVita/releases).
-2. Transfer `LinuxOnVita.vpk` to your PS Vita using VitaShell (USB or FTP).
-3. In VitaShell, highlight `LinuxOnVita.vpk` and press **CROSS (✕)** to install. You can install it to any partition (`ux0:`, `uma0:`, etc.) - it does not matter where the app itself lives.
-4. Launch **LinuxOnVita** from the LiveArea.
-5. **Select your target storage partition** in the touch GUI:
-   - **SD2Vita Users (`ux0:`):** Tap `ux0:` (marked `[RECOMMENDED (SD2VITA)]`).
-   - **Internal Storage Users (`ur0:`):** Tap `ur0:` (marked `[RECOMMENDED (INTERNAL)]`).
-   - *Tip:* Tap `[+] SHOW ALL STORAGE DRIVES` if you wish to target secondary partitions (`uma0:`, `imc0:`, `xmc0:`).
-6. Tap **[ BOOT LINUX ]** (or press **CROSS ✕**) to install the bundled boot files and boot straight into Linux!
+2. Transfer `LinuxOnVita.vpk` to your console using VitaShell (USB or FTP) and press **CROSS (X)** to install it.
+3. Launch **LinuxOnVita** from the LiveArea.
+4. Select your target storage partition (`ux0:` for SD2Vita or `ur0:` for internal storage) and press **CROSS (X)** on **Launch Linux** (or **TRIANGLE** to reinstall/update boot files after upgrading the VPK).
+5. On first boot, follow the 8-step **LinuxOnVita Setup** wizard to connect to Wi-Fi/Ethernet, choose **Alpine Desktop** or **Alpine CLI**, pick your image size, create your account, and boot straight into Alpine Linux.
 
-> [!NOTE]
-> **The VPK app location and the in-app partition selector are two independent things.**
-> The partition you select inside the app is where the **Linux boot files** (kernel, loaders, device tree) are written (`ux0:linux/` or `ur0:linux/`). The app bubble itself can live on any partition on your LiveArea.
-
-
-> [!IMPORTANT]
-> **Updating from an Earlier Version:**
-> If you already have an older version of LinuxOnVita installed, transfer and install the latest `LinuxOnVita.vpk` in VitaShell, launch the app, and press **TRIANGLE (△)** to reinstall and update the Linux setup (`<mount>/linux/`). Pressing CROSS (✕) immediately would otherwise boot the older kernel and loaders already on your memory card. To launch Linux with step-by-step diagnostic logging, press **SQUARE (□)** instead.
-
-For full usage instructions, gamepad shortcuts, and Wi-Fi setup, see the **[Complete User Guide](USER_GUIDE.md)**.
+For full usage instructions, gamepad shortcuts, and troubleshooting, see the **[Complete User Guide](USER_GUIDE.md)**.
 
 ---
 
-## 🛠 Hardware Support Matrix
+## Hardware Support Matrix
 
-| Hardware Component | Status | Implementation Details |
+| Hardware Subsystem | Status | Implementation Details |
 | :--- | :--- | :--- |
-| **CPU** | **Working** | Quad-core ARM Cortex-A9 MPCore (SMP active across all 4 cores) |
-| **Display / Framebuffer** | **Working** | 960x544 OLED (Vita 1000) and LCD (Vita 2000) at 100% full brightness |
-| **Backlight Control** | **Working (LCD)** | Dynamic PWM control via I2C bus 1 on PS Vita 2000; OLED fixed at 100% Level 15 Gamma |
-| **Wi-Fi (Marvell SD8787)** | **Working** | `mwifiex_sdio` on SDIF2 with custom Ernie power sequencing and on-device `vita-wifi` |
-| **Touchscreen** | **Working** | `vita-syscon-ts.c` multi-touch digitizer mapped via `evdev` for `fbkeyboard` |
-| **Buttons & D-Pad** | **Working** | Patched `vita-buttons.c` driver with uniform active-low mask and `/dev/uinput` mapping |
-| **Analog Sticks** | **Working** | Syscon `0x180` analog sampling enabled with deadzone filtering |
-| **Storage (eMMC / ur0)** | **Working** | Auto-detected SCE partitions (`/dev/mmcblk0p1`-`p12`), `ur0` mounted at `/mnt/ur0` |
-| **Storage (SD2Vita / ux0)** | **Working** | Powered via Syscon `0x888`, auto-mounted at `/mnt/ux0` (`/dev/mmcblk1p1`) |
-| **Memory Expansion (ZRAM)** | **Working** | 256MB compressed LZ4 RAM swap pool with `vita-swap` management |
-| **Storage (Sony Memory Card)** | **Not Supported** | Proprietary MSIF hardware not accessible in Linux; no Sony card required for boot or runtime |
-| **Hardware Power & CPU Clocks** | **Working** | Dynamic frequency scaling (111-444 MHz) via `vita-cpufreq` and `vita-cpu` |
-| **Power Management & Sleep** | **Working** | Automated dimming/sleep, burn-in protection, and power button shutdown (`vita-powerd`) |
-| **PlayStation Blue LED** | **Working** | Dynamic triggers (heartbeat, disk I/O, activity, solid on/off) via `vita-led` |
-| **Bluetooth** | **Working** | Marvell SD8787 (BT 2.1+EDR / 3.0+HS) via `btmrvl_sdio` with BlueZ 5, `vita-bluetooth` manager, and audio profiles |
-| **Audio** | **Not yet supported** | Vita audio codec lacks an active Linux ALSA driver |
-| **3D GPU Acceleration** | **Not supported** | PowerVR SGX543MP4+ lacks open-source Linux drivers (software rendering via simplefb) |
+| **CPU & DVFS** | **Working** | Quad-core ARM Cortex-A9 SMP + `vita-cpufreq` (111-444 MHz) |
+| **Display & Video Overlay** | **Working** | `vita-drm` atomic KMS, IFTU Plane A/B (YUV420/NV12 scaling), 960x544 OLED/LCD & 1280x720 PSTV HDMI |
+| **Backlight Control** | **Working (2000 LCD)** | Dynamic I2C PWM backlight on PS Vita 2000 (`vita-brightness`); OLED fixed at Level 15 Gamma |
+| **2D & 3D GPU (SGX543MP4+)** | **Working** | PTLA 2D EXA/Xv, 56 MB CDRAM + 256 MB DRAM MMU heaps, EGL 1.5, GLES 2.0/1.1, Desktop OpenGL 1.x, 8-bit stencil |
+| **On-Board Audio (Vita)** | **Working** | `WM1803E` (`I2C0`) + Kermit `I2S7`/`I2S1` + `DMAC4` + PipeWire (speakers, 3.5mm auto-jack, mic) |
+| **HDMI Audio (PSTV)** | **Working** | `ADV7533` (`I2C1`) + Kermit `SPDIF` + `DMAC4` + PipeWire (`PS TV HDMI Audio`) |
+| **PSTV USB Host & Ethernet** | **Working** | Rear USB-A Host (`EHCI`/`OHCI` + `phy-vita-usb` for HID & storage) + built-in `RTL8152` Ethernet (`eth0`) |
+| **Controls, Touch & RTC** | **Working** | `vita-buttons` (buttons + dual sticks), `vita-syscon-ts` (front/rear touch), `rtc-vita` |
+| **Storage (eMMC / SD2Vita)** | **Working** | `sdhci-vita` on `SDIF0` (internal eMMC) and `SDIF1` (SD2Vita microSD), read-only by default |
+| **Wi-Fi & Bluetooth** | **Working** | Marvell 88W8787 (`mwifiex_sdio` + NetworkManager, `btmrvl_sdio` + BlueZ/Blueman) |
+| **Battery, Thermals & Sleep** | **Working** | Syscon fuel gauge (`power_supply`), `vita_thermal` `hwmon`, `softdog`, and SPI2 OLED/LCD display sleep |
+| **6-Axis IMU & Vita USB Gadget** | **Planned (`v2.1.0`)** | Gyroscope/accelerometer/compass (`IIO`) and handheld USB gadget/OTG |
+| **Venezia H.264 Codec DSP** | **Planned (`v2.2.0`)** | `v4l2_m2m` hardware H.264 decode |
+| **Sony Memory Card (MSIF) & Cameras** | **Planned (`v2.3.0`)** | Official Sony Memory Card (`MSIF`) and V4L2 cameras |
 
 ---
 
-## 🔨 Building from Source (Docker)
+## Building from Source (Docker)
 
-You can build the entire distribution (RootFS, Linux 6.12 Kernel, baremetal loaders, and the VPK) using Docker:
+You can build the entire distribution (RootFS, Linux 6.12 kernel, baremetal loaders, and VPK) using Docker:
 
-### 1. Clone the Repository
 ```bash
 git clone https://github.com/devwithzachary/LinuxOnVita.git
 cd LinuxOnVita
-```
 
-### 2. Run the Automated Build System
-```bash
-# Build the Docker build environment container (one-time setup)
+# One-time Docker image setup
 ./build.sh image
 
-# Build everything: RootFS, Kernel, Loaders, and LinuxOnVita.vpk
+# Build RootFS, Kernel, Loaders, and output/LinuxOnVita.vpk
 ./build.sh all
 
-# (Optional) Package a complete release archive
+# Package release archives (output/LinuxOnVita-release-<version>.zip)
 ./build.sh release
 ```
-All compiled outputs are saved to `output/`:
-* `output/LinuxOnVita.vpk`: The all-in-one bootstrapper and installer.
-* `output/ux0/linux/`: Standalone boot files (`zImage`, `vita1000.dtb`, `vita2000.dtb`, `payload.bin`, `baremetal-loader.skprx`).
-* `output/LinuxOnVita-release-<version>.zip`: Distributable all-in-one release archive.
 
 ---
 
-## ❓ Common Troubleshooting
+## Troubleshooting
 
 * **Error `0x8002D003` when launching LinuxOnVita:**
-  Unsafe Homebrew is disabled. On your Vita, go to **Settings** -> **HENkaku Settings** -> check **Enable Unsafe Homebrew**.
-* **"Memory card not inserted" on boot:**
-  This only occurs if using legacy loaders without pre-staging. Update `LinuxOnVita.vpk` to v1.4.0 or later and press **TRIANGLE (△)** to update your boot files, enabling in-memory pre-staging for direct SD2Vita (`ux0:`) or internal (`ur0:`) boot without a Sony memory card.
+  Unsafe Homebrew is disabled. Enable **Settings -> HENkaku Settings -> Enable Unsafe Homebrew**.
+* **Viewing live boot logs:**
+  Press **SELECT** during the boot splash screen to reveal live kernel and init logs on screen, or inspect `/mnt/ux0/linux/boot-debug.log` (or `/tmp/boot-init.log`) after booting.
 * **Frozen on `Uncompressing Linux... done, booting the kernel`:**
-  The Device Tree blob does not match your hardware. In LinuxOnVita, reinstall boot files or ensure `vita1000.dtb` (OLED) or `vita2000.dtb` (LCD) is copied to `<mount>/linux/vita.dtb`.
-* **Boot loop when returning to VitaOS after running Linux:**
-  This is caused by a USB streaming or storage remapping kernel plugin (e.g. VitaUSBStream, YAMT, StorageMgr) conflicting with hardware state left by the baremetal loader. To recover: hold **L trigger** on power-on to bypass plugins, then open VitaShell, edit `ur0:tai/config.txt` (or `ux0:tai/config.txt`), and comment out or remove the offending `*KERNEL*` plugin entry. See the [compatibility warning above](#prerequisites) for the full explanation.
-
-For additional help and step-by-step guidance, see the **[Complete User Guide](USER_GUIDE.md)**.
+  Reinstall/update boot files by pressing **TRIANGLE** in the `LinuxOnVita` app so `vita.dtb` matches your console model (1000, 2000, or PSTV).
+* **Boot loop when returning to VitaOS:**
+  Hold **L trigger** on power-on to bypass plugins, then comment out conflicting `*KERNEL*` plugins (such as `VitaUSBStream`, `YAMT`, or `StorageMgr`) in `ur0:tai/config.txt` or `ux0:tai/config.txt`.
 
 ---
 
-## 👏 Credits & Upstream Sources
+## Credits & Upstream Sources
 
-This project builds upon the groundbreaking research and development of the PS Vita homebrew and Linux reverse-engineering community:
-
-- **[incognitojam](https://github.com/incognitojam)**:
-  - [vita-linux-port](https://github.com/incognitojam/vita-linux-port) - Modern Linux 6.12 port, Marvell Wi-Fi custom power sequencing (`pwrseq_vita_wlan.c`), High-Res timer fix, SCE eMMC partition driver, and Buildroot integration.
-  - [linux_vita (6.12)](https://github.com/incognitojam/linux_vita) - Modernized Linux 6.12 kernel tree for PS Vita.
-- **[xerpi (Sergi Granell)](https://github.com/xerpi)**:
-  - Original Linux on PS Vita pioneer: [linux_vita](https://github.com/xerpi/linux_vita), [vita-baremetal-loader](https://github.com/xerpi/vita-baremetal-loader), [vita-libbaremetal](https://github.com/xerpi/vita-libbaremetal).
-- **[DvaMishkiLapa](https://github.com/DvaMishkiLapa)**:
-  - [vita_plugin_linux_loader](https://github.com/DvaMishkiLapa/vita_plugin_linux_loader) - Bootstrapper VPK with partition file verification.
-- **[Team Molecule & taiHEN](https://github.com/henkaku)** - HENkaku jailbreak and taiHEN kernel framework.
-- **[VitaSDK](https://vitasdk.org/)** - Open-source PlayStation Vita software development kit.
-- **[Bootlin](https://toolchains.bootlin.com/)** - Precompiled ARMv7 cross-compilation toolchains.
+- **[incognitojam](https://github.com/incognitojam)** - [vita-linux-port](https://github.com/incognitojam/vita-linux-port) and [linux_vita (6.12)](https://github.com/incognitojam/linux_vita).
+- **[xerpi (Sergi Granell)](https://github.com/xerpi)** - Original PS Vita baremetal Linux loader and `libbaremetal`.
+- **[DvaMishkiLapa](https://github.com/DvaMishkiLapa)** - [vita_plugin_linux_loader](https://github.com/DvaMishkiLapa/vita_plugin_linux_loader).
+- **[Team Molecule & taiHEN](https://github.com/henkaku)**, **[VitaSDK](https://vitasdk.org/)**, and **[Bootlin](https://toolchains.bootlin.com/)**.
 
 ---
 
-## 🤝 Community, Contributing & AI Policy
+## Community, Contributing & AI Policy
 
-Have questions, need help troubleshooting, or want to share photos and clips of Linux running on your Vita? Join our **[Discord Community](https://discord.gg/QdT9yCrKmV)**!
-
-Contributions, bug reports, and feature requests are welcome! Feel free to join the discussion on Discord, check out the [issues page](https://github.com/devwithzachary/LinuxOnVita/issues), or submit a pull request.
-
-Please review our **[AI Usage Policy](AI.md)** for guidelines on using AI coding assistants when contributing to this project. All code submitted must be thoroughly reviewed and personally owned by the human author; automated bot PRs are not accepted.
+Join our **[Discord Community](https://discord.gg/QdT9yCrKmV)** or open an issue on the **[GitHub Issue Tracker](https://github.com/devwithzachary/LinuxOnVita/issues)**.
+Please review our **[AI Usage Policy](AI.md)** before submitting pull requests.
 
 ---
 
-## ☕ Support the Project
-
-If LinuxOnVita has been useful to you, consider supporting continued development:
+## Support the Project
 
 <div align="center">
   <a href="https://www.patreon.com/DevWithZachary"><img src="https://img.shields.io/badge/Patreon-Become%20a%20Patron-F96854.svg?logo=patreon&logoColor=white&style=for-the-badge" alt="Patreon" /></a>
@@ -249,7 +160,6 @@ If LinuxOnVita has been useful to you, consider supporting continued development
 
 ---
 
-## 📄 License
+## License
 
-LinuxOnVita is licensed under the [GNU General Public License v3.0](LICENSE) (GPL-3.0).
-Upstream source trees (Linux kernel, Buildroot, VitaSDK) retain their respective licenses (GPLv2, MIT, BSD).
+LinuxOnVita is licensed under the [GNU General Public License v3.0](LICENSE) (GPL-3.0). Upstream source trees retain their respective licenses.

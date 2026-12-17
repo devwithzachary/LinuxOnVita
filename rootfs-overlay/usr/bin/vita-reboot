@@ -3,44 +3,32 @@
 
 export _VITA_REBOOTING=1
 
-# Protect reboot script from termination if parent SSH session or terminal closes
+DO_POWEROFF=0
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help)
+            echo "Usage: vita-reboot [-f|--now] [--poweroff]"
+            echo ""
+            echo "Safely flushes storage caches, unmounts user volumes, closes open SSH"
+            echo "sessions, and reboots to VitaOS LiveArea (or powers off with --poweroff)."
+            exit 0
+            ;;
+        --poweroff)
+            DO_POWEROFF=1
+            ;;
+    esac
+done
+
+# Protect reboot sequence from termination if parent SSH session or terminal closes
 trap '' HUP INT QUIT TERM
 
-# Help flag
-if [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
-    echo "Usage: vita-reboot [-f|--now]"
-    echo ""
-    echo "Safely flushes storage caches, unmounts user volumes, closes open SSH"
-    echo "sessions, and reboots the PlayStation Vita back to VitaOS LiveArea."
-    exit 0
-fi
-
-# Only prompt with GUI dialog when an X11 server is actively listening and not forced
-if [ "$1" != "-f" ] && [ "$1" != "--now" ] && [ -S /tmp/.X11-unix/X0 ] && pidof Xorg >/dev/null 2>&1; then
-    export DISPLAY="${DISPLAY:-:0}"
-    if [ -x /usr/bin/vita-reboot-gui ]; then
-        /usr/bin/vita-reboot-gui
-        gui_rc=$?
-        [ "$gui_rc" -eq 1 ] && exit 0
-    elif command -v yad >/dev/null 2>&1; then
-        yad --question \
-            --title="Reboot to VitaOS" \
-            --window-icon="system-reboot" \
-            --text="Reboot console and return to PlayStation Vita LiveArea?" \
-            --button="Cancel:1" \
-            --button="Reboot:0" \
-            --center --width=380 2>/dev/null || exit 0
-    fi
-fi
-
 echo "Flushing disk caches and syncing filesystems..."
-sync
-swapoff -a 2>/dev/null || true
 sync
 
 # Handle execution inside container (chroot) vs host system
 if [ -d "/proc/1/root" ] && [ "$(stat -c %d:%i / 2>/dev/null)" != "$(stat -c %d:%i /proc/1/root/ 2>/dev/null)" ]; then
     echo "Synchronizing container filesystem..."
+    swapoff /proc/1/root/mnt/ux0/swapfile /proc/1/root/mnt/ur0/swapfile 2>/dev/null || true
     mount -o remount,ro / 2>/dev/null || true
     sync
 
@@ -53,16 +41,27 @@ if [ -d "/proc/1/root" ] && [ "$(stat -c %d:%i / 2>/dev/null)" != "$(stat -c %d:
     umount -r /proc/1/root/mnt/ur0 2>/dev/null || true
     sync
 else
-    # Running on base host system
+    # Running on base host system: stop desktop session before unmounting container
+    killall -15 xfce4-session Xorg xfwm4 xfce4-panel xfdesktop Thunar 2>/dev/null || true
+    usleep 400000 2>/dev/null || true
+    killall -9 Xorg 2>/dev/null || true
+
+    # Disable physical disk swapfiles only (leave volatile ZRAM alone to avoid OOM)
+    swapoff /mnt/ux0/swapfile /mnt/ur0/swapfile 2>/dev/null || true
+    sync
+
     # Unmount active Alpine container bind mounts if present
     if grep -qs ' /mnt/alpine' /proc/mounts; then
-        umount /mnt/alpine/run     2>/dev/null || true
-        umount /mnt/alpine/dev/shm 2>/dev/null || true
-        umount /mnt/alpine/dev/pts 2>/dev/null || true
-        umount /mnt/alpine/dev     2>/dev/null || true
-        umount /mnt/alpine/sys     2>/dev/null || true
-        umount /mnt/alpine/proc    2>/dev/null || true
-        umount /mnt/alpine         2>/dev/null || umount -l /mnt/alpine 2>/dev/null || true
+        umount /mnt/alpine/mnt/ux0 2>/dev/null || umount -l /mnt/alpine/mnt/ux0 2>/dev/null || true
+        umount /mnt/alpine/mnt/ur0 2>/dev/null || umount -l /mnt/alpine/mnt/ur0 2>/dev/null || true
+        umount /mnt/alpine/tmp     2>/dev/null || umount -l /mnt/alpine/tmp     2>/dev/null || true
+        umount /mnt/alpine/run     2>/dev/null || umount -l /mnt/alpine/run     2>/dev/null || true
+        umount /mnt/alpine/dev/shm 2>/dev/null || umount -l /mnt/alpine/dev/shm 2>/dev/null || true
+        umount /mnt/alpine/dev/pts 2>/dev/null || umount -l /mnt/alpine/dev/pts 2>/dev/null || true
+        umount /mnt/alpine/dev     2>/dev/null || umount -l /mnt/alpine/dev     2>/dev/null || true
+        umount /mnt/alpine/sys     2>/dev/null || umount -l /mnt/alpine/sys     2>/dev/null || true
+        umount /mnt/alpine/proc    2>/dev/null || umount -l /mnt/alpine/proc    2>/dev/null || true
+        umount /mnt/alpine         2>/dev/null || umount -l /mnt/alpine         2>/dev/null || true
         sync
     fi
 
@@ -81,26 +80,64 @@ else
     sync
 fi
 
-echo "Closing active SSH sessions and rebooting to PlayStation Vita LiveArea..."
-sleep 0.2
-
-# Redirect stdout/stderr so closing the terminal does not cause EIO or SIGPIPE
-exec >/dev/null 2>&1
-
-# Gracefully terminate SSH daemon and active client sessions so clients receive TCP FIN
-killall -15 sshd 2>/dev/null || true
-sleep 0.5
-killall -9 sshd 2>/dev/null || true
-sleep 0.5
-
-# Execute hardware reboot via busybox internal applet or kernel sysrq
-if [ -x /bin/busybox ]; then
-    exec /bin/busybox reboot -f
-elif [ -x /sbin/busybox ]; then
-    exec /sbin/busybox reboot -f
-elif command -v busybox >/dev/null 2>&1; then
-    exec busybox reboot -f
+if [ "$DO_POWEROFF" -eq 1 ]; then
+    echo "Closing active SSH sessions and powering off PlayStation Vita..."
 else
-    echo s > /proc/sysrq-trigger 2>/dev/null || true
-    echo b > /proc/sysrq-trigger 2>/dev/null || true
+    echo "Closing active SSH sessions and rebooting to PlayStation Vita LiveArea..."
+fi
+usleep 200000 2>/dev/null || sleep 1
+
+# Detach final sshd shutdown and hardware reboot/poweroff so SSH client disconnect cannot abort it
+if command -v setsid >/dev/null 2>&1; then
+    DO_POWEROFF="$DO_POWEROFF" setsid /bin/sh -c '
+        killall -15 sshd NetworkManager bluetoothd wpa_supplicant dbus-daemon 2>/dev/null || true
+        usleep 300000 2>/dev/null || sleep 1
+        if [ "${DO_POWEROFF:-0}" -eq 1 ]; then
+            if [ -x /bin/busybox ]; then
+                exec /bin/busybox poweroff -f
+            elif [ -x /sbin/busybox ]; then
+                exec /sbin/busybox poweroff -f
+            elif command -v busybox >/dev/null 2>&1; then
+                exec busybox poweroff -f
+            fi
+            echo s > /proc/sysrq-trigger 2>/dev/null || true
+            echo o > /proc/sysrq-trigger 2>/dev/null || true
+        else
+            if [ -x /bin/busybox ]; then
+                exec /bin/busybox reboot -f
+            elif [ -x /sbin/busybox ]; then
+                exec /sbin/busybox reboot -f
+            elif command -v busybox >/dev/null 2>&1; then
+                exec busybox reboot -f
+            fi
+            echo s > /proc/sysrq-trigger 2>/dev/null || true
+            echo b > /proc/sysrq-trigger 2>/dev/null || true
+        fi
+    ' </dev/null >/dev/null 2>&1 &
+    exit 0
+fi
+
+exec >/dev/null 2>&1
+if [ "$DO_POWEROFF" -eq 1 ]; then
+    if [ -x /bin/busybox ]; then
+        exec /bin/busybox poweroff -f
+    elif [ -x /sbin/busybox ]; then
+        exec /sbin/busybox poweroff -f
+    elif command -v busybox >/dev/null 2>&1; then
+        exec busybox poweroff -f
+    else
+        echo s > /proc/sysrq-trigger 2>/dev/null || true
+        echo o > /proc/sysrq-trigger 2>/dev/null || true
+    fi
+else
+    if [ -x /bin/busybox ]; then
+        exec /bin/busybox reboot -f
+    elif [ -x /sbin/busybox ]; then
+        exec /sbin/busybox reboot -f
+    elif command -v busybox >/dev/null 2>&1; then
+        exec busybox reboot -f
+    else
+        echo s > /proc/sysrq-trigger 2>/dev/null || true
+        echo b > /proc/sysrq-trigger 2>/dev/null || true
+    fi
 fi

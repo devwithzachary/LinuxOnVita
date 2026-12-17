@@ -224,15 +224,32 @@ typedef ssize_t GLsizeiptr;
 
 #define GL_FRAMEBUFFER 0x8D40
 #define GL_RENDERBUFFER 0x8D41
+#define GL_READ_FRAMEBUFFER 0x8CA8
+#define GL_DRAW_FRAMEBUFFER 0x8CA9
+#define GL_READ_FRAMEBUFFER_BINDING 0x8CAA
+#define GL_DRAW_FRAMEBUFFER_BINDING 0x8CA6
 #define GL_COLOR_ATTACHMENT0 0x8CE0
 #define GL_DEPTH_ATTACHMENT 0x8D00
 #define GL_STENCIL_ATTACHMENT 0x8D20
+#define GL_DEPTH_STENCIL_ATTACHMENT 0x821A
 #define GL_FRAMEBUFFER_COMPLETE 0x8CD5
+#define GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT 0x8CD6
+#define GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT 0x8CD7
+#define GL_FRAMEBUFFER_INCOMPLETE_DIMENSIONS 0x8CD9
+#define GL_FRAMEBUFFER_UNSUPPORTED 0x8CDD
+#define GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE 0x8CD0
+#define GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME 0x8CD1
+#define GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL 0x8CD2
+#define GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE 0x8CD3
+#define GL_TEXTURE 0x1702
 #define GL_FRAMEBUFFER_BINDING 0x8CA6
 #define GL_RENDERBUFFER_BINDING 0x8CA7
 #define GL_RENDERBUFFER_WIDTH 0x8D42
 #define GL_RENDERBUFFER_HEIGHT 0x8D43
 #define GL_RENDERBUFFER_INTERNAL_FORMAT 0x8D44
+#define GL_GENERATE_MIPMAP 0x8191
+#define GL_BGR_EXT 0x80E0
+#define GL_DEPTH_COMPONENT24 0x81A6
 
 /* Capacity limits */
 #define VITA_GL_MAX_BUFFERS 512
@@ -277,6 +294,8 @@ struct vita_gl_texture {
   size_t raw_plane_bytes;
   int bo_dirty;
   int external_bo;
+  int generate_mipmap;
+  int has_mipmaps;
   uint32_t gen;
 };
 
@@ -350,7 +369,13 @@ struct vita_gl_attrib_state {
 struct vita_gl_fbo {
   int used;
   GLuint color_tex;
+  GLuint color_rbo;
+  GLuint depth_tex;
   GLuint depth_rbo;
+  GLuint stencil_tex;
+  GLuint stencil_rbo;
+  GLuint depth_stencil_tex;
+  GLuint depth_stencil_rbo;
 };
 
 struct vita_gl_rbo {
@@ -358,6 +383,10 @@ struct vita_gl_rbo {
   GLenum format;
   uint32_t width;
   uint32_t height;
+  uint32_t stride;
+  uint32_t hw_fmt;
+  int is_color;
+  struct vita_cdram_bo bo;
 };
 
 struct vita_gl_context {
@@ -390,6 +419,8 @@ struct vita_gl_context {
   GLenum blend_src;
   GLenum blend_dst;
   int alpha_test_en;
+  GLenum alpha_func;
+  float alpha_ref;
   int stencil_test_en;
   GLenum stencil_func;
   int stencil_ref;
@@ -415,6 +446,7 @@ struct vita_gl_context {
   GLuint bound_tex[VITA_GL_MAX_TEX_UNITS];
   GLuint cur_program;
   GLuint bound_fbo;
+  GLuint read_fbo;
   GLuint bound_rbo;
 
   /* Vertex attributes */
@@ -601,7 +633,9 @@ static void active_render_target(struct vita_gl_context *ctx, uint32_t *handle,
                                  uint32_t *h, void **map_out, int *is_fbo) {
   if (ctx->bound_fbo > 0U && ctx->bound_fbo < VITA_GL_MAX_FBOS &&
       ctx->fbos[ctx->bound_fbo].used) {
-    GLuint tid = ctx->fbos[ctx->bound_fbo].color_tex;
+    struct vita_gl_fbo *f = &ctx->fbos[ctx->bound_fbo];
+    GLuint tid = f->color_tex;
+    GLuint rid = f->color_rbo;
 
     if (tid > 0U && tid < VITA_GL_MAX_TEXTURES && ctx->textures[tid].used &&
         ctx->textures[tid].bo.handle) {
@@ -614,6 +648,20 @@ static void active_render_target(struct vita_gl_context *ctx, uint32_t *handle,
       *w = t->width;
       *h = t->height;
       *map_out = t->bo.map;
+      *is_fbo = 1;
+      return;
+    }
+    if (rid > 0U && rid < VITA_GL_MAX_RBOS && ctx->rbos[rid].used &&
+        ctx->rbos[rid].is_color && ctx->rbos[rid].bo.handle) {
+      struct vita_gl_rbo *r = &ctx->rbos[rid];
+
+      *handle = r->bo.handle;
+      *stride = r->stride;
+      *fmt = (r->hw_fmt == VITA_PTLA_FMT_RGB565) ? VITA_PTLA_FMT_RGB565
+                                                 : VITA_PTLA_FMT_ARGB8888;
+      *w = r->width;
+      *h = r->height;
+      *map_out = r->bo.map;
       *is_fbo = 1;
       return;
     }
@@ -753,7 +801,8 @@ static void vita_gl_ctx_flush_ex(struct vita_gl_context *ctx, int store_depth) {
   }
   if (store_depth && ensure_zls_bo(ctx, rt_w, rt_h) == 0) {
     sub.flags |= VITA_SUBMIT_3D_DEPTH_STORE;
-    if (ctx->scene_preserve_stencil || ctx->stencil_test_en)
+    if (ctx->scene_preserve_stencil || ctx->stencil_test_en ||
+        ctx->scene_has_stencil_clear)
       sub.flags |= VITA_SUBMIT_3D_STENCIL_STORE;
     sub.zls_handle = ctx->zls_bo.handle;
   }
@@ -942,7 +991,8 @@ static void vita_gl_flush_preserving_state(struct vita_gl_context *ctx,
   if (ctx->num_cmds == 0U && !ctx->scene_has_clear)
     return;
 
-  int had_stencil = ctx->stencil_test_en || ctx->scene_preserve_stencil;
+  int had_stencil = ctx->stencil_test_en || ctx->scene_preserve_stencil ||
+                    ctx->scene_has_stencil_clear;
   vita_gl_ctx_flush_ex(ctx, preserve_depth);
   active_render_target(ctx, &rt_handle, &rt_stride, &rt_fmt, &rt_w, &rt_h,
                        &rt_map, &is_fbo);
@@ -1074,6 +1124,8 @@ struct vita_gl_context *vita_gl_ctx_create(int drm_fd) {
   ctx->depth_far = 1.0f;
   ctx->cull_mode = GL_BACK;
   ctx->front_face = GL_CCW;
+  ctx->alpha_func = GL_ALWAYS;
+  ctx->alpha_ref = 0.0f;
   ctx->stencil_func = GL_ALWAYS;
   ctx->stencil_cmp_mask = 0xFFU;
   ctx->stencil_write_mask = 0xFFU;
@@ -1117,6 +1169,8 @@ void vita_gl_ctx_destroy(struct vita_gl_context *ctx) {
   }
   for (i = 0; i < VITA_GL_MAX_SHADERS; i++)
     free(ctx->shaders[i].source);
+  for (i = 0; i < VITA_GL_MAX_RBOS; i++)
+    cdram_bo_free(ctx->drm_fd, &ctx->rbos[i].bo);
   cdram_bo_free(ctx->drm_fd, &ctx->zls_bo);
   cdram_bo_free(ctx->drm_fd, &ctx->preserve_bo);
   cdram_bo_free(ctx->drm_fd, &ctx->yuv_bo);
@@ -2830,6 +2884,17 @@ static void emit_draw_internal(GLenum mode, GLint first, GLsizei count,
     ecmd->stencil_dppass = dpp;
   }
 
+  if (ctx->alpha_test_en && ctx->alpha_func != GL_ALWAYS) {
+    float ar = ctx->alpha_ref;
+
+    if (ar < 0.0f)
+      ar = 0.0f;
+    else if (ar > 1.0f)
+      ar = 1.0f;
+    ecmd->ext_flags |= VITA_3D_EXT_PUNCHTHROUGH;
+    ecmd->alpha_ref = f2u32(ar);
+  }
+
   /* Fragment RGBA modulation & compiled GLSL USSE2 shader binding */
   if (do_lighting) {
     cmd->frag_rgba[0] = f2u32(1.0f);
@@ -3041,6 +3106,9 @@ VITA_GL_EXPORT void glGetIntegerv(GLenum pname, GLint *params) {
     break;
   case GL_FRAMEBUFFER_BINDING:
     *params = g_ctx ? (GLint)g_ctx->bound_fbo : 0;
+    break;
+  case GL_READ_FRAMEBUFFER_BINDING:
+    *params = g_ctx ? (GLint)g_ctx->read_fbo : 0;
     break;
   case GL_RENDERBUFFER_BINDING:
     *params = g_ctx ? (GLint)g_ctx->bound_rbo : 0;
@@ -3507,8 +3575,22 @@ VITA_GL_EXPORT void glDeleteTextures(GLsizei n, const GLuint *textures) {
     GLuint id = textures[i];
 
     if (id > 0U && id < VITA_GL_MAX_TEXTURES && g_ctx->textures[id].used) {
+      uint32_t fi;
+
       if (tex_is_queued_in_scene(g_ctx, g_ctx->textures[id].bo.handle))
         vita_gl_flush_preserving_state(g_ctx, 1);
+      for (fi = 1U; fi < VITA_GL_MAX_FBOS; fi++) {
+        if (!g_ctx->fbos[fi].used)
+          continue;
+        if (g_ctx->fbos[fi].color_tex == id)
+          g_ctx->fbos[fi].color_tex = 0U;
+        if (g_ctx->fbos[fi].depth_tex == id)
+          g_ctx->fbos[fi].depth_tex = 0U;
+        if (g_ctx->fbos[fi].stencil_tex == id)
+          g_ctx->fbos[fi].stencil_tex = 0U;
+        if (g_ctx->fbos[fi].depth_stencil_tex == id)
+          g_ctx->fbos[fi].depth_stencil_tex = 0U;
+      }
       tex_release_bo(g_ctx->drm_fd, &g_ctx->textures[id]);
       free(g_ctx->textures[id].raw_plane);
       memset(&g_ctx->textures[id], 0, sizeof(g_ctx->textures[id]));
@@ -3832,13 +3914,17 @@ VITA_GL_EXPORT void glTexImage2D(GLenum target, GLint level,
 
   (void)internalformat;
   (void)border;
-  if (!g_ctx || target != GL_TEXTURE_2D || level > 0 || width <= 0 ||
+  if (!g_ctx || target != GL_TEXTURE_2D || level < 0 || width <= 0 ||
       height <= 0)
     return;
   tid = g_ctx->bound_tex[g_ctx->active_tex_unit];
   if (tid >= VITA_GL_MAX_TEXTURES)
     return;
   t = &g_ctx->textures[tid];
+  if (level > 0) {
+    t->has_mipmaps = 1;
+    return;
+  }
 
   if (tex_is_queued_in_scene(g_ctx, t->bo.handle))
     vita_gl_flush_preserving_state(g_ctx, 1);
@@ -3870,6 +3956,8 @@ VITA_GL_EXPORT void glTexImage2D(GLenum target, GLint level,
   }
   t->gl_fmt = format;
   t->bo_dirty = 0;
+  if (t->generate_mipmap)
+    t->has_mipmaps = 1;
   t->gen++;
   if (pixels)
     upload_tex_region(g_ctx, t, 0U, 0U, (uint32_t)width, (uint32_t)height,
@@ -3883,20 +3971,61 @@ VITA_GL_EXPORT void glTexSubImage2D(GLenum target, GLint level, GLint xoffset,
   GLuint tid;
   struct vita_gl_texture *t;
 
-  if (!g_ctx || target != GL_TEXTURE_2D || level > 0 || !pixels ||
+  if (!g_ctx || target != GL_TEXTURE_2D || level < 0 || !pixels ||
       xoffset < 0 || yoffset < 0 || width <= 0 || height <= 0)
     return;
   tid = g_ctx->bound_tex[g_ctx->active_tex_unit];
   if (tid >= VITA_GL_MAX_TEXTURES)
     return;
   t = &g_ctx->textures[tid];
+  if (level > 0) {
+    t->has_mipmaps = 1;
+    return;
+  }
   if (!t->bo.handle || (uint32_t)(xoffset + width) > t->width ||
       (uint32_t)(yoffset + height) > t->height)
     return;
   if (tex_is_queued_in_scene(g_ctx, t->bo.handle))
     vita_gl_flush_preserving_state(g_ctx, 1);
+  if (t->generate_mipmap)
+    t->has_mipmaps = 1;
   upload_tex_region(g_ctx, t, (uint32_t)xoffset, (uint32_t)yoffset,
                     (uint32_t)width, (uint32_t)height, format, type, pixels);
+}
+
+VITA_GL_EXPORT void glCompressedTexImage2D(GLenum target, GLint level,
+                                           GLenum internalformat, GLsizei width,
+                                           GLsizei height, GLint border,
+                                           GLsizei imageSize,
+                                           const GLvoid *data) {
+  (void)target;
+  (void)level;
+  (void)internalformat;
+  (void)width;
+  (void)height;
+  (void)border;
+  (void)imageSize;
+  (void)data;
+  if (g_ctx)
+    g_ctx->last_error = GL_INVALID_ENUM;
+}
+
+VITA_GL_EXPORT void glCompressedTexSubImage2D(GLenum target, GLint level,
+                                              GLint xoffset, GLint yoffset,
+                                              GLsizei width, GLsizei height,
+                                              GLenum format, GLsizei imageSize,
+                                              const GLvoid *data) {
+  (void)target;
+  (void)level;
+  (void)xoffset;
+  (void)yoffset;
+  (void)width;
+  (void)height;
+  (void)format;
+  (void)imageSize;
+  (void)data;
+  if (g_ctx)
+    g_ctx->last_error = GL_INVALID_ENUM;
 }
 
 VITA_GL_EXPORT void glReadPixels(GLint x, GLint y, GLsizei width,
@@ -3963,6 +4092,11 @@ VITA_GL_EXPORT void glTexParameteri(GLenum target, GLenum pname, GLint param) {
   case GL_TEXTURE_WRAP_T:
     t->wrap_t = (GLenum)param;
     break;
+  case GL_GENERATE_MIPMAP:
+    t->generate_mipmap = param ? 1 : 0;
+    if (t->generate_mipmap && t->width > 0U && t->height > 0U)
+      t->has_mipmaps = 1;
+    break;
   default:
     break;
   }
@@ -4008,6 +4142,9 @@ VITA_GL_EXPORT void glGetTexParameteriv(GLenum target, GLenum pname,
   case GL_TEXTURE_WRAP_T:
     *params = (GLint)g_ctx->textures[tid].wrap_t;
     break;
+  case GL_GENERATE_MIPMAP:
+    *params = g_ctx->textures[tid].generate_mipmap ? 1 : 0;
+    break;
   }
 }
 
@@ -4021,7 +4158,20 @@ VITA_GL_EXPORT void glGetTexParameterfv(GLenum target, GLenum pname,
   *params = (GLfloat)iv;
 }
 
-VITA_GL_EXPORT void glGenerateMipmap(GLenum target) { (void)target; }
+VITA_GL_EXPORT void glGenerateMipmap(GLenum target) {
+  GLuint tid;
+  struct vita_gl_texture *t;
+
+  if (!g_ctx || target != GL_TEXTURE_2D)
+    return;
+  tid = g_ctx->bound_tex[g_ctx->active_tex_unit];
+  if (tid >= VITA_GL_MAX_TEXTURES)
+    return;
+  t = &g_ctx->textures[tid];
+  if (!t->used || t->width == 0U || t->height == 0U)
+    return;
+  t->has_mipmaps = 1;
+}
 
 /* Shaders & Programs */
 VITA_GL_EXPORT GLuint glCreateShader(GLenum type) {
@@ -4119,6 +4269,28 @@ VITA_GL_EXPORT void glGetShaderInfoLog(GLuint shader, GLsizei bufSize,
     infoLog[0] = '\0';
 }
 
+VITA_GL_EXPORT void glGetShaderSource(GLuint shader, GLsizei bufSize,
+                                      GLsizei *length, GLchar *source) {
+  const char *src = "";
+  size_t slen = 0;
+
+  if (g_ctx && shader > 0U && shader < VITA_GL_MAX_SHADERS &&
+      g_ctx->shaders[shader].used && g_ctx->shaders[shader].source) {
+    src = g_ctx->shaders[shader].source;
+    slen = strlen(src);
+  }
+  if (source && bufSize > 0) {
+    size_t copy_len = slen < (size_t)(bufSize - 1) ? slen : (size_t)(bufSize - 1);
+    if (copy_len > 0)
+      memcpy(source, src, copy_len);
+    source[copy_len] = '\0';
+    if (length)
+      *length = (GLsizei)copy_len;
+  } else if (length) {
+    *length = 0;
+  }
+}
+
 VITA_GL_EXPORT void glReleaseShaderCompiler(void) {}
 VITA_GL_EXPORT void glShaderBinary(GLsizei n, const GLuint *s, GLenum f,
                                    const GLvoid *b, GLsizei l) {
@@ -4183,6 +4355,21 @@ VITA_GL_EXPORT void glAttachShader(GLuint program, GLuint shader) {
 VITA_GL_EXPORT void glDetachShader(GLuint program, GLuint shader) {
   (void)program;
   (void)shader;
+}
+
+VITA_GL_EXPORT void glGetAttachedShaders(GLuint program, GLsizei maxCount,
+                                         GLsizei *count, GLuint *shaders) {
+  GLsizei n = 0;
+
+  if (g_ctx && program > 0U && program < VITA_GL_MAX_PROGRAMS &&
+      g_ctx->programs[program].used && maxCount > 0 && shaders) {
+    if (g_ctx->programs[program].vs_id && n < maxCount)
+      shaders[n++] = g_ctx->programs[program].vs_id;
+    if (g_ctx->programs[program].fs_id && n < maxCount)
+      shaders[n++] = g_ctx->programs[program].fs_id;
+  }
+  if (count)
+    *count = n;
 }
 
 VITA_GL_EXPORT void glBindAttribLocation(GLuint program, GLuint index,
@@ -4762,6 +4949,8 @@ VITA_GL_EXPORT void glDeleteFramebuffers(GLsizei n,
         vita_gl_ctx_flush(g_ctx);
         g_ctx->bound_fbo = 0U;
       }
+      if (g_ctx->read_fbo == id)
+        g_ctx->read_fbo = 0U;
       memset(&g_ctx->fbos[id], 0, sizeof(g_ctx->fbos[id]));
     }
   }
@@ -4774,44 +4963,161 @@ VITA_GL_EXPORT GLboolean glIsFramebuffer(GLuint fb) {
 }
 
 VITA_GL_EXPORT void glBindFramebuffer(GLenum target, GLuint framebuffer) {
-  if (!g_ctx || target != GL_FRAMEBUFFER || framebuffer >= VITA_GL_MAX_FBOS)
+  if (!g_ctx || framebuffer >= VITA_GL_MAX_FBOS)
     return;
-  if (g_ctx->bound_fbo != framebuffer) {
-    vita_gl_ctx_flush(g_ctx);
-    g_ctx->bound_fbo = framebuffer;
+  if (target == GL_FRAMEBUFFER || target == GL_DRAW_FRAMEBUFFER) {
+    if (g_ctx->bound_fbo != framebuffer) {
+      vita_gl_ctx_flush(g_ctx);
+      g_ctx->bound_fbo = framebuffer;
+    }
   }
+  if (target == GL_FRAMEBUFFER || target == GL_READ_FRAMEBUFFER)
+    g_ctx->read_fbo = framebuffer;
+}
+
+static GLuint fbo_for_target(GLenum target) {
+  if (!g_ctx)
+    return 0U;
+  if (target == GL_READ_FRAMEBUFFER)
+    return g_ctx->read_fbo;
+  if (target == GL_FRAMEBUFFER || target == GL_DRAW_FRAMEBUFFER)
+    return g_ctx->bound_fbo;
+  return 0U;
 }
 
 VITA_GL_EXPORT void glFramebufferTexture2D(GLenum target, GLenum attachment,
                                            GLenum textarget, GLuint texture,
                                            GLint level) {
+  GLuint fbo_id;
+  struct vita_gl_fbo *f;
+
   (void)textarget;
   (void)level;
-  if (!g_ctx || target != GL_FRAMEBUFFER || g_ctx->bound_fbo == 0U ||
-      g_ctx->bound_fbo >= VITA_GL_MAX_FBOS)
+  if (!g_ctx)
     return;
-  if (attachment == GL_COLOR_ATTACHMENT0) {
-    if (texture > 0U && texture < VITA_GL_MAX_TEXTURES &&
-        g_ctx->textures[texture].used && g_ctx->textures[texture].bo.handle &&
-        g_ctx->textures[texture].bo.sgx_va >= 0x60000000U) {
-      struct vita_gl_texture *t = &g_ctx->textures[texture];
-      struct vita_cdram_bo new_bo;
-      uint64_t bytes = (uint64_t)t->stride * t->height;
+  fbo_id = fbo_for_target(target);
+  if (fbo_id == 0U || fbo_id >= VITA_GL_MAX_FBOS || !g_ctx->fbos[fbo_id].used)
+    return;
+  f = &g_ctx->fbos[fbo_id];
+  if (fbo_id == g_ctx->bound_fbo)
+    vita_gl_ctx_flush(g_ctx);
 
-      if (cdram_bo_alloc(g_ctx->drm_fd, bytes, 4096U, &new_bo) == 0) {
-        if (t->bo.map && new_bo.map)
-          memcpy(new_bo.map, t->bo.map, (size_t)bytes);
-        cdram_bo_free(g_ctx->drm_fd, &t->bo);
-        t->bo = new_bo;
-      }
+  if (texture > 0U && texture < VITA_GL_MAX_TEXTURES &&
+      g_ctx->textures[texture].used && g_ctx->textures[texture].bo.handle &&
+      g_ctx->textures[texture].bo.sgx_va >= 0x60000000U) {
+    struct vita_gl_texture *t = &g_ctx->textures[texture];
+    struct vita_cdram_bo new_bo;
+    uint64_t bytes = (uint64_t)t->stride * t->height;
+
+    if (cdram_bo_alloc(g_ctx->drm_fd, bytes, 4096U, &new_bo) == 0) {
+      if (t->bo.map && new_bo.map)
+        memcpy(new_bo.map, t->bo.map, (size_t)bytes);
+      cdram_bo_free(g_ctx->drm_fd, &t->bo);
+      t->bo = new_bo;
     }
-    g_ctx->fbos[g_ctx->bound_fbo].color_tex = texture;
+  }
+
+  if (attachment == GL_COLOR_ATTACHMENT0) {
+    f->color_tex = texture;
+    if (texture)
+      f->color_rbo = 0U;
+  } else if (attachment == GL_DEPTH_ATTACHMENT) {
+    f->depth_tex = texture;
+    if (texture)
+      f->depth_rbo = 0U;
+  } else if (attachment == GL_STENCIL_ATTACHMENT) {
+    f->stencil_tex = texture;
+    if (texture)
+      f->stencil_rbo = 0U;
+  } else if (attachment == GL_DEPTH_STENCIL_ATTACHMENT) {
+    f->depth_stencil_tex = texture;
+    if (texture)
+      f->depth_stencil_rbo = 0U;
   }
 }
 
+static int fbo_attach_dims(const struct vita_gl_context *ctx, GLuint tex,
+                           GLuint rbo, uint32_t *w, uint32_t *h) {
+  if (tex > 0U) {
+    if (tex >= VITA_GL_MAX_TEXTURES || !ctx->textures[tex].used ||
+        ctx->textures[tex].width == 0U || ctx->textures[tex].height == 0U)
+      return -1;
+    *w = ctx->textures[tex].width;
+    *h = ctx->textures[tex].height;
+    return 1;
+  }
+  if (rbo > 0U) {
+    if (rbo >= VITA_GL_MAX_RBOS || !ctx->rbos[rbo].used ||
+        ctx->rbos[rbo].width == 0U || ctx->rbos[rbo].height == 0U)
+      return -1;
+    *w = ctx->rbos[rbo].width;
+    *h = ctx->rbos[rbo].height;
+    return 1;
+  }
+  return 0;
+}
+
 VITA_GL_EXPORT GLenum glCheckFramebufferStatus(GLenum target) {
-  (void)target;
-  return GL_FRAMEBUFFER_COMPLETE;
+  GLuint fbo_id;
+  const struct vita_gl_fbo *f;
+  uint32_t ref_w = 0U, ref_h = 0U, aw = 0U, ah = 0U;
+  int has_any = 0, st;
+
+  if (!g_ctx)
+    return GL_FRAMEBUFFER_UNSUPPORTED;
+  if (target != GL_FRAMEBUFFER && target != GL_DRAW_FRAMEBUFFER &&
+      target != GL_READ_FRAMEBUFFER)
+    return GL_FRAMEBUFFER_UNSUPPORTED;
+  fbo_id = fbo_for_target(target);
+  if (fbo_id == 0U)
+    return GL_FRAMEBUFFER_COMPLETE;
+  if (fbo_id >= VITA_GL_MAX_FBOS || !g_ctx->fbos[fbo_id].used)
+    return GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT;
+
+  f = &g_ctx->fbos[fbo_id];
+  st = fbo_attach_dims(g_ctx, f->color_tex, f->color_rbo, &aw, &ah);
+  if (st < 0)
+    return GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
+  if (st > 0) {
+    ref_w = aw;
+    ref_h = ah;
+    has_any = 1;
+  }
+
+  st = fbo_attach_dims(g_ctx, f->depth_tex, f->depth_rbo, &aw, &ah);
+  if (st < 0)
+    return GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
+  if (st > 0) {
+    if (has_any && (aw != ref_w || ah != ref_h))
+      return GL_FRAMEBUFFER_INCOMPLETE_DIMENSIONS;
+    ref_w = aw;
+    ref_h = ah;
+    has_any = 1;
+  }
+
+  st = fbo_attach_dims(g_ctx, f->stencil_tex, f->stencil_rbo, &aw, &ah);
+  if (st < 0)
+    return GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
+  if (st > 0) {
+    if (has_any && (aw != ref_w || ah != ref_h))
+      return GL_FRAMEBUFFER_INCOMPLETE_DIMENSIONS;
+    ref_w = aw;
+    ref_h = ah;
+    has_any = 1;
+  }
+
+  st = fbo_attach_dims(g_ctx, f->depth_stencil_tex, f->depth_stencil_rbo, &aw,
+                       &ah);
+  if (st < 0)
+    return GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
+  if (st > 0) {
+    if (has_any && (aw != ref_w || ah != ref_h))
+      return GL_FRAMEBUFFER_INCOMPLETE_DIMENSIONS;
+    has_any = 1;
+  }
+
+  return has_any ? GL_FRAMEBUFFER_COMPLETE
+                 : GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT;
 }
 
 VITA_GL_EXPORT void glGenRenderbuffers(GLsizei n, GLuint *renderbuffers) {
@@ -4838,8 +5144,29 @@ VITA_GL_EXPORT void glDeleteRenderbuffers(GLsizei n,
   for (i = 0; i < n; i++) {
     GLuint id = renderbuffers[i];
 
-    if (id > 0U && id < VITA_GL_MAX_RBOS)
+    if (id > 0U && id < VITA_GL_MAX_RBOS) {
+      uint32_t fi;
+
+      if (g_ctx->rbos[id].bo.handle &&
+          tex_is_queued_in_scene(g_ctx, g_ctx->rbos[id].bo.handle))
+        vita_gl_flush_preserving_state(g_ctx, 1);
+      for (fi = 1U; fi < VITA_GL_MAX_FBOS; fi++) {
+        if (!g_ctx->fbos[fi].used)
+          continue;
+        if (g_ctx->fbos[fi].color_rbo == id)
+          g_ctx->fbos[fi].color_rbo = 0U;
+        if (g_ctx->fbos[fi].depth_rbo == id)
+          g_ctx->fbos[fi].depth_rbo = 0U;
+        if (g_ctx->fbos[fi].stencil_rbo == id)
+          g_ctx->fbos[fi].stencil_rbo = 0U;
+        if (g_ctx->fbos[fi].depth_stencil_rbo == id)
+          g_ctx->fbos[fi].depth_stencil_rbo = 0U;
+      }
+      if (g_ctx->bound_rbo == id)
+        g_ctx->bound_rbo = 0U;
+      cdram_bo_free(g_ctx->drm_fd, &g_ctx->rbos[id].bo);
       memset(&g_ctx->rbos[id], 0, sizeof(g_ctx->rbos[id]));
+    }
   }
 }
 
@@ -4856,31 +5183,202 @@ VITA_GL_EXPORT void glBindRenderbuffer(GLenum target, GLuint renderbuffer) {
 
 VITA_GL_EXPORT void glRenderbufferStorage(GLenum target, GLenum internalformat,
                                           GLsizei width, GLsizei height) {
-  if (!g_ctx || target != GL_RENDERBUFFER || g_ctx->bound_rbo == 0U)
+  struct vita_gl_rbo *r;
+  int is_color;
+
+  if (!g_ctx || target != GL_RENDERBUFFER || g_ctx->bound_rbo == 0U ||
+      width <= 0 || height <= 0)
     return;
-  g_ctx->rbos[g_ctx->bound_rbo].format = internalformat;
-  g_ctx->rbos[g_ctx->bound_rbo].width = (uint32_t)width;
-  g_ctx->rbos[g_ctx->bound_rbo].height = (uint32_t)height;
+  r = &g_ctx->rbos[g_ctx->bound_rbo];
+  if (r->bo.handle && tex_is_queued_in_scene(g_ctx, r->bo.handle))
+    vita_gl_flush_preserving_state(g_ctx, 1);
+  cdram_bo_free(g_ctx->drm_fd, &r->bo);
+
+  r->format = internalformat;
+  r->width = (uint32_t)width;
+  r->height = (uint32_t)height;
+
+  is_color = (internalformat == GL_RGBA || internalformat == GL_RGB ||
+              internalformat == GL_RGBA4 || internalformat == GL_RGB5_A1 ||
+              internalformat == GL_RGB565 || internalformat == GL_RGBA8_OES ||
+              internalformat == GL_RGB8_OES);
+  r->is_color = is_color;
+  if (is_color) {
+    uint32_t bpp = (internalformat == GL_RGB565) ? 2U : 4U;
+
+    r->hw_fmt = (internalformat == GL_RGB565) ? VITA_PTLA_FMT_RGB565
+                                              : VITA_PTLA_FMT_ARGB8888;
+    r->stride = ((uint32_t)width * bpp + 63U) & ~63U;
+    cdram_bo_alloc(g_ctx->drm_fd, (uint64_t)r->stride * (uint32_t)height, 4096U,
+                   &r->bo);
+  } else {
+    r->hw_fmt = 0U;
+    r->stride = 0U;
+  }
 }
 
 VITA_GL_EXPORT void glFramebufferRenderbuffer(GLenum target, GLenum attachment,
                                               GLenum rbtarget,
                                               GLuint renderbuffer) {
+  GLuint fbo_id;
+  struct vita_gl_fbo *f;
+
   (void)rbtarget;
-  if (!g_ctx || target != GL_FRAMEBUFFER || g_ctx->bound_fbo == 0U)
+  if (!g_ctx)
     return;
-  if (attachment == GL_DEPTH_ATTACHMENT)
-    g_ctx->fbos[g_ctx->bound_fbo].depth_rbo = renderbuffer;
+  fbo_id = fbo_for_target(target);
+  if (fbo_id == 0U || fbo_id >= VITA_GL_MAX_FBOS || !g_ctx->fbos[fbo_id].used)
+    return;
+  f = &g_ctx->fbos[fbo_id];
+  if (fbo_id == g_ctx->bound_fbo)
+    vita_gl_ctx_flush(g_ctx);
+
+  if (attachment == GL_COLOR_ATTACHMENT0) {
+    f->color_rbo = renderbuffer;
+    if (renderbuffer)
+      f->color_tex = 0U;
+  } else if (attachment == GL_DEPTH_ATTACHMENT) {
+    f->depth_rbo = renderbuffer;
+    if (renderbuffer)
+      f->depth_tex = 0U;
+  } else if (attachment == GL_STENCIL_ATTACHMENT) {
+    f->stencil_rbo = renderbuffer;
+    if (renderbuffer)
+      f->stencil_tex = 0U;
+  } else if (attachment == GL_DEPTH_STENCIL_ATTACHMENT) {
+    f->depth_stencil_rbo = renderbuffer;
+    if (renderbuffer)
+      f->depth_stencil_tex = 0U;
+  }
 }
 
 VITA_GL_EXPORT void glGetFramebufferAttachmentParameteriv(GLenum t, GLenum a,
                                                           GLenum p,
                                                           GLint *params) {
-  (void)t;
-  (void)a;
-  (void)p;
-  if (params)
+  GLuint fbo_id, tex = 0U, rbo = 0U;
+  const struct vita_gl_fbo *f;
+
+  if (!g_ctx || !params)
+    return;
+  fbo_id = fbo_for_target(t);
+  if (fbo_id == 0U || fbo_id >= VITA_GL_MAX_FBOS || !g_ctx->fbos[fbo_id].used) {
     *params = 0;
+    return;
+  }
+  f = &g_ctx->fbos[fbo_id];
+  if (a == GL_COLOR_ATTACHMENT0) {
+    tex = f->color_tex;
+    rbo = f->color_rbo;
+  } else if (a == GL_DEPTH_ATTACHMENT) {
+    tex = f->depth_tex;
+    rbo = f->depth_rbo;
+  } else if (a == GL_STENCIL_ATTACHMENT) {
+    tex = f->stencil_tex;
+    rbo = f->stencil_rbo;
+  } else if (a == GL_DEPTH_STENCIL_ATTACHMENT) {
+    tex = f->depth_stencil_tex;
+    rbo = f->depth_stencil_rbo;
+  }
+
+  if (p == GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE) {
+    *params = tex ? GL_TEXTURE : (rbo ? GL_RENDERBUFFER : 0);
+  } else if (p == GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME) {
+    *params = tex ? (GLint)tex : (GLint)rbo;
+  } else if (p == GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL ||
+             p == GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE) {
+    *params = 0;
+  } else {
+    *params = 0;
+  }
+}
+
+VITA_GL_EXPORT void glBlitFramebuffer(GLint srcX0, GLint srcY0, GLint srcX1,
+                                      GLint srcY1, GLint dstX0, GLint dstY0,
+                                      GLint dstX1, GLint dstY1, GLbitfield mask,
+                                      GLenum filter) {
+  uint32_t sh = 0U, sstride = 0U, sfmt = 0U, sw = 0U, smap_h = 0U;
+  uint32_t dh = 0U, dstride = 0U, dfmt = 0U, dw = 0U, dmap_h = 0U;
+  void *smap = NULL, *dmap = NULL;
+  int sis_fbo = 0, dis_fbo = 0;
+  GLuint saved_fbo;
+  int sx, sy, dx, dy, cw, ch, y, x;
+
+  (void)filter;
+  if (!g_ctx || !(mask & GL_COLOR_BUFFER_BIT))
+    return;
+  vita_gl_ctx_flush(g_ctx);
+
+  saved_fbo = g_ctx->bound_fbo;
+  g_ctx->bound_fbo = g_ctx->read_fbo;
+  active_render_target(g_ctx, &sh, &sstride, &sfmt, &sw, &smap_h, &smap,
+                       &sis_fbo);
+  g_ctx->bound_fbo = saved_fbo;
+  active_render_target(g_ctx, &dh, &dstride, &dfmt, &dw, &dmap_h, &dmap,
+                       &dis_fbo);
+  if (!smap || !dmap || sw == 0U || smap_h == 0U || dw == 0U || dmap_h == 0U)
+    return;
+
+  sx = (srcX0 < srcX1) ? srcX0 : srcX1;
+  sy = (srcY0 < srcY1) ? srcY0 : srcY1;
+  dx = (dstX0 < dstX1) ? dstX0 : dstX1;
+  dy = (dstY0 < dstY1) ? dstY0 : dstY1;
+  cw = (srcX1 > srcX0) ? (srcX1 - srcX0) : (srcX0 - srcX1);
+  ch = (srcY1 > srcY0) ? (srcY1 - srcY0) : (srcY0 - srcY1);
+  if (cw <= 0 || ch <= 0)
+    return;
+  if (sx < 0)
+    sx = 0;
+  if (sy < 0)
+    sy = 0;
+  if (dx < 0)
+    dx = 0;
+  if (dy < 0)
+    dy = 0;
+  if (sx + cw > (int)sw)
+    cw = (int)sw - sx;
+  if (dx + cw > (int)dw)
+    cw = (int)dw - dx;
+  if (sy + ch > (int)smap_h)
+    ch = (int)smap_h - sy;
+  if (dy + ch > (int)dmap_h)
+    ch = (int)dmap_h - dy;
+  if (cw <= 0 || ch <= 0)
+    return;
+
+  __sync_synchronize();
+  for (y = 0; y < ch; y++) {
+    int ry = sis_fbo ? (sy + y) : ((int)smap_h - 1 - (sy + y));
+    int wy = dis_fbo ? (dy + y) : ((int)dmap_h - 1 - (dy + y));
+    const uint8_t *srow = (const uint8_t *)smap + (size_t)ry * sstride;
+    uint8_t *drow = (uint8_t *)dmap + (size_t)wy * dstride;
+
+    for (x = 0; x < cw; x++) {
+      uint32_t argb;
+
+      if (sfmt == VITA_PTLA_FMT_RGB565) {
+        uint16_t p = ((const uint16_t *)srow)[sx + x];
+        uint32_t r = ((p >> 11) & 0x1FU) * 255U / 31U;
+        uint32_t g = ((p >> 5) & 0x3FU) * 255U / 63U;
+        uint32_t b = (p & 0x1FU) * 255U / 31U;
+
+        argb = 0xFF000000U | (r << 16) | (g << 8) | b;
+      } else {
+        argb = ((const uint32_t *)srow)[sx + x];
+      }
+
+      if (dfmt == VITA_PTLA_FMT_RGB565) {
+        uint32_t r = (argb >> 16) & 0xFFU;
+        uint32_t g = (argb >> 8) & 0xFFU;
+        uint32_t b = argb & 0xFFU;
+
+        ((uint16_t *)drow)[dx + x] =
+            (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+      } else {
+        ((uint32_t *)drow)[dx + x] = argb;
+      }
+    }
+  }
+  __sync_synchronize();
 }
 
 VITA_GL_EXPORT void glGetRenderbufferParameteriv(GLenum t, GLenum p,
@@ -4997,6 +5495,7 @@ static const struct vita_gl_proc_entry g_gl_procs[] = {
     PROC_ENTRY(glBindBuffer),
     PROC_ENTRY(glBindFramebuffer),
     PROC_ENTRY(glBindRenderbuffer),
+    PROC_ENTRY(glBlitFramebuffer),
     PROC_ENTRY(glBindTexture),
     PROC_ENTRY(glBlendColor),
     PROC_ENTRY(glBlendEquation),
@@ -5012,6 +5511,8 @@ static const struct vita_gl_proc_entry g_gl_procs[] = {
     PROC_ENTRY(glClearStencil),
     PROC_ENTRY(glColorMask),
     PROC_ENTRY(glCompileShader),
+    PROC_ENTRY(glCompressedTexImage2D),
+    PROC_ENTRY(glCompressedTexSubImage2D),
     PROC_ENTRY(glCopyTexImage2D),
     PROC_ENTRY(glCopyTexSubImage2D),
     PROC_ENTRY(glCreateProgram),
@@ -5046,6 +5547,7 @@ static const struct vita_gl_proc_entry g_gl_procs[] = {
     PROC_ENTRY(glGenTextures),
     PROC_ENTRY(glGetActiveAttrib),
     PROC_ENTRY(glGetActiveUniform),
+    PROC_ENTRY(glGetAttachedShaders),
     PROC_ENTRY(glGetAttribLocation),
     PROC_ENTRY(glGetBooleanv),
     PROC_ENTRY(glGetBufferParameteriv),
@@ -5059,6 +5561,7 @@ static const struct vita_gl_proc_entry g_gl_procs[] = {
     PROC_ENTRY(glGetShaderInfoLog),
     PROC_ENTRY(glGetShaderiv),
     PROC_ENTRY(glGetShaderPrecisionFormat),
+    PROC_ENTRY(glGetShaderSource),
     PROC_ENTRY(glGetString),
     PROC_ENTRY(glGetTexParameterfv),
     PROC_ENTRY(glGetTexParameteriv),
@@ -5207,9 +5710,9 @@ void vita_gles2_get_tex_image(uint32_t target, int level, uint32_t format,
                               uint32_t type, void *pixels) {
   GLuint tid;
   struct vita_gl_texture *t;
-  uint32_t y;
+  uint32_t y, x;
+  uint32_t dst_bpp, dst_stride;
 
-  (void)type;
   if (!g_ctx || !pixels || target != GL_TEXTURE_2D || level > 0)
     return;
   tid = g_ctx->bound_tex[g_ctx->active_tex_unit];
@@ -5218,15 +5721,110 @@ void vita_gles2_get_tex_image(uint32_t target, int level, uint32_t format,
   t = &g_ctx->textures[tid];
   if (!t->used || !t->bo.map || t->width == 0U || t->height == 0U)
     return;
+  if (tex_is_queued_in_scene(g_ctx, t->bo.handle))
+    vita_gl_flush_preserving_state(g_ctx, 1);
   if (t->bo_dirty)
     sync_raw_plane_to_bo(t);
-  if (format == GL_RGBA && t->hw_fmt == VITA_TEX_FMT_ABGR8888) {
-    for (y = 0U; y < t->height; y++) {
-      memcpy((uint8_t *)pixels + (size_t)y * t->width * 4U,
-             (const uint8_t *)t->bo.map + (size_t)y * t->stride,
-             (size_t)t->width * 4U);
+
+  if (type == GL_UNSIGNED_SHORT_5_6_5 || type == GL_UNSIGNED_SHORT_4_4_4_4 ||
+      type == GL_UNSIGNED_SHORT_5_5_5_1) {
+    dst_bpp = 2U;
+  } else if (format == GL_RGB || format == GL_BGR_EXT) {
+    dst_bpp = 3U;
+  } else if (format == GL_ALPHA || format == GL_LUMINANCE) {
+    dst_bpp = 1U;
+  } else if (format == GL_LUMINANCE_ALPHA) {
+    dst_bpp = 2U;
+  } else {
+    dst_bpp = 4U;
+  }
+  dst_stride = t->width * dst_bpp;
+  if (g_ctx->pack_align > 1) {
+    uint32_t a = (uint32_t)g_ctx->pack_align;
+    dst_stride = (dst_stride + a - 1U) & ~(a - 1U);
+  }
+
+  __sync_synchronize();
+  for (y = 0U; y < t->height; y++) {
+    const uint8_t *srow = (const uint8_t *)t->bo.map + (size_t)y * t->stride;
+    uint8_t *drow = (uint8_t *)pixels + (size_t)y * dst_stride;
+
+    for (x = 0U; x < t->width; x++) {
+      uint8_t r = 0U, g = 0U, b = 0U, a = 255U;
+
+      if (t->hw_fmt == VITA_TEX_FMT_ABGR8888) {
+        uint32_t p = ((const uint32_t *)srow)[x];
+
+        a = (uint8_t)(p >> 24);
+        b = (uint8_t)(p >> 16);
+        g = (uint8_t)(p >> 8);
+        r = (uint8_t)p;
+      } else if (t->hw_fmt == VITA_PTLA_FMT_ARGB8888) {
+        uint32_t p = ((const uint32_t *)srow)[x];
+
+        a = (uint8_t)(p >> 24);
+        r = (uint8_t)(p >> 16);
+        g = (uint8_t)(p >> 8);
+        b = (uint8_t)p;
+      } else if (t->hw_fmt == VITA_PTLA_FMT_RGB565) {
+        uint16_t p = ((const uint16_t *)srow)[x];
+
+        r = (uint8_t)((((p >> 11) & 0x1FU) * 255U) / 31U);
+        g = (uint8_t)((((p >> 5) & 0x3FU) * 255U) / 63U);
+        b = (uint8_t)(((p & 0x1FU) * 255U) / 31U);
+      }
+
+      if (type == GL_UNSIGNED_SHORT_5_6_5) {
+        ((uint16_t *)drow)[x] =
+            (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+      } else if (type == GL_UNSIGNED_SHORT_4_4_4_4) {
+        ((uint16_t *)drow)[x] = (uint16_t)(((r >> 4) << 12) | ((g >> 4) << 8) |
+                                           ((b >> 4) << 4) | (a >> 4));
+      } else if (type == GL_UNSIGNED_SHORT_5_5_5_1) {
+        ((uint16_t *)drow)[x] = (uint16_t)(((r >> 3) << 11) | ((g >> 3) << 6) |
+                                           ((b >> 3) << 1) | ((a >= 128U) ? 1U : 0U));
+      } else if (format == GL_RGB) {
+        drow[x * 3U + 0U] = r;
+        drow[x * 3U + 1U] = g;
+        drow[x * 3U + 2U] = b;
+      } else if (format == GL_BGR_EXT) {
+        drow[x * 3U + 0U] = b;
+        drow[x * 3U + 1U] = g;
+        drow[x * 3U + 2U] = r;
+      } else if (format == GL_BGRA_EXT) {
+        drow[x * 4U + 0U] = b;
+        drow[x * 4U + 1U] = g;
+        drow[x * 4U + 2U] = r;
+        drow[x * 4U + 3U] = a;
+      } else if (format == GL_ALPHA) {
+        drow[x] = a;
+      } else if (format == GL_LUMINANCE) {
+        drow[x] = r;
+      } else if (format == GL_LUMINANCE_ALPHA) {
+        drow[x * 2U + 0U] = r;
+        drow[x * 2U + 1U] = a;
+      } else {
+        drow[x * 4U + 0U] = r;
+        drow[x * 4U + 1U] = g;
+        drow[x * 4U + 2U] = b;
+        drow[x * 4U + 3U] = a;
+      }
     }
   }
+}
+
+void vita_gles2_alpha_func(uint32_t func, float ref) {
+  if (!g_ctx)
+    return;
+  g_ctx->alpha_func = func;
+  g_ctx->alpha_ref = ref;
+}
+
+void vita_gles2_blit_framebuffer(int srcX0, int srcY0, int srcX1, int srcY1,
+                                 int dstX0, int dstY0, int dstX1, int dstY1,
+                                 uint32_t mask, uint32_t filter) {
+  glBlitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1,
+                    mask, filter);
 }
 void vita_gles2_active_texture(uint32_t texture) { glActiveTexture(texture); }
 void vita_gles2_gen_buffers(int n, uint32_t *buffers) {

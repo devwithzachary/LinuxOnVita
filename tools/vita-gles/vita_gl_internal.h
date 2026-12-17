@@ -587,6 +587,10 @@ VITA_GL_EXPORT void vita_gles2_renderbuffer_storage(uint32_t target, uint32_t in
 VITA_GL_EXPORT void vita_gles2_framebuffer_renderbuffer(uint32_t target, uint32_t attachment,
 							 uint32_t renderbuffertarget,
 							 unsigned int renderbuffer);
+VITA_GL_EXPORT void vita_gles2_alpha_func(uint32_t func, float ref);
+VITA_GL_EXPORT void vita_gles2_blit_framebuffer(int srcX0, int srcY0, int srcX1, int srcY1,
+						int dstX0, int dstY0, int dstX1, int dstY1,
+						uint32_t mask, uint32_t filter);
 
 #if defined(__cplusplus)
 }

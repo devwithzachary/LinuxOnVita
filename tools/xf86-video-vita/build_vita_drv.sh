@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build script for xf86-video-vita (vita_drv.so) targeting Alpine Linux 3.24 ARMv7
+# Build script for xf86-video-vita (vita_drv.so) targeting Alpine Linux 3.25 ARMv7
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -7,13 +7,17 @@ REPO_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 SDK_DIR="${REPO_DIR}/sources/alpine-xorg-sdk"
 OUT_SO="${1:-${REPO_DIR}/rootfs-overlay/usr/share/alpine/vita_drv.so}"
 
-ALPINE_MIRROR="https://dl-cdn.alpinelinux.org/alpine/v3.24"
+ALPINE_MIRROR="https://dl-cdn.alpinelinux.org/alpine/v3.25"
+ALPINE_SDK_VER="v3.25"
 
-# Ensure Alpine 3.24 ARMv7 Xorg + musl headers/libs are present in SDK_DIR
+# Ensure Alpine 3.25 ARMv7 Xorg + musl headers/libs are present in SDK_DIR
+if [ "$(cat "${SDK_DIR}/.sdk-version" 2>/dev/null || true)" != "${ALPINE_SDK_VER}" ]; then
+    rm -rf "${SDK_DIR}"
+fi
 if [ ! -f "${SDK_DIR}/usr/include/xorg/xorg-server.h" ] || \
    [ ! -f "${SDK_DIR}/usr/include/xorg/exa.h" ] || \
    [ ! -f "${SDK_DIR}/usr/lib/libc.so" ]; then
-    echo "=== Fetching Alpine 3.24 ARMv7 Xorg SDK headers into ${SDK_DIR} ==="
+    echo "=== Fetching Alpine 3.25 ARMv7 Xorg SDK headers into ${SDK_DIR} ==="
     mkdir -p "${SDK_DIR}"
     TMP_APK="$(mktemp -d)"
     trap 'rm -rf "${TMP_APK}"' EXIT
@@ -47,6 +51,7 @@ PYEOF
     for apk in "${TMP_APK}"/*.apk; do
         tar -xzf "${apk}" -C "${SDK_DIR}" 2>/dev/null || true
     done
+    printf '%s\n' "${ALPINE_SDK_VER}" > "${SDK_DIR}/.sdk-version"
     rm -rf "${TMP_APK}"
     trap - EXIT
 fi
@@ -63,7 +68,7 @@ LIBGCC_A="$("${CC_BIN}" -print-libgcc-file-name)"
 
 mkdir -p "$(dirname "${OUT_SO}")"
 
-echo "=== Compiling xf86-video-vita (vita_drv.so) for Alpine 3.24 ARMv7 ==="
+echo "=== Compiling xf86-video-vita (vita_drv.so) for Alpine 3.25 ARMv7 ==="
 "${CC_BIN}" \
     -march=armv7-a -mfpu=neon -mfloat-abi=hard \
     -O2 -Wall -Wextra -Wno-unused-parameter \

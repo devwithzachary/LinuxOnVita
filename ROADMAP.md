@@ -4,7 +4,7 @@ This roadmap outlines completed releases, active hardware reverse-engineering wo
 
 > [!NOTE]
 > Each hardware subsystem follows our two-stage clean-room reverse-engineering workflow proven on `vita-drm` IFTU, MIPI DSI, and PowerVR SGX543MP4+ 2D/3D:
-> 1. **On-Device VitaOS Hardware Probe** (clean-room `.vpk` probe modeled on `tools/vita-gpu-probe`) to capture exact Pervasive clocks/resets, Syscon SPI commands, TrustZone SMC calls, and MMIO register state on physical consoles.
+> 1. **On-Device VitaOS Hardware Probe** (clean-room `.vpk` probe modeled on `tools/probes/vita-gpu-probe`) to capture exact Pervasive clocks/resets, Syscon SPI commands, TrustZone SMC calls, and MMIO register state on physical consoles.
 > 2. **Native Linux 6.12 Kernel Driver + Userspace Integration** verified on physical PS Vita hardware with zero proprietary code committed to the repository.
 
 ---
@@ -14,7 +14,7 @@ This roadmap outlines completed releases, active hardware reverse-engineering wo
 ```mermaid
 flowchart LR
     V17["v1.7.0 (Released)\nIFTU KMS + SGX543 2D\nX11 EXA/Xv + Overlay"] --> V18["v1.8.0 (Released)\nSGX543MP4+ 3D GPU\nEGL + GLES2 + libGL"]
-    V18 --> V20["v2.0.0 (Active Major)\nEnd-to-End Linux + MD3\nAudio + Battery + Sleep"]
+    V18 --> V20["v2.0.0 (Released)\nEnd-to-End Linux + MD3\nAudio + Battery + Sleep"]
     V20 --> V21["v2.1.0\n6-Axis IMU + Compass\nUSB 2.0 Host & Gadget"]
     V21 --> V22["v2.2.0\nToshiba Venezia DSP\nV4L2 H.264 Hardware Decode"]
     V22 --> V23["v2.3.0\nSony Memory Card (MSIF)\nDual Cameras + DMA"]
@@ -32,8 +32,8 @@ flowchart LR
 | **[v1.6.0]** | Released | **Wireless Freedom, Web Management & Peripheral Controls** | Web-based wireless file transfer portal (`http://vita.local:8080`), Bluetooth peripheral pairing (`bluez`), handheld TUI control center (`vita-config`), native X11 Wi-Fi/CPU GUIs, and in-app GitHub update checker. |
 | **[v1.7.0]** | Released | **Hardware KMS Display, SGX543 2D GPU & Video Overlay** | `vita-drm` atomic KMS across OLED/LCD/PSTV HDMI, PowerVR SGX543MP4+ PTLA 2D acceleration + BIF MMU, IFTU Plane B YUV420/NV12 scaling overlay, custom `xf86-video-vita` EXA/Xv driver, and `vita-gpu` benchmark suite. |
 | **[v1.8.0]** | Released | **PowerVR SGX543MP4+ Full 3D GPU, OpenGL ES 2.0 & Desktop OpenGL** | Full 4-core SGX543MP4+ 3D pipeline (`VDM`/`MTE`/`TE`/`ISP`/`TSP`/`PDS`/`USSE`/`PBE`/`ZLS`), 56 MB CDRAM + 256 MB BIF MMU DRAM heaps, GPU DVFS, zero-copy X11 `DRI2`/`DRI3`, and userspace `EGL` + `GLES2` + `GLESv1_CM` + `libGL` for Moonlight, emulators, and 3D games. |
-| **[v2.0.0]** | **Active (Major)** | **End-to-End Linux Experience, Material Design 3, Native Audio & Power Management** | Direct Alpine boot (desktop or CLI, hiding read-only Buildroot), step-by-step first-launch GUI installer, Material Design 3 across website/VPK/apps, standard Linux Wi-Fi/Bluetooth/audio tools, on-board audio (`WM1803E` + HDMI), battery fuel gauge, deep sleep, and remaining `v1.8.0` 3D GPU limitations. |
-| **[v2.1.0]** | Planned | **6-Axis Motion IMU, 3-Axis Compass & USB 2.0 Host / Gadget** | Gyroscope + accelerometer + compass (`IIO` + SDL2 motion sensors for gyro aiming), PSTV rear USB-A host port (wired gamepads, drives, DACs), and Vita USB Ethernet/storage gadget mode. |
+| **[v2.0.0]** | Released | **End-to-End Linux Experience, Material Design 3, Native Audio & Power Management** | Direct Alpine boot (desktop or CLI), step-by-step MD3 first-launch GUI installer, unified Material Design 3 design across VPK/apps, standard Linux Wi-Fi/Bluetooth/audio tools, on-board audio (`WM1803E` + PSTV HDMI), battery fuel gauge, OLED/LCD sleep, PSTV 720p HDMI + USB Host + Ethernet, and 3D GPU stencil/OpenGL polish. |
+| **[v2.1.0]** | Planned | **6-Axis Motion IMU, 3-Axis Compass & Vita USB Gadget** | Gyroscope + accelerometer + compass (`IIO` + SDL2 motion sensors for gyro aiming) and PS Vita 1000/2000 USB Ethernet/storage gadget mode (`ConfigFS`). |
 | **[v2.2.0]** | Planned | **Toshiba Venezia Multimedia DSP & Hardware H.264 Video Decoding** | Clean-room Linux `v4l2_m2m` stateful H.264 hardware decoder (`/dev/video0`) on the Toshiba Venezia MeP-c5 DSP cluster for zero-CPU 720p60/1080p60 Moonlight streaming, `mpv`, and `ffmpeg`. |
 | **[v2.3.0]** | Planned | **Official Sony Memory Card (`MSIF`), Dual Cameras & Hardware DMA** | Native mounting of official Sony PS Vita Memory Cards without SD2Vita (`vita-msif`), V4L2 front/rear 60 FPS cameras (`SceCamera`), general-purpose SoC DMA, and OLED color-space control. |
 | **[v2.4.0]** | Planned | **Pocket Sysadmin, Developer Workstation & Turnkey Gaming Hub** | Network diagnostic suite (`vita-nettools`), one-command dev workstation (`vita-dev`), console font/keyboard scaler (`vita-font`), pre-configured GLES2/framebuffer emulators, fantasy consoles, and community `apk` repo. |
@@ -51,12 +51,14 @@ flowchart LR
 | **3D GPU (Phases 1-3)** | PowerVR SGX543MP4+ `VDM`/`MTE`/`TE`/`ISP`/`TCU`/`USSE`/`PBE`/`ZLS`, 56 MB CDRAM GEM heap, 222 MHz DVFS (`277.0 FPS` 3D mesh) | **Working (`v1.8.0-BETA14`)** |
 | **3D GPU (Phase 4)** | Drop-in `libgbm` + `libEGL` + `libGLESv2` + `libGL` (`X11` & `KMS/GBM`, `29.6 FPS` YUV420P, `130.4 FPS` `es2gears`) | **Working (`v1.8.0-BETA14`)** |
 | **3D GPU (Phase 5 M1-M5)** | Zero-copy X11 `DRM_PRIME` (`97.95 FPS` `es2gears`), lock-free IFTU Plane B `ARGB8888` X11 hardware cursor, `ZLS` depth load/store, `256 MB` BIF MMU DRAM heap (`312 MB` total GPU memory), `12 KB` multi-shader USSE pool, `GLSL ES 1.00 -> USSE2` fragment compiler (`reflect`/`smoothstep`/`pow`/`cross`/`saturate`), zero-copy DMA-BUF `EGLImage`, `libGLESv1_CM.so.1`, homogeneous frustum clipping, on-chip TBDR 2-unit 1x/2x overbright multitexturing, `glCopyTexImage2D`, NPOT `GL_REPEAT` auto-POT, and `libGL.so.1` (`GL_ARB_multitexture`, `GL_RGB_SCALE=2.0`, VBO, `GL_TEXTURE` matrix, `GL_FOG`, `glPushAttrib`, `GL_EXT_framebuffer_object`) | **Working (`v1.8.0`)** |
+| **3D GPU (Stage Polish)** | Hardware 8-bit stencil buffer (`ISPA`/`ISPB` compare/ops/masks), `glGetTexImage`, display lists, mipmaps, alpha-test discard, and expanded FBO/RBO support | **Working (`v2.0.0`)** |
 | **Controls, Touch & RTC** | `vita-buttons` (buttons + dual sticks) + `vita-syscon-ts` (front touchscreen + rear touchpad) + `rtc-vita` | Working |
 | **Storage (eMMC / SD2Vita)** | `sdhci-vita` on `SDIF0` (internal eMMC) and `SDIF1` (SD2Vita microSD) | Working |
 | **Wireless (Wi-Fi & BT)** | Marvell 88W8787 Wi-Fi (`mwifiex_sdio`) + Bluetooth (`btmrvl_sdio` + BlueZ) on `SDIF2` | Working |
-| **On-Board Audio** | Wolfson `WM1803E` (`I2C1`), Kermit `I2S`, speaker/headphone/mic routing, PSTV HDMI audio | Planned (`v2.0.0`) |
-| **Battery, Charger & Sleep** | Syscon/Abby fuel gauge (`power_supply`), thermal `hwmon`, `PM_SUSPEND_MEM` deep sleep | Planned (`v2.0.0`) |
-| **6-Axis IMU & USB 2.0** | `SceMotion` gyro/accel/compass (`IIO`/`evdev`), PSTV USB-A host & Vita USB gadget/OTG | Planned (`v2.1.0`) |
+| **On-Board & HDMI Audio** | Wolfson `WM1803E` (`I2C0`, speakers/headphones/mic) + PSTV `ADV7533` HDMI (`I2C1` + Kermit `SPDIF`) + `DMAC4` + PipeWire | **Working (`v2.0.0`)** |
+| **PSTV USB Host & Ethernet** | `phy-vita-usb` + `EHCI`/`OHCI` rear USB-A Host (HID keyboards, mice, touchscreens, gamepads, storage) + built-in `RTL8152` Ethernet (`eth0`) | **Working (`v2.0.0`)** |
+| **Battery, Charger & Sleep** | Syscon/Abby fuel gauge (`power_supply`), thermal `hwmon`, `softdog` watchdog, and SPI2 OLED/LCD hardware sleep + driver PM callbacks | **Working (`v2.0.0`)** |
+| **6-Axis IMU & Vita USB Gadget** | `SceMotion` gyro/accel/compass (`IIO`/`evdev`) and PS Vita 1000/2000 USB gadget/OTG | Planned (`v2.1.0`) |
 | **Venezia H.264 Codec DSP** | Toshiba Venezia MeP-c5 `v4l2_m2m` H.264 stateful hardware video decoder (`/dev/video0`) | Planned (`v2.2.0`) |
 | **MSIF Card & Cameras** | Official Sony Memory Card (`MSIF` `0xE0900000`), front/rear V4L2 CMOS cameras, SoC `DMAC` | Planned (`v2.3.0`) |
 
@@ -171,15 +173,32 @@ flowchart LR
 
 ---
 
-### [v2.0.0] - End-to-End Linux Experience, Material Design 3, Native Audio & Power Management (Active Major)
+### [v2.0.0] - End-to-End Linux Experience, Material Design 3, Native Audio & Power Management (Released)
 
 **Priority:** CRITICAL (Next Major Release - Merges previous `v1.9.0` Audio & `v2.0.0` Power milestones)
-**Focus Areas:** Transition LinuxOnVita from a developer-oriented initramfs setup into a cohesive, end-to-end Linux distribution experience with unified Material Design 3 styling, direct Alpine boot, standard Linux system utilities, native on-board audio, battery telemetry, deep sleep, and remaining 3D GPU polish.
+**Focus Areas:** Transition LinuxOnVita from a developer-oriented initramfs setup into a cohesive, end-to-end Linux distribution experience with unified Material Design 3 styling, direct Alpine boot, standard Linux system utilities, native on-board audio, battery telemetry, deep sleep, PSTV polish, and remaining 3D GPU polish.
+
+#### v2.0.0 Beta Release Plan (Path to Stable)
+
+To ship `v2.0.0` safely with real hardware feedback at each stage, development is split into six public beta phases before cutting stable `v2.0.0`:
+
+| Phase | Status | Theme | Key Deliverables & Hardware Verification |
+| :--- | :--- | :--- | :--- |
+| **`v2.0.0-BETA-1`** | **Built** | **Alpine-First Foundation & Guided Installers** | 4-step MD3 VPK wizard, first-launch graphical Linux installer, direct Alpine boot (Desktop/CLI), MD3 boot splash, lightweight XFCE4 + MD3 theme, non-root user login, zRAM/swap setup, single-pass install + `zstd` initramfs, native Alpine SSH, accurate dynamic timer clock, and DNS/input/Quake/Bluetooth/reboot fixes. |
+| **`v2.0.0-BETA-2`** | **Built** | **Alpine 3.25 & Standard Linux Desktop Tools** | Upgrade Alpine base from `3.24` to `3.25` (verified across XFCE4, `glycin`/`bwrap`, `sdl3`, and `vita-quake`). Replace custom network and Bluetooth desktop wrappers with standard upstream tools (`NetworkManager`/`nm-applet`/`nmtui`, `blueman`/`bluetoothctl`). Address early `BETA-1` tester reports. |
+| **`v2.0.0-BETA-3`** | **Built** | **Native On-Board Audio (Vita Speakers, Headphones & Mic)** | Clean-room `tools/probes/vita-audio-probe` on VitaOS (`WM1803E` on `I2C0`, Pervasive clocks/resets, Kermit `I2S7` TX / `I2S1` RX + `DMAC4`), full-duplex ALSA driver (`sound/arm/vita-audio.c`), 3.5mm auto jack-sense routing, PipeWire + WirePlumber + `pavucontrol` + XFCE4 panel volume applet + OSD, and physical `VOL+`/`VOL-` audio volume (`PS + VOL` Slim brightness). |
+| **`v2.0.0-BETA-4`** | **Built** | **Battery Fuel Gauge, Thermals & Hardware Sleep** | Syscon/Abby battery fuel gauge (`vita-battery` + `vita-usb` Mains/USB + PSTV `vita-ac`), `vita_thermal` `hwmon`, `xfce4-battery-plugin`, `lm-sensors`, `softdog` watchdog, critical battery/thermal shutdown (`vita-powerd`), SPI2 DCS OLED/LCD hardware sleep, CPU/GPU/audio low-power standby, and kernel driver PM callbacks. |
+| **`v2.0.0-BETA-5`** | **Built** | **3D GPU Polish, Initramfs Slimming & Optional Extras** | Complete remaining `v1.8.0` 3D GPU items (SGX543 8-bit hardware stencil + USSE `ATST` alpha discard, `glGetTexImage`/display lists/auto-mipmaps, FBO/RBO completeness + `glBlitFramebuffer`, and post-3D/post-sleep/boot EXA/PTLA titlebar striping fix). Slim `zImage` by removing unused bundled apps/media (`fbdoom`, `vita-gpu-demo.mp4`, legacy `vita-setup`, duplicate static tools), moving optional utilities (`webui`, `gputools`, `vpn`, `quake`) into `vita-extras`, rebuilding Welcome Guide & CPU Power Profiles in MD3, wiring native Whisker Menu power buttons, and fixing physical audio volume, Bluetooth panel/manager, Wi-Fi logout/restart, and battery indicator bugs. |
+| **`v2.0.0-BETA-6`** | **Built** | **PlayStation TV (PSTV) Hardware Bring-Up, HDMI Audio & Polish** | Validate end-to-end boot and `pstv.dtb` HDMI output (`ADV7533`), splash/installer/desktop scaling, controller-only and Bluetooth keyboard/mouse UX, wired Ethernet evaluation, PSTV `ADV7533` HDMI I2S digital audio on top of the `BETA-3` audio stack, and AC-powered / no-backlight / no-battery model handling. |
+| **`v2.0.0` Stable** | **Released** | **Cross-Hardware QA, Repo Cleanup & Docs Rewrite** | Full regression pass on Vita 1000 (OLED), Vita 2000 (Slim LCD), and PSTV (HDMI) for fresh installs and upgrades. Remove obsolete `v1.x` scripts/wrappers/stale notes, rewrite `README.md`, `USER_GUIDE.md`, and developer docs for `v2.0.0`, merge `2.0.0` into `main`, and cut stable `v2.0.0`. |
+
+#### Detailed v2.0.0 Feature Breakdown
 
 * **Direct Alpine Linux Boot (Desktop or CLI) & Hidden Read-Only Initramfs:**
   * Require Alpine Linux (Desktop or CLI) as the standard runtime environment and boot directly into it instead of exposing the read-only Buildroot environment to end users.
   * Keep the Buildroot initramfs strictly as an internal boot, storage-mount, and recovery stage so users always land directly in a persistent, writable Alpine Linux session.
-* **Step-by-Step First-Launch GUI Installation Program in Linux:**
+* **Step-by-Step Guided Installers (VitaOS VPK & First-Launch Linux GUI):**
+  * Add a 4-step Material Design 3 guided installation wizard in `LinuxOnVita.vpk` (Hardware Check -> Storage Selection -> Live Asset Installation -> Launch Linux).
   * Introduce a guided, step-by-step graphical installer on first launch in Linux to walk users through storage setup, choosing Alpine Desktop or CLI mode, Wi-Fi onboarding, user/SSH configuration, and hardware defaults.
 * **Unified Material Design 3 (MD3) Design Language:**
   * Build and adopt a consistent Material Design 3 design language across the LinuxOnVita website, the `LinuxOnVita.vpk` VitaOS launcher/installer, and all custom LinuxOnVita GUI utilities.
@@ -187,7 +206,7 @@ flowchart LR
   * Replace custom one-off system wrappers with standard upstream Linux applications wherever possible across both GUI and CLI: NetworkManager (`nm-applet` / `nmtui`) for Wi-Fi, BlueZ / `blueman` / `bluetoothctl` for Bluetooth, PipeWire / `pavucontrol` for audio, and standard desktop accessories.
   * Reserve custom LinuxOnVita tools strictly for Vita-specific hardware controls where no standard upstream application exists (such as CPU/GPU frequency profiles, Slim LCD backlight control, gamepad-to-keyboard/mouse mapping, and Syscon hardware actions).
 * **Native On-Board Audio (`snd-soc-vita`: Speakers, Headphones, Mic & PSTV HDMI - Merged from `v1.9.0`):**
-  * Build `tools/vita-audio-probe` on VitaOS to capture `I2C1` Wolfson `WM1803E` / `WM1804E` codec initialization, Pervasive audio clocks/resets, GPIO speaker/headphone amplifier enables, and Kermit `I2S` (`0xE0600000+`) + DMA ringbuffer registers during `sceAudioOutOutput`.
+  * Build `tools/probes/vita-audio-probe` on VitaOS to capture `I2C1` Wolfson `WM1803E` / `WM1804E` codec initialization, Pervasive audio clocks/resets, GPIO speaker/headphone amplifier enables, and Kermit `I2S` (`0xE0600000+`) + DMA ringbuffer registers during `sceAudioOutOutput`.
   * Implement `sound/soc/vita/vita-i2s.c` and `sound/soc/codecs/wm1803.c` for `44.1 kHz` / `48 kHz` stereo playback and built-in microphone capture.
   * Configure I2S audio packetizer registers on the `ADV7533` HDMI transmitter (`I2C1`) for native PlayStation TV HDMI digital audio.
   * Route Syscon/GPIO 3.5mm jack-sense interrupts and physical `VOL+` / `VOL-` buttons into PipeWire/ALSA profile switching and master volume control (preserving an optional brightness shortcut chord in `vita-input-mapper`).
@@ -200,6 +219,19 @@ flowchart LR
   * **Hardware 8-bit Stencil & USSE `ATST` Alpha Discard:** Complete SGX543 rev-216 `ISPA`/`ISPB` stencil control bit discovery and USSE `ATST` alpha-test discard alongside the existing `TAGWRITEDIS` + `PASSTYPE_PUNCHTHROUGH` + S8 ZLS plumbing.
   * **Remaining Desktop OpenGL 1.x Compatibility:** Implement `glGetTexImage` texture readback, display lists (`glNewList`/`glCallList`), automatic mipmap generation, and remaining uncommon pixel format conversions if needed by target OpenGL applications.
   * **FBO Completeness & Multi-Attachment Edge Cases:** Expand `libGL.so.1` FBO/RBO completeness and multi-attachment edge handling beyond standard single-color/depth-renderbuffer FBOs.
+  * **Post-3D EXA/PTLA Titlebar Pixmap Corruption:** Fix window titlebars turning into striped bars after exiting 3D applications like `quakespasm` (currently worked around by running `xfwm4 --replace`).
+* **PlayStation TV (PSTV) Hardware Testing & Polish Phase:**
+  * Validate end-to-end boot, `pstv.dtb` HDMI output (`ADV7533`), resolution/aspect scaling, `vita-splash` and first-launch `vita-installer` layout, hardware cursor, and 2D/3D SGX543 presentation on physical PSTV hardware.
+  * Polish controller-only and desktop peripheral UX for a screenless, touchless console: Bluetooth DualShock 3/4/DualSense and keyboard/mouse navigation across the guided installer and XFCE4 desktop, plus evaluating wired Ethernet (`eth0`) and pulling basic PSTV rear USB-A input forward if needed for first-boot setup.
+  * Verify native HDMI digital audio (`ADV7533` I2S) directly on physical PSTV hardware during the `v2.0.0` audio phase.
+  * Ensure all power, brightness, and telemetry tools cleanly detect PSTV (hiding LCD backlight controls and displaying AC-powered / no-battery state accurately).
+* **Initramfs (`zImage`) Slimming & Optional Alpine Extras (End of v2.0.0):**
+  * Remove unused bundled apps and media completely from `zImage` and `tools/` (`fbdoom`, `vita-gpu-demo.mp4`, legacy `v1.x` TUI scripts such as `vita-setup`, and duplicate `vita-gl-test` copies) to reduce `LinuxOnVita.vpk` size and free initramfs RAM at runtime.
+  * Move optional utilities out of `zImage` into optional Alpine Linux extra bundles selectable during install (starting with the Web Management Portal `vita-webui-server` / `S60vita-webui`, `vita-drm-test` / `vita-gl-test`, and `vita-tun`), and review relocating/dynamically linking the static X11 `vita-*-gui` tools inside Alpine.
+  * Audit Buildroot initramfs packages so `zImage` keeps only what is needed to boot, show the splash, run the installer, handle Vita input/power/storage/Wi-Fi/SSH rescue, and provide the SGX543 GPU drivers.
+* **Repository Cleanup & Full Documentation Rewrite (End of v2.0.0):**
+  * Remove obsolete `v1.x` Buildroot user-facing scripts, legacy custom wrappers replaced by standard Linux tools, stale scratch/handoff notes, and outdated screenshots across the repository.
+  * Rewrite `README.md`, `USER_GUIDE.md`, and contributor/developer docs from scratch to reflect the `v2.0.0` Alpine-first architecture, guided VPK + Linux installers, Material Design 3 design system, and complete hardware feature set.
 
 ---
 
@@ -231,6 +263,9 @@ flowchart LR
   * **Stage 2 - Linux `vita-venezia-vdec` Stateful `v4l2_m2m` Driver (`/dev/video0`):**
     * Implement the standard Linux `V4L2_PIX_FMT_H264` to `V4L2_PIX_FMT_NV12` Memory-to-Memory stateful video decoder API exporting zero-copy CDRAM `DRM_PRIME` DMA-BUFs directly into IFTU Plane B or SGX543 `EGLImage` textures.
     * Unlocks native `-hwaccel v4l2m2m` in **FFmpeg**, **Moonlight** (`960x544p60` on handheld and `720p60`/`1080p60` on PSTV with minimal CPU load), and **`mpv --hwdec=v4l2m2m`**.
+  * **Stage 3 - Moonlight Game Streaming (`moonlight-qt`) Integration:**
+    * Package a turnkey Moonlight launcher/profile once `vita-venezia-vdec` (`h264_v4l2m2m`) hardware H.264 decoding and native on-board ALSA audio are active, targeting Vita-native `960x544p60` streaming without CPU decode bottlenecks.
+    * Include known Alpine Qt6/SDL3 runtime workarounds (`QT_QUICK_BACKEND=software` for QML UI rendering, `SDL_RENDER_DRIVER=opengles2` and `SDL_VIDEO_FORCE_EGL=1` to avoid Alpine `sdl3`/`sdl2-compat` `X11_SyncWindow` crashes) and tuned UDP socket receive buffers (`net.core.rmem_max` / `net.core.rmem_default`) to prevent Wi-Fi IDR keyframe packet loss.
 
 ---
 

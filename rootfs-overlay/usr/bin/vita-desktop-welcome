@@ -2,10 +2,10 @@
 # vita-desktop-welcome: Graphical Welcome and Guide for LinuxOnVita Desktop
 
 export DISPLAY="${DISPLAY:-:0}"
-export HOME=/root
+export HOME="${HOME:-/root}"
 export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
 
-CONFIG_DIR="/root/.config/linuxonvita"
+CONFIG_DIR="${HOME}/.config/linuxonvita"
 CONFIG_FILE="${CONFIG_DIR}/welcome.conf"
 mkdir -p "$CONFIG_DIR"
 
@@ -35,8 +35,8 @@ GUIDE_TEXT="=======================================================
 =======================================================
 
 System Overview:
-* OS: Alpine Linux v3.24 (ARMv7 Cortex-A9)
-* Desktop: IceWM on vita-drm KMS + SGX543 PTLA 2D EXA
+* OS: Alpine Linux v3.25 (ARMv7 Cortex-A9)
+* Desktop: Minimal XFCE4 on vita-drm KMS + SGX543 PTLA 2D EXA
 * Video: Hardware IFTU Plane B YUV420/NV12 scaling overlay (mpv)
 * Display: 960x544 at 96 DPI (1280x720 on PlayStation TV)
 * Memory: ~25 MB RAM idle (32 MB dedicated CDRAM GPU pixmap pool)
@@ -51,22 +51,23 @@ System Overview:
 * Square (□)         : Middle Click (paste / close tabs)
 * Triangle (△)       : Enter Key (confirm dialogs)
 * Right Stick (Up/Dn): Vertical / horizontal scroll wheel
-* Start Button       : Open IceWM Application Menu
+* Start Button       : Open XFCE Whisker Menu
 * Select Button      : Escape Key (Esc)
+* VOL+ / VOL-        : Audio Volume (PS + VOL : LCD Brightness on Slim)
 * Touchscreen        : Direct finger tap & drag on screen
 * On-Screen Keyboard : Tap Keyboard icon on desktop or menu
 
 -------------------------------------------------------
  PRE-INSTALLED APPLICATIONS
 -------------------------------------------------------
-* Badwolf Web Browser: Modern WebKitGTK browser with HTML5/CSS3/JS
-* PCManFM            : Lightweight tabbed file & desktop manager
-* Xfce Task Manager  : Live CPU/RAM utilization & process monitor
-* Mousepad           : Text editor with syntax highlighting & tabs
-* Sakura Terminal    : Multi-tabbed terminal emulator
-* Matchbox Keyboard  : Touch virtual on-screen keyboard
-* Feh Image Viewer   : Lightweight image & photo viewer
-* Reboot to VitaOS   : Desktop icon to cleanly reboot back to VitaOS LiveArea
+* Wi-Fi & Network  : NetworkManager (nm-applet tray / nmtui)
+* Bluetooth        : Bluetooth Manager (blueman-manager / bluetoothctl)
+* File Manager     : Thunar (files & desktop icons)
+* Text Editor      : Mousepad
+* Image Viewer     : Ristretto
+* Terminal         : XFCE Terminal
+* On-Screen Kbd    : Matchbox touch virtual keyboard
+* Reboot to VitaOS : Desktop icon to cleanly reboot back to VitaOS LiveArea
 
 -------------------------------------------------------
  SOFTWARE & PACKAGE MANAGEMENT (APK CLI)

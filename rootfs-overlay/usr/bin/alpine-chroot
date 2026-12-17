@@ -11,6 +11,7 @@ USE_RAM=0
 DO_RECREATE=0
 MOUNT_POINT="/mnt/alpine"
 EXEC_CMD=""
+TARGET_USER=""
 
 show_usage() {
     cat << 'EOF'
@@ -109,6 +110,11 @@ while [ $# -gt 0 ]; do
         -c|--exec)
             [ -z "${2:-}" ] && { echo "Error: $1 requires a command to execute"; exit 1; }
             EXEC_CMD="$2"
+            shift 2
+            ;;
+        --user)
+            [ -z "${2:-}" ] && { echo "Error: --user requires a username"; exit 1; }
+            TARGET_USER="$2"
             shift 2
             ;;
         run)
@@ -293,7 +299,7 @@ if [ $USE_RAM -eq 0 ]; then
             mount -o remount,rw "${TARGET}" 2>/dev/null || true
         else
             echo "Mounting ${IMG_FILE} to ${TARGET}..."
-            mount -o loop,rw "${IMG_FILE}" "${TARGET}" 2>/dev/null || {
+            mount -o loop,rw,noatime,nodiratime "${IMG_FILE}" "${TARGET}" 2>/dev/null || {
                 echo "Error: Failed to mount ${IMG_FILE} via loopback. Falling back to RAM mode."
                 USE_RAM=1
                 TARGET="/tmp/alpine"
@@ -317,35 +323,40 @@ if [ ! -f "${TARGET}/bin/sh" ]; then
 
     # Set up DNS resolv.conf
     mkdir -p "${TARGET}/etc"
-    cp /etc/resolv.conf "${TARGET}/etc/resolv.conf" 2>/dev/null || {
-        echo "nameserver 1.1.1.1" > "${TARGET}/etc/resolv.conf"
-        echo "nameserver 8.8.8.8" >> "${TARGET}/etc/resolv.conf"
-    }
+    if grep -qs '^nameserver[[:space:]]' /etc/resolv.conf 2>/dev/null; then
+        cat /etc/resolv.conf > "${TARGET}/etc/resolv.conf" 2>/dev/null || true
+    elif ! grep -qs '^nameserver[[:space:]]' "${TARGET}/etc/resolv.conf" 2>/dev/null; then
+        printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "${TARGET}/etc/resolv.conf" 2>/dev/null || true
+    fi
 
-    # Set up APK repositories (Alpine 3.24)
+    # Set up APK repositories (Alpine 3.25)
     if [ ! -s "${TARGET}/etc/apk/repositories" ]; then
         REPO_BASE="http://dl-cdn.alpinelinux.org/alpine"
         mkdir -p "${TARGET}/etc/apk"
-        printf '%s/v3.24/main\n%s/v3.24/community\n' "${REPO_BASE}" "${REPO_BASE}" > "${TARGET}/etc/apk/repositories"
+        printf '%s/v3.25/main\n%s/v3.25/community\n' "${REPO_BASE}" "${REPO_BASE}" > "${TARGET}/etc/apk/repositories"
     fi
 
     echo "Alpine Linux rootfs initialized successfully."
     echo ""
 fi
 
-# Ensure APK repositories point to v3.24 (upgrading any older v3.20 configs)
+# Ensure APK repositories point to v3.25 (upgrading any older configs)
 if [ -f "${TARGET}/etc/apk/repositories" ]; then
-    sed -i 's/v3\.[0-9]*/v3.24/g' "${TARGET}/etc/apk/repositories" 2>/dev/null || true
+    sed -i 's/v3\.[0-9]*/v3.25/g' "${TARGET}/etc/apk/repositories" 2>/dev/null || true
     if ! grep -qs '@testing ' "${TARGET}/etc/apk/repositories" 2>/dev/null; then
         printf '@testing http://dl-cdn.alpinelinux.org/alpine/edge/testing\n' >> "${TARGET}/etc/apk/repositories" 2>/dev/null || true
     fi
 fi
 
 # Always sync active host DNS into chroot
-[ -f /etc/resolv.conf ] && cp /etc/resolv.conf "${TARGET}/etc/resolv.conf" 2>/dev/null || true
+if grep -qs '^nameserver[[:space:]]' /etc/resolv.conf 2>/dev/null; then
+    cat /etc/resolv.conf > "${TARGET}/etc/resolv.conf" 2>/dev/null || true
+elif ! grep -qs '^nameserver[[:space:]]' "${TARGET}/etc/resolv.conf" 2>/dev/null; then
+    printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "${TARGET}/etc/resolv.conf" 2>/dev/null || true
+fi
 
 # Ensure mountpoint subdirectories exist
-mkdir -p "${TARGET}/proc" "${TARGET}/sys" "${TARGET}/dev" "${TARGET}/dev/pts" "${TARGET}/dev/shm"
+mkdir -p "${TARGET}/proc" "${TARGET}/sys" "${TARGET}/dev" "${TARGET}/dev/pts" "${TARGET}/dev/shm" "${TARGET}/run"
 
 # Bind system pseudo-filesystems
 mountpoint -q "${TARGET}/proc" || mount -t proc proc "${TARGET}/proc"
@@ -353,9 +364,14 @@ mountpoint -q "${TARGET}/sys"  || mount -t sysfs sysfs "${TARGET}/sys"
 mountpoint -q "${TARGET}/dev"  || mount --bind /dev "${TARGET}/dev"
 mountpoint -q "${TARGET}/dev/pts" || mount -t devpts devpts "${TARGET}/dev/pts" -o mode=0620,gid=5,ptmxmode=0666 2>/dev/null || true
 mountpoint -q "${TARGET}/dev/shm" || mount -t tmpfs tmpfs "${TARGET}/dev/shm" -o mode=1777 2>/dev/null || true
+mountpoint -q "${TARGET}/run" || mount -t tmpfs tmpfs "${TARGET}/run" -o mode=0755 2>/dev/null || true
 
 # Clean up all bind mounts - always runs on exit, Ctrl+C, or kill
 cleanup_chroot() {
+    killall -15 sshd 2>/dev/null || true
+    [ -x /usr/bin/vita-alpine-services ] && /usr/bin/vita-alpine-services stop "${TARGET}" 2>/dev/null || true
+    usleep 150000 2>/dev/null || true
+    umount "${TARGET}/run"     2>/dev/null || true
     umount "${TARGET}/dev/shm" 2>/dev/null || true
     umount "${TARGET}/dev/pts" 2>/dev/null || true
     umount "${TARGET}/dev"     2>/dev/null || true
@@ -421,8 +437,13 @@ ln -sf reboot "${TARGET}/sbin/halt" 2>/dev/null || true
 [ -f /usr/bin/vita-storage ] && cp -f /usr/bin/vita-storage "${TARGET}/usr/bin/vita-storage" 2>/dev/null || true
 [ -f /usr/bin/vita-gpu ] && cp -f /usr/bin/vita-gpu "${TARGET}/usr/bin/vita-gpu" 2>/dev/null || true
 [ -f /usr/bin/vita-quake ] && cp -f /usr/bin/vita-quake "${TARGET}/usr/bin/vita-quake" 2>/dev/null || true
-[ -f /usr/bin/vita-drm-test ] && cp -f /usr/bin/vita-drm-test "${TARGET}/usr/bin/vita-drm-test" 2>/dev/null || true
-chmod +x "${TARGET}/usr/bin/vita-reboot" "${TARGET}/usr/bin/reboot" "${TARGET}/sbin/reboot" "${TARGET}/usr/bin/vita-storage" "${TARGET}/usr/bin/vita-gpu" "${TARGET}/usr/bin/vita-quake" "${TARGET}/usr/bin/vita-drm-test" 2>/dev/null || true
+[ -f /usr/bin/vita-extras ] && cp -f /usr/bin/vita-extras "${TARGET}/usr/bin/vita-extras" 2>/dev/null || true
+if [ -d /usr/share/alpine/extras ]; then
+    mkdir -p "${TARGET}/usr/share/linuxonvita/extras"
+    cp -af /usr/share/alpine/extras/. "${TARGET}/usr/share/linuxonvita/extras/" 2>/dev/null || true
+    [ -f /usr/share/alpine/vita-gl-test ] && cp -f /usr/share/alpine/vita-gl-test "${TARGET}/usr/share/linuxonvita/extras/vita-gl-test" 2>/dev/null || true
+fi
+chmod +x "${TARGET}/usr/bin/vita-reboot" "${TARGET}/usr/bin/reboot" "${TARGET}/sbin/reboot" "${TARGET}/usr/bin/vita-storage" "${TARGET}/usr/bin/vita-gpu" "${TARGET}/usr/bin/vita-quake" "${TARGET}/usr/bin/vita-extras" 2>/dev/null || true
 
 # Deploy SGX543MP4+ userspace GBM + EGL + GLES2 + GL1 libraries into /usr/local/lib
 if [ -f /usr/share/alpine/libGLESv2.so.2 ] && [ -f /usr/share/alpine/libEGL.so.1 ]; then
@@ -442,8 +463,11 @@ if [ -f /usr/share/alpine/libGLESv2.so.2 ] && [ -f /usr/share/alpine/libEGL.so.1
     printf '/lib:/usr/local/lib:/usr/lib\n' > "${TARGET}/etc/ld-musl-armhf.path" 2>/dev/null || true
     mkdir -p "${TARGET}/etc/profile.d" 2>/dev/null || true
     cat << 'PROF_EOF' > "${TARGET}/etc/profile.d/vita-gpu.sh"
+export LD_LIBRARY_PATH="/usr/local/lib:/usr/lib:/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export SDL_JOYSTICK_DISABLE_UDEV=1
 export SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1
+export SDL_VIDEO_GL_DRIVER=/usr/local/lib/libGL.so.1
+export SDL_VIDEO_EGL_DRIVER=/usr/local/lib/libEGL.so.1
 PROF_EOF
     chmod 0644 "${TARGET}/etc/profile.d/vita-gpu.sh" 2>/dev/null || true
     if [ -f /usr/share/alpine/vita-gl-test ]; then
@@ -453,6 +477,43 @@ PROF_EOF
 fi
 
 if [ -z "${EXEC_CMD:-}" ]; then
+    if [ $USE_RAM -eq 0 ]; then
+        [ -x /usr/bin/vita-alpine-services ] && /usr/bin/vita-alpine-services start "${TARGET}" 2>/dev/null || true
+    fi
+    if [ $USE_RAM -eq 0 ] && [ -x "${TARGET}/usr/sbin/sshd" ]; then
+        mkdir -p "${TARGET}/etc/ssh/sshd_config.d" "${TARGET}/var/empty" "${TARGET}/run"
+        chmod 755 "${TARGET}/etc/ssh" "${TARGET}/var/empty" 2>/dev/null || true
+        for kdir in /mnt/ux0/linux/ssh /mnt/ur0/linux/ssh; do
+            if [ -s "${kdir}/ssh_host_ed25519_key" ] || [ -s "${kdir}/ssh_host_rsa_key" ] || [ -s "${kdir}/ssh_host_ecdsa_key" ]; then
+                cp -f "${kdir}"/ssh_host_*_key* "${TARGET}/etc/ssh/" 2>/dev/null || true
+                break
+            fi
+        done
+        chroot "${TARGET}" /usr/bin/ssh-keygen -A >/dev/null 2>&1 || true
+        for kdir in /mnt/ux0/linux/ssh /mnt/ur0/linux/ssh; do
+            kbase=$(dirname "$kdir")
+            if [ -d "$kbase" ] && [ -w "$kbase" ]; then
+                mkdir -p "$kdir" 2>/dev/null || true
+                if [ ! -s "${kdir}/ssh_host_ed25519_key" ] && [ -s "${TARGET}/etc/ssh/ssh_host_ed25519_key" ]; then
+                    cp -f "${TARGET}/etc/ssh"/ssh_host_*_key* "${kdir}/" 2>/dev/null || true
+                fi
+                break
+            fi
+        done
+        chown 0:0 "${TARGET}/etc/ssh"/ssh_host_* 2>/dev/null || true
+        chmod 600 "${TARGET}/etc/ssh"/ssh_host_*_key 2>/dev/null || true
+        chmod 644 "${TARGET}/etc/ssh"/ssh_host_*_key.pub 2>/dev/null || true
+        cat << 'SSH_EOF' > "${TARGET}/etc/ssh/sshd_config.d/10-linuxonvita.conf"
+PasswordAuthentication yes
+PubkeyAuthentication yes
+PermitRootLogin yes
+SSH_EOF
+        if [ -f "${TARGET}/etc/ssh/sshd_config" ] && ! grep -qs 'sshd_config\.d' "${TARGET}/etc/ssh/sshd_config" 2>/dev/null; then
+            printf '\nInclude /etc/ssh/sshd_config.d/*.conf\n' >> "${TARGET}/etc/ssh/sshd_config"
+        fi
+        pidof sshd >/dev/null 2>&1 || chroot "${TARGET}" /usr/sbin/sshd 2>/dev/null || true
+    fi
+
     echo "========================================================="
     echo " Welcome to Alpine Linux Userland (chroot)              "
     echo "========================================================="
@@ -470,7 +531,11 @@ if [ -z "${EXEC_CMD:-}" ]; then
     echo ""
 
     # Execute login shell inside Alpine chroot
-    chroot "${TARGET}" /bin/sh -l
+    if [ -n "${TARGET_USER}" ] && [ "${TARGET_USER}" != "root" ] && grep -q "^${TARGET_USER}:" "${TARGET}/etc/passwd" 2>/dev/null; then
+        chroot "${TARGET}" /bin/su - "${TARGET_USER}"
+    else
+        chroot "${TARGET}" /bin/sh -l
+    fi
 else
     # Execute command inside Alpine chroot
     chroot "${TARGET}" /bin/sh -c "${EXEC_CMD}"

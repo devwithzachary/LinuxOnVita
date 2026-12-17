@@ -1,0 +1,1455 @@
+diff --git a/arch/arm/boot/dts/vita.dtsi b/arch/arm/boot/dts/vita.dtsi
+index 9569302d6..e22723bf7 100644
+--- a/arch/arm/boot/dts/vita.dtsi
++++ b/arch/arm/boot/dts/vita.dtsi
+@@ -299,6 +299,10 @@ syscon-buttons {
+ 				syscon-rtc {
+ 					compatible = "vita,syscon-rtc";
+ 				};
++
++				syscon-battery {
++					compatible = "vita,syscon-battery";
++				};
+ 			};
+ 
+ 		};
+diff --git a/drivers/gpio/gpio-vita.c b/drivers/gpio/gpio-vita.c
+index 2149d916a..eaf61eb21 100644
+--- a/drivers/gpio/gpio-vita.c
++++ b/drivers/gpio/gpio-vita.c
+@@ -148,7 +148,8 @@ static struct irq_chip vita_gpio_irqchip = {
+ 	.name		= "vita-gpio",
+ 	.irq_mask	= vita_gpio_irq_mask,
+ 	.irq_unmask	= vita_gpio_irq_unmask,
+-	.irq_set_type	= vita_gpio_irq_set_type
++	.irq_set_type	= vita_gpio_irq_set_type,
++	.flags		= IRQCHIP_SKIP_SET_WAKE,
+ };
+ 
+ static int vita_gpio_probe(struct platform_device *pdev)
+diff --git a/drivers/gpu/drm/vita/vita_drm.c b/drivers/gpu/drm/vita/vita_drm.c
+index ef3dd22b6..5e7ad8e7e 100644
+--- a/drivers/gpu/drm/vita/vita_drm.c
++++ b/drivers/gpu/drm/vita/vita_drm.c
+@@ -16,6 +16,7 @@
+ #include <linux/align.h>
+ #include <linux/atomic.h>
+ #include <linux/bitops.h>
++#include <linux/bitrev.h>
+ #include <linux/delay.h>
+ #include <linux/dma-fence.h>
+ #include <linux/dma-mapping.h>
+@@ -28,6 +29,8 @@
+ #include <linux/mm.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
++#include <linux/pm.h>
++#include <linux/sysfs.h>
+ #include <linux/of.h>
+ #include <linux/of_irq.h>
+ #include <linux/of_platform.h>
+@@ -68,6 +71,7 @@
+ #include <drm/drm_gem_framebuffer_helper.h>
+ #include <drm/drm_ioctl.h>
+ #include <drm/drm_modes.h>
++#include <drm/drm_modeset_helper.h>
+ #include <drm/drm_module.h>
+ #include <drm/drm_plane.h>
+ #include <drm/drm_probe_helper.h>
+@@ -153,6 +157,12 @@ MODULE_PARM_DESC(iftu_alpha_mode,
+ #define DSI_REG_SCANLINE 0x4CU
+ #define DSI_REG_IRQ_STATUS 0x50U
+ #define DSI_REG_IRQ_ENABLE 0x54U
++
++/* SPI2 (panel DCS bus) and Pervasive SPI2 clock/reset registers */
++#define VITA_SPI2_PA		0xE0A20000UL
++#define VITA_PERV_BASE_PA	0xE3101000UL
++#define VITA_PERV_RST_SPI2_OFF	0x010CU
++#define VITA_PERV_GATE_SPI2_OFF	0x110CU
+ #define DSI_IRQ_VBLANK_BIT BIT(1)
+ 
+ /* SGX543MP4+ Syscon, TrustZone SMC, Pervasive & Hydra Master PTLA constants */
+@@ -568,6 +578,7 @@ struct vita_drm_device {
+ 
+ 	/* SGX543MP4+ PTLA 2D Engine & 2-level BIF MMU */
+ 	struct mutex ptla_lock;
++	struct mutex sleep_lock;
+ 	struct delayed_work sgx_init_work;
+ 	unsigned int sgx_init_retries;
+ 	bool sgx_online;
+@@ -588,6 +599,8 @@ struct vita_drm_device {
+ 	u32 gpu_volt_088e;
+ 	u32 manual_clk_mhz;
+ 	u32 auto_clk_refs;
++	bool sleep_mode;
++	u32 saved_gpu_clk_mhz;
+ 
+ 	struct gen_pool *threed_pool;
+ 	struct gen_pool *dram_pool;
+@@ -722,6 +735,11 @@ static void vita_iftu_disable_plane(struct vita_drm_device *vdev,
+ 
+ 	writel(1U, regs + IFTU_CFG_BASE(next_cfg) + IFTU_CFG_CTRL);
+ 	writel(1U, regs + IFTU_CFG_BASE(active_cfg) + IFTU_CFG_CTRL);
++	if (idx == 0U) {
++		writel(0U, regs + IFTU_PLANE_BG_Y);
++		writel(0x80U, regs + IFTU_PLANE_BG_CB);
++		writel(0x80U, regs + IFTU_PLANE_BG_CR);
++	}
+ 	if (idx == 1U) {
+ 		/* Never touch Plane A (P0) alpha; reset only Plane B (P1) to 0% alpha */
+ 		writel(0U, regs + IFTU_PLANE_ALPHA_VALUE);
+@@ -6735,6 +6753,7 @@ static int vita_drm_probe(struct platform_device *pdev)
+ 	spin_lock_init(&vdev->hw_lock);
+ 	spin_lock_init(&vdev->fence_lock);
+ 	mutex_init(&vdev->ptla_lock);
++	mutex_init(&vdev->sleep_lock);
+ 	init_waitqueue_head(&vdev->sgx_irq_wq);
+ 	INIT_DELAYED_WORK(&vdev->sgx_init_work, vita_sgx_init_work_fn);
+ 	vdev->sgx_irq = -1;
+@@ -6965,6 +6984,201 @@ static void vita_drm_shutdown(struct platform_device *pdev)
+ 	vita_sgx_fini(vdev);
+ }
+ 
++static void vita_panel_spi2_send_cmd(u8 cmd)
++{
++	void __iomem *spi;
++	void __iomem *perv;
++	u32 tmpbuff = 0;
++	u32 tmpbuff_size = 0;
++	u32 val;
++	int timeout;
++
++	spi = ioremap(VITA_SPI2_PA, 0x100);
++	perv = ioremap(VITA_PERV_BASE_PA, 0x2000);
++	if (!spi || !perv) {
++		if (spi)
++			iounmap(spi);
++		if (perv)
++			iounmap(perv);
++		return;
++	}
++
++	/* Ensure SPI2 reset deasserted and clock enabled */
++	val = readl(perv + VITA_PERV_RST_SPI2_OFF) & ~1U;
++	writel(val, perv + VITA_PERV_RST_SPI2_OFF);
++	val = readl(perv + VITA_PERV_GATE_SPI2_OFF) | 1U;
++	writel(val, perv + VITA_PERV_GATE_SPI2_OFF);
++	(void)readl(perv + VITA_PERV_GATE_SPI2_OFF);
++
++	/* Ensure SPI2 timing/mode matches libbaremetal spi_init(2) */
++	writel(0x30001U, spi + 0x08);
++	writel(0xFU, spi + 0x14);
++	writel(3U, spi + 0x0C);
++	writel(0U, spi + 0x20);
++	(void)readl(spi + 0x20);
++
++	/* Drain any stale RX FIFO entries */
++	for (timeout = 10000; timeout > 0 && readl(spi + 0x28); timeout--)
++		(void)readl(spi + 0x00);
++
++	writel(0x30001U, spi + 0x08);
++	writel(1U, spi + 0x10);
++
++	/* 9-bit command byte (D/CX=0, MSB-first via bitrev8) */
++	tmpbuff |= ((u32)bitrev8(cmd) << 1) << tmpbuff_size;
++	tmpbuff_size += 9U;
++
++	/* Pad with 9-bit 0x000 NOPs until aligned to 16-bit halfwords */
++	while (tmpbuff_size > 0U) {
++		tmpbuff_size += 9U;
++		while (tmpbuff_size > 15U) {
++			for (timeout = 100000;
++			     timeout > 0 && readl(spi + 0x2C) == 0x7FU;
++			     timeout--)
++				cpu_relax();
++			writel(tmpbuff & 0xFFFFU, spi + 0x04);
++			tmpbuff >>= 16;
++			tmpbuff_size -= 16U;
++		}
++	}
++
++	for (timeout = 100000; timeout > 0 && readl(spi + 0x2C); timeout--)
++		cpu_relax();
++	for (timeout = 10000; timeout > 0 && readl(spi + 0x28); timeout--)
++		(void)readl(spi + 0x00);
++
++	writel(0U, spi + 0x10);
++	for (timeout = 100000; timeout > 0 && (readl(spi + 0x10) & 1U); timeout--)
++		cpu_relax();
++
++	writel(0x30001U, spi + 0x08);
++	(void)readl(spi + 0x08);
++	wmb();
++
++	val = readl(perv + VITA_PERV_GATE_SPI2_OFF) & ~1U;
++	writel(val, perv + VITA_PERV_GATE_SPI2_OFF);
++
++	iounmap(perv);
++	iounmap(spi);
++}
++
++static void vita_panel_hw_sleep(struct vita_drm_device *vdev, bool sleep)
++{
++	if (vdev->panel != VITA_PANEL_OLED && vdev->panel != VITA_PANEL_LCD)
++		return;
++
++	if (sleep) {
++		vita_panel_spi2_send_cmd(0x28); /* MIPI DCS Display Off */
++		msleep(vdev->panel == VITA_PANEL_LCD ? 80 : 20);
++		vita_panel_spi2_send_cmd(0x10); /* MIPI DCS Sleep In */
++		msleep(60);
++	} else {
++		vita_panel_spi2_send_cmd(0x11); /* MIPI DCS Sleep Out */
++		msleep(130);
++		vita_panel_spi2_send_cmd(0x29); /* MIPI DCS Display On */
++		msleep(20);
++	}
++}
++
++static int vita_drm_set_sleep_mode(struct vita_drm_device *vdev, bool sleep)
++{
++	mutex_lock(&vdev->sleep_lock);
++	if (sleep == vdev->sleep_mode) {
++		mutex_unlock(&vdev->sleep_lock);
++		return 0;
++	}
++
++	if (sleep) {
++		vita_panel_hw_sleep(vdev, true);
++		mutex_lock(&vdev->ptla_lock);
++		if (vdev->sgx_online) {
++			vdev->saved_gpu_clk_mhz = vdev->gpu_clock_mhz ?
++						  vdev->gpu_clock_mhz : 111U;
++			(void)vita_sgx_set_clock_locked(vdev, 41U);
++		}
++		mutex_unlock(&vdev->ptla_lock);
++		vdev->sleep_mode = true;
++	} else {
++		mutex_lock(&vdev->ptla_lock);
++		if (vdev->sgx_online) {
++			u32 restore_mhz = vdev->saved_gpu_clk_mhz ?
++					  vdev->saved_gpu_clk_mhz : 111U;
++			(void)vita_sgx_set_clock_locked(vdev, restore_mhz);
++		}
++		mutex_unlock(&vdev->ptla_lock);
++		vita_panel_hw_sleep(vdev, false);
++		vdev->sleep_mode = false;
++	}
++	mutex_unlock(&vdev->sleep_lock);
++	return 0;
++}
++
++static ssize_t sleep_mode_show(struct device *dev,
++			       struct device_attribute *attr, char *buf)
++{
++	struct vita_drm_device *vdev = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%d\n", vdev && vdev->sleep_mode ? 1 : 0);
++}
++
++static ssize_t sleep_mode_store(struct device *dev,
++				struct device_attribute *attr,
++				const char *buf, size_t count)
++{
++	struct vita_drm_device *vdev = dev_get_drvdata(dev);
++	unsigned int val;
++	int ret;
++
++	if (!vdev)
++		return -ENODEV;
++
++	ret = kstrtouint(buf, 0, &val);
++	if (ret)
++		return ret;
++
++	ret = vita_drm_set_sleep_mode(vdev, !!val);
++	return ret ? ret : count;
++}
++
++static DEVICE_ATTR_RW(sleep_mode);
++
++static struct attribute *vita_drm_attrs[] = {
++	&dev_attr_sleep_mode.attr,
++	NULL,
++};
++ATTRIBUTE_GROUPS(vita_drm);
++
++static int vita_drm_suspend(struct device *dev)
++{
++	struct vita_drm_device *vdev = dev_get_drvdata(dev);
++	int ret;
++
++	if (!vdev)
++		return 0;
++
++	vita_drm_set_sleep_mode(vdev, true);
++	ret = drm_mode_config_helper_suspend(&vdev->drm);
++	if (ret)
++		vita_drm_set_sleep_mode(vdev, false);
++	return ret;
++}
++
++static int vita_drm_resume(struct device *dev)
++{
++	struct vita_drm_device *vdev = dev_get_drvdata(dev);
++	int ret;
++
++	if (!vdev)
++		return 0;
++
++	ret = drm_mode_config_helper_resume(&vdev->drm);
++	vita_drm_set_sleep_mode(vdev, false);
++	return ret;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(vita_drm_pm_ops, vita_drm_suspend,
++				vita_drm_resume);
++
+ static const struct of_device_id vita_drm_of_match[] = {
+ 	{ .compatible = "vita,iftu-display" },
+ 	{ /* sentinel */ }
+@@ -6978,6 +7192,8 @@ static struct platform_driver vita_drm_platform_driver = {
+ 	.driver		= {
+ 		.name		= "vita-drm",
+ 		.of_match_table	= vita_drm_of_match,
++		.dev_groups	= vita_drm_groups,
++		.pm		= pm_sleep_ptr(&vita_drm_pm_ops),
+ 	},
+ };
+ 
+diff --git a/drivers/input/joystick/vita-buttons.c b/drivers/input/joystick/vita-buttons.c
+index 46831e800..94a6591cd 100644
+--- a/drivers/input/joystick/vita-buttons.c
++++ b/drivers/input/joystick/vita-buttons.c
+@@ -6,6 +6,7 @@
+ #include <linux/input.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
++#include <linux/sysfs.h>
+ #include <linux/types.h>
+ #include <linux/mfd/vita-syscon.h>
+ 
+@@ -31,8 +32,45 @@ struct vita_syscon_buttons {
+ 	struct vita_syscon *syscon;
+ 	struct input_dev *input;
+ 	struct device *dev;
++	bool sleep_mode;
+ };
+ 
++static ssize_t sleep_mode_show(struct device *dev,
++			       struct device_attribute *attr, char *buf)
++{
++	struct vita_syscon_buttons *pad = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%d\n", pad && pad->sleep_mode ? 1 : 0);
++}
++
++static ssize_t sleep_mode_store(struct device *dev,
++				struct device_attribute *attr,
++				const char *buf, size_t count)
++{
++	struct vita_syscon_buttons *pad = dev_get_drvdata(dev);
++	unsigned int val;
++	int ret;
++
++	if (!pad || !pad->input)
++		return -ENODEV;
++
++	ret = kstrtouint(buf, 0, &val);
++	if (ret)
++		return ret;
++
++	pad->sleep_mode = !!val;
++	input_set_poll_interval(pad->input, pad->sleep_mode ? 120 : 16);
++	return count;
++}
++
++static DEVICE_ATTR_RW(sleep_mode);
++
++static struct attribute *vita_buttons_attrs[] = {
++	&dev_attr_sleep_mode.attr,
++	NULL,
++};
++ATTRIBUTE_GROUPS(vita_buttons);
++
+ static void vita_syscon_buttons_poll(struct input_dev *input)
+ {
+ 	struct vita_syscon_buttons *pad = input_get_drvdata(input);
+@@ -105,6 +143,7 @@ static int vita_syscon_buttons_probe(struct platform_device *pdev)
+ 
+ 	pad->syscon = syscon;
+ 	pad->dev = dev;
++	platform_set_drvdata(pdev, pad);
+ 
+ 	idev = devm_input_allocate_device(dev);
+ 	if (!idev)
+@@ -173,6 +212,7 @@ static struct platform_driver vita_syscon_buttons_driver = {
+ 	.driver = {
+ 		.name = "vita-syscon-buttons",
+ 		.of_match_table = vita_syscon_buttons_of_match,
++		.dev_groups = vita_buttons_groups,
+ 	},
+ 	.probe = vita_syscon_buttons_probe,
+ };
+diff --git a/drivers/mfd/vita-syscon.c b/drivers/mfd/vita-syscon.c
+index 03a1d54e5..8c56c2947 100644
+--- a/drivers/mfd/vita-syscon.c
++++ b/drivers/mfd/vita-syscon.c
+@@ -12,6 +12,7 @@
+ #include <linux/of_irq.h>
+ #include <linux/mfd/core.h>
+ #include <linux/mfd/vita-syscon.h>
++#include <linux/pm.h>
+ #include <linux/reboot.h>
+ 
+ /* From sdhci-vita.c -- full SDHCI re-init after WiFi power change */
+@@ -426,6 +427,10 @@ static const struct mfd_cell vita_syscon_devs[] = {
+ 		.name = "vita-syscon-rtc",
+ 		.of_compatible = "vita,syscon-rtc"
+ 	},
++	{
++		.name = "vita-syscon-battery",
++		.of_compatible = "vita,syscon-battery"
++	},
+ };
+ 
+ static inline void syscon_set_tx_gpio(struct vita_syscon *syscon, int is_on)
+@@ -664,6 +669,9 @@ static irqreturn_t vita_syscon_rx_gpio_irq_handler(int irq, void *dev_id)
+ {
+ 	struct vita_syscon *syscon = dev_id;
+ 
++	if (READ_ONCE(syscon->suspended))
++		pm_wakeup_hard_event(syscon->dev);
++
+ 	complete(&syscon->rx_irq);
+ 
+ 	return IRQ_HANDLED;
+@@ -710,6 +718,8 @@ static int vita_syscon_probe(struct spi_device *spi)
+ 	spi_set_drvdata(spi, syscon);
+ 	syscon->dev = &spi->dev;
+ 	syscon->spi = spi;
++	syscon->irq = irq;
++	device_init_wakeup(&spi->dev, true);
+ 	syscon->transfer = vita_syscon_transfer;
+ 	syscon->command_read = vita_syscon_command_read;
+ 	syscon->short_command_write = vita_syscon_short_command_write;
+@@ -809,6 +819,29 @@ static int vita_syscon_probe(struct spi_device *spi)
+ 				    NULL, 0, NULL);
+ }
+ 
++static int vita_syscon_suspend(struct device *dev)
++{
++	struct vita_syscon *syscon = dev_get_drvdata(dev);
++
++	WRITE_ONCE(syscon->suspended, true);
++	if (device_may_wakeup(dev))
++		enable_irq_wake(syscon->irq);
++	return 0;
++}
++
++static int vita_syscon_resume(struct device *dev)
++{
++	struct vita_syscon *syscon = dev_get_drvdata(dev);
++
++	if (device_may_wakeup(dev))
++		disable_irq_wake(syscon->irq);
++	WRITE_ONCE(syscon->suspended, false);
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(vita_syscon_pm_ops, vita_syscon_suspend,
++				vita_syscon_resume);
++
+ static const struct of_device_id vita_syscon_of_match[] = {
+ 	{ .compatible = "vita,syscon" },
+ 	{}
+@@ -821,6 +854,7 @@ static struct spi_driver vita_syscon_driver = {
+ 		.name   = "vita-syscon",
+ 		.of_match_table = vita_syscon_of_match,
+ 		.dev_groups = vita_syscon_groups,
++		.pm = pm_sleep_ptr(&vita_syscon_pm_ops),
+ 	},
+ 	.probe = vita_syscon_probe,
+ };
+diff --git a/drivers/mmc/host/sdhci-vita.c b/drivers/mmc/host/sdhci-vita.c
+index 3f7eded..943c80e 100644
+--- a/drivers/mmc/host/sdhci-vita.c
++++ b/drivers/mmc/host/sdhci-vita.c
+@@ -20,6 +20,7 @@
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/pm.h>
+ 
+ 
+ #include "sdhci.h"
+@@ -625,6 +626,23 @@ static void sdhci_vita_shutdown(struct platform_device *pdev)
+ 		sdhci_suspend_host(host);
+ }
+ 
++static int sdhci_vita_suspend(struct device *dev)
++{
++	struct sdhci_host *host = dev_get_drvdata(dev);
++
++	return host ? sdhci_suspend_host(host) : 0;
++}
++
++static int sdhci_vita_resume(struct device *dev)
++{
++	struct sdhci_host *host = dev_get_drvdata(dev);
++
++	return host ? sdhci_resume_host(host) : 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(sdhci_vita_pm_ops, sdhci_vita_suspend,
++				sdhci_vita_resume);
++
+ static const struct of_device_id sdhci_vita_of_match[] = {
+ 	{ .compatible = "vita,sdhci" },
+ 	{}
+@@ -636,6 +654,7 @@ static struct platform_driver sdhci_vita_driver = {
+ 		.name = "sdhci-vita",
+ 		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
+ 		.of_match_table = sdhci_vita_of_match,
++		.pm = pm_sleep_ptr(&sdhci_vita_pm_ops),
+ 	},
+ 	.probe = sdhci_vita_probe,
+ 	.remove_new = sdhci_vita_remove,
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index bcfa63fb9..274dc626d 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -1018,4 +1018,11 @@ config FUEL_GAUGE_MM8013
+ 	  the state of charge, temperature, cycle count, actual and design
+ 	  capacity, etc.
+ 
++config BATTERY_VITA
++	tristate "PlayStation Vita Syscon battery and charger driver"
++	depends on MFD_VITA_SYSCON
++	help
++	  Say Y here to enable battery fuel gauge, USB charger, and thermal
++	  monitoring support via the PlayStation Vita Syscon controller.
++
+ endif # POWER_SUPPLY
+diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
+index 8dcb41545..6bfecde13 100644
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -117,3 +117,4 @@ obj-$(CONFIG_CHARGER_SURFACE)	+= surface_charger.o
+ obj-$(CONFIG_BATTERY_UG3105)	+= ug3105_battery.o
+ obj-$(CONFIG_CHARGER_QCOM_SMB2)	+= qcom_pmi8998_charger.o
+ obj-$(CONFIG_FUEL_GAUGE_MM8013)	+= mm8013.o
++obj-$(CONFIG_BATTERY_VITA)	+= vita-battery.o
+diff --git a/drivers/power/supply/vita-battery.c b/drivers/power/supply/vita-battery.c
+new file mode 100644
+index 000000000..824bb128e
+--- /dev/null
++++ b/drivers/power/supply/vita-battery.c
+@@ -0,0 +1,752 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * PlayStation Vita Syscon (Ernie) battery, USB charger, and thermal driver
++ */
++
++#include <linux/delay.h>
++#include <linux/device.h>
++#include <linux/errno.h>
++#include <linux/hwmon.h>
++#include <linux/jiffies.h>
++#include <linux/kernel.h>
++#include <linux/mfd/vita-syscon.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/pm.h>
++#include <linux/power_supply.h>
++#include <linux/slab.h>
++#include <linux/sysfs.h>
++#include <linux/workqueue.h>
++
++#define VITA_BATT_CACHE_MS		2000
++#define VITA_BATT_POLL_MS		10000
++
++/* Modern Syscon commands (baryon_version > 0x70503) */
++#define SYSCON_CMD_REMAIN_CAP		0x0900
++#define SYSCON_CMD_BATT_VOLT		0x0901
++#define SYSCON_CMD_BATT_PCT		0x0902
++#define SYSCON_CMD_BATT_LEVEL		0x0903
++#define SYSCON_CMD_BATT_TEMP		0x0981
++#define SYSCON_CMD_BATT_DESIGN_CAP	0x0982
++#define SYSCON_CMD_BATT_CURRENT		0x0983
++#define SYSCON_CMD_BATT_TTE		0x0984
++#define SYSCON_CMD_BATT_SOH		0x0985
++#define SYSCON_CMD_BATT_FULL_CAP	0x098A
++#define SYSCON_CMD_PMIC_TEMP		0x098B
++#define SYSCON_CMD_BATT_CYCLES		0x098C
++
++/* Legacy Syscon commands (baryon_version <= 0x70503) */
++#define SYSCON_CMD_REMAIN_CAP_OLD	0x0802
++#define SYSCON_CMD_BATT_VOLT_OLD	0x0803
++#define SYSCON_CMD_BATT_TEMP_OLD	0x08A0
++#define SYSCON_CMD_BATT_DESIGN_OLD	0x08A1
++#define SYSCON_CMD_BATT_CURRENT_OLD	0x08A2
++#define SYSCON_CMD_BATT_TTE_OLD		0x08A3
++#define SYSCON_CMD_BATT_SOH_OLD		0x08A4
++
++/* Power supply / USB / thermal diagnostic commands */
++#define SYSCON_CMD_POWER_STATUS		0x0800
++#define SYSCON_CMD_USB_DET_STATUS	0x0805
++#define SYSCON_CMD_COOKIE_STATUS	0x08C6
++#define SYSCON_CMD_TEMP_LOG		0x08D0
++
++#define SYSCON_PWR_EXT_ONLINE_MASK	0x0212U
++
++#define VITA_HW_INFO_MODEL_MASK		0x00FF0000U
++#define VITA_HW_INFO_MODEL_PSTV		0x00600000U
++
++struct vita_cmd_sample {
++	u32 val;
++	u8 len;
++	u8 res;
++	bool ok;
++};
++
++struct vita_battery {
++	struct device *dev;
++	struct vita_syscon *syscon;
++	struct mutex lock;
++	struct delayed_work poll_work;
++	unsigned long last_update;
++	bool valid;
++	bool is_pstv;
++	bool modern_syscon;
++	bool has_usb_det_805;
++	bool has_cookie_8c6;
++	bool has_temp_log_8d0;
++	bool has_level_903;
++
++	struct power_supply *batt_psy;
++	struct power_supply *usb_psy;
++	struct power_supply *ac_psy;
++
++	struct vita_cmd_sample remain_mah;
++	struct vita_cmd_sample full_mah;
++	struct vita_cmd_sample design_mah;
++	struct vita_cmd_sample voltage_mv;
++	struct vita_cmd_sample capacity_pct;
++	struct vita_cmd_sample level_raw;
++	struct vita_cmd_sample batt_temp;
++	struct vita_cmd_sample pmic_temp;
++	struct vita_cmd_sample current_raw;
++	s16 current_ma;
++	struct vita_cmd_sample tte_min;
++	struct vita_cmd_sample soh_raw;
++	struct vita_cmd_sample cycle_count;
++	struct vita_cmd_sample pwr_800;
++	struct vita_cmd_sample usb_det_805;
++	struct vita_cmd_sample cookie_8c6;
++	struct vita_cmd_sample temp_log_8d0;
++
++	int status;
++	bool usb_online;
++};
++
++static int vita_batt_read_cmd(struct vita_syscon *syscon, u16 cmd,
++			      struct vita_cmd_sample *out)
++{
++	u8 rx[32];
++	int attempt, ret, nbytes, i;
++	u32 val = 0;
++
++	for (attempt = 0; attempt < 2; attempt++) {
++		memset(rx, 0, sizeof(rx));
++		memset(out, 0, sizeof(*out));
++
++		ret = syscon->command_read(syscon, cmd, rx, sizeof(rx));
++		if (ret < 0) {
++			if (attempt == 0) {
++				msleep(10);
++				continue;
++			}
++			return ret;
++		}
++
++		out->len = rx[SYSCON_RX_LENGTH];
++		out->res = rx[SYSCON_RX_RESULT];
++
++		if (out->res == 0x3F)
++			return -EIO;
++
++		if (out->res != 0 || out->len < 3) {
++			if (attempt == 0) {
++				msleep(10);
++				continue;
++			}
++			return -EIO;
++		}
++
++		nbytes = min_t(int, out->len - 2, 4);
++		for (i = 0; i < nbytes; i++)
++			val |= (u32)rx[SYSCON_RX_DATA + i] << (8 * i);
++
++		out->val = val;
++		out->ok = true;
++		return 0;
++	}
++
++	return -EIO;
++}
++
++static int vita_raw_temp_to_decidegc(u32 raw)
++{
++	/*
++	 * Syscon reports temperature in hundredths of a degree C (C * 100),
++	 * e.g. 2550 = 25.50 C. Convert to tenths of a degree C for power_supply.
++	 */
++	return (int)(s16)raw / 10;
++}
++
++static int vita_raw_temp_to_millidegc(u32 raw)
++{
++	return (int)(s16)raw * 10;
++}
++
++static void vita_batt_refresh_locked(struct vita_battery *vb)
++{
++	struct vita_syscon *syscon = vb->syscon;
++	u16 cmd_remain = vb->modern_syscon ? SYSCON_CMD_REMAIN_CAP : SYSCON_CMD_REMAIN_CAP_OLD;
++	u16 cmd_volt = vb->modern_syscon ? SYSCON_CMD_BATT_VOLT : SYSCON_CMD_BATT_VOLT_OLD;
++	u16 cmd_temp = vb->modern_syscon ? SYSCON_CMD_BATT_TEMP : SYSCON_CMD_BATT_TEMP_OLD;
++	u16 cmd_design = vb->modern_syscon ? SYSCON_CMD_BATT_DESIGN_CAP : SYSCON_CMD_BATT_DESIGN_OLD;
++	u16 cmd_curr = vb->modern_syscon ? SYSCON_CMD_BATT_CURRENT : SYSCON_CMD_BATT_CURRENT_OLD;
++	u16 cmd_tte = vb->modern_syscon ? SYSCON_CMD_BATT_TTE : SYSCON_CMD_BATT_TTE_OLD;
++	u16 cmd_soh = vb->modern_syscon ? SYSCON_CMD_BATT_SOH : SYSCON_CMD_BATT_SOH_OLD;
++
++	vita_batt_read_cmd(syscon, SYSCON_CMD_POWER_STATUS, &vb->pwr_800);
++	if (vb->has_usb_det_805)
++		vita_batt_read_cmd(syscon, SYSCON_CMD_USB_DET_STATUS, &vb->usb_det_805);
++	if (vb->has_cookie_8c6)
++		vita_batt_read_cmd(syscon, SYSCON_CMD_COOKIE_STATUS, &vb->cookie_8c6);
++	if (vb->has_temp_log_8d0)
++		vita_batt_read_cmd(syscon, SYSCON_CMD_TEMP_LOG, &vb->temp_log_8d0);
++
++	if (vb->is_pstv) {
++		vb->last_update = jiffies;
++		vb->valid = true;
++		return;
++	}
++
++	vita_batt_read_cmd(syscon, cmd_remain, &vb->remain_mah);
++	vita_batt_read_cmd(syscon, cmd_volt, &vb->voltage_mv);
++	vita_batt_read_cmd(syscon, SYSCON_CMD_BATT_PCT, &vb->capacity_pct);
++	if (vb->has_level_903)
++		vita_batt_read_cmd(syscon, SYSCON_CMD_BATT_LEVEL, &vb->level_raw);
++	vita_batt_read_cmd(syscon, cmd_temp, &vb->batt_temp);
++	vita_batt_read_cmd(syscon, cmd_design, &vb->design_mah);
++	vita_batt_read_cmd(syscon, cmd_curr, &vb->current_raw);
++	vita_batt_read_cmd(syscon, cmd_tte, &vb->tte_min);
++	vita_batt_read_cmd(syscon, cmd_soh, &vb->soh_raw);
++	vita_batt_read_cmd(syscon, SYSCON_CMD_BATT_FULL_CAP, &vb->full_mah);
++	vita_batt_read_cmd(syscon, SYSCON_CMD_PMIC_TEMP, &vb->pmic_temp);
++	vita_batt_read_cmd(syscon, SYSCON_CMD_BATT_CYCLES, &vb->cycle_count);
++
++	if (!vb->full_mah.ok && vb->design_mah.ok)
++		vb->full_mah = vb->design_mah;
++
++	vb->current_ma = vb->current_raw.ok ? (s16)(vb->current_raw.val & 0xFFFF) : 0;
++
++	{
++		bool pwr_ext = vb->pwr_800.ok &&
++			       ((vb->pwr_800.val & SYSCON_PWR_EXT_ONLINE_MASK) != 0);
++
++		vb->usb_online = (vb->current_raw.ok && vb->current_ma > 0) ||
++				 pwr_ext ||
++				 (vb->usb_det_805.ok && vb->usb_det_805.val != 0);
++	}
++
++	if (vb->current_raw.ok && vb->current_ma > 0)
++		vb->status = POWER_SUPPLY_STATUS_CHARGING;
++	else if (vb->usb_online && vb->capacity_pct.ok && vb->capacity_pct.val >= 100)
++		vb->status = POWER_SUPPLY_STATUS_FULL;
++	else if (vb->usb_online && vb->current_raw.ok && vb->current_ma == 0)
++		vb->status = POWER_SUPPLY_STATUS_NOT_CHARGING;
++	else
++		vb->status = POWER_SUPPLY_STATUS_DISCHARGING;
++
++	vb->last_update = jiffies;
++	vb->valid = true;
++}
++
++static void vita_batt_update(struct vita_battery *vb, bool force)
++{
++	mutex_lock(&vb->lock);
++	if (force || !vb->valid ||
++	    time_after(jiffies, vb->last_update + msecs_to_jiffies(VITA_BATT_CACHE_MS)))
++		vita_batt_refresh_locked(vb);
++	mutex_unlock(&vb->lock);
++}
++
++static void vita_batt_poll_work(struct work_struct *work)
++{
++	struct vita_battery *vb = container_of(work, struct vita_battery,
++					       poll_work.work);
++	int old_status;
++	u32 old_pct;
++	bool old_usb;
++
++	mutex_lock(&vb->lock);
++	old_status = vb->status;
++	old_pct = vb->capacity_pct.val;
++	old_usb = vb->usb_online;
++
++	vita_batt_refresh_locked(vb);
++
++	if (!vb->is_pstv) {
++		if (vb->batt_psy &&
++		    (vb->status != old_status || vb->capacity_pct.val != old_pct))
++			power_supply_changed(vb->batt_psy);
++
++		if (vb->usb_psy && vb->usb_online != old_usb)
++			power_supply_changed(vb->usb_psy);
++	}
++	mutex_unlock(&vb->lock);
++
++	schedule_delayed_work(&vb->poll_work, msecs_to_jiffies(VITA_BATT_POLL_MS));
++}
++
++static void vita_batt_cancel_work(void *data)
++{
++	struct vita_battery *vb = data;
++
++	cancel_delayed_work_sync(&vb->poll_work);
++}
++
++static enum power_supply_property vita_battery_props[] = {
++	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_PRESENT,
++	POWER_SUPPLY_PROP_HEALTH,
++	POWER_SUPPLY_PROP_TECHNOLOGY,
++	POWER_SUPPLY_PROP_CAPACITY,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_CURRENT_NOW,
++	POWER_SUPPLY_PROP_CHARGE_NOW,
++	POWER_SUPPLY_PROP_CHARGE_FULL,
++	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
++	POWER_SUPPLY_PROP_TEMP,
++	POWER_SUPPLY_PROP_TIME_TO_EMPTY_NOW,
++	POWER_SUPPLY_PROP_CYCLE_COUNT,
++};
++
++static int vita_battery_get_property(struct power_supply *psy,
++				     enum power_supply_property psp,
++				     union power_supply_propval *val)
++{
++	struct vita_battery *vb = power_supply_get_drvdata(psy);
++
++	vita_batt_update(vb, false);
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_STATUS:
++		val->intval = vb->status;
++		break;
++	case POWER_SUPPLY_PROP_PRESENT:
++		val->intval = 1;
++		break;
++	case POWER_SUPPLY_PROP_HEALTH:
++		if (vb->batt_temp.ok) {
++			int dc = vita_raw_temp_to_decidegc(vb->batt_temp.val);
++
++			if (dc > 550)
++				val->intval = POWER_SUPPLY_HEALTH_OVERHEAT;
++			else if (dc < 0)
++				val->intval = POWER_SUPPLY_HEALTH_COLD;
++			else
++				val->intval = POWER_SUPPLY_HEALTH_GOOD;
++		} else {
++			val->intval = POWER_SUPPLY_HEALTH_GOOD;
++		}
++		break;
++	case POWER_SUPPLY_PROP_TECHNOLOGY:
++		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
++		break;
++	case POWER_SUPPLY_PROP_CAPACITY:
++		if (!vb->capacity_pct.ok)
++			return -ENODATA;
++		val->intval = clamp_val((int)vb->capacity_pct.val, 0, 100);
++		break;
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++		if (!vb->voltage_mv.ok)
++			return -ENODATA;
++		val->intval = (int)vb->voltage_mv.val * 1000;
++		break;
++	case POWER_SUPPLY_PROP_CURRENT_NOW:
++		if (!vb->current_raw.ok)
++			return -ENODATA;
++		val->intval = abs((int)vb->current_ma) * 1000;
++		break;
++	case POWER_SUPPLY_PROP_CHARGE_NOW:
++		if (!vb->remain_mah.ok)
++			return -ENODATA;
++		val->intval = (int)vb->remain_mah.val * 1000;
++		break;
++	case POWER_SUPPLY_PROP_CHARGE_FULL:
++		if (!vb->full_mah.ok)
++			return -ENODATA;
++		val->intval = (int)vb->full_mah.val * 1000;
++		break;
++	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
++		if (!vb->design_mah.ok)
++			return -ENODATA;
++		val->intval = (int)vb->design_mah.val * 1000;
++		break;
++	case POWER_SUPPLY_PROP_TEMP:
++		if (!vb->batt_temp.ok)
++			return -ENODATA;
++		val->intval = vita_raw_temp_to_decidegc(vb->batt_temp.val);
++		break;
++	case POWER_SUPPLY_PROP_TIME_TO_EMPTY_NOW:
++		if (!vb->tte_min.ok || vb->tte_min.val == 0xFFFF ||
++		    vb->status == POWER_SUPPLY_STATUS_CHARGING)
++			return -ENODATA;
++		val->intval = (int)vb->tte_min.val * 60;
++		break;
++	case POWER_SUPPLY_PROP_CYCLE_COUNT:
++		if (!vb->cycle_count.ok)
++			return -ENODATA;
++		val->intval = (int)vb->cycle_count.val;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	return 0;
++}
++
++static const struct power_supply_desc vita_battery_desc = {
++	.name		= "vita-battery",
++	.type		= POWER_SUPPLY_TYPE_BATTERY,
++	.properties	= vita_battery_props,
++	.num_properties	= ARRAY_SIZE(vita_battery_props),
++	.get_property	= vita_battery_get_property,
++};
++
++static enum power_supply_property vita_usb_props[] = {
++	POWER_SUPPLY_PROP_ONLINE,
++};
++
++static int vita_usb_get_property(struct power_supply *psy,
++				 enum power_supply_property psp,
++				 union power_supply_propval *val)
++{
++	struct vita_battery *vb = power_supply_get_drvdata(psy);
++
++	if (psp != POWER_SUPPLY_PROP_ONLINE)
++		return -EINVAL;
++
++	vita_batt_update(vb, false);
++	val->intval = vb->usb_online ? 1 : 0;
++	return 0;
++}
++
++static const struct power_supply_desc vita_usb_desc = {
++	.name		= "vita-usb",
++	.type		= POWER_SUPPLY_TYPE_MAINS,
++	.properties	= vita_usb_props,
++	.num_properties	= ARRAY_SIZE(vita_usb_props),
++	.get_property	= vita_usb_get_property,
++};
++
++static int vita_ac_get_property(struct power_supply *psy,
++				enum power_supply_property psp,
++				union power_supply_propval *val)
++{
++	if (psp != POWER_SUPPLY_PROP_ONLINE)
++		return -EINVAL;
++
++	val->intval = 1;
++	return 0;
++}
++
++static const struct power_supply_desc vita_ac_desc = {
++	.name		= "vita-ac",
++	.type		= POWER_SUPPLY_TYPE_MAINS,
++	.properties	= vita_usb_props,
++	.num_properties	= ARRAY_SIZE(vita_usb_props),
++	.get_property	= vita_ac_get_property,
++};
++
++#if IS_ENABLED(CONFIG_HWMON)
++static umode_t vita_thermal_is_visible(const void *drvdata,
++				       enum hwmon_sensor_types type,
++				       u32 attr, int channel)
++{
++	const struct vita_battery *vb = drvdata;
++
++	if (type != hwmon_temp)
++		return 0;
++
++	if (channel == 0 && vb->batt_temp.ok)
++		return 0444;
++	if (channel == 1 && vb->pmic_temp.ok)
++		return 0444;
++
++	return 0;
++}
++
++static int vita_thermal_read(struct device *dev, enum hwmon_sensor_types type,
++			     u32 attr, int channel, long *val)
++{
++	struct vita_battery *vb = dev_get_drvdata(dev);
++
++	if (type != hwmon_temp || attr != hwmon_temp_input)
++		return -EOPNOTSUPP;
++
++	vita_batt_update(vb, false);
++
++	if (channel == 0) {
++		if (!vb->batt_temp.ok)
++			return -ENODATA;
++		*val = vita_raw_temp_to_millidegc(vb->batt_temp.val);
++		return 0;
++	}
++
++	if (channel == 1) {
++		if (!vb->pmic_temp.ok)
++			return -ENODATA;
++		*val = vita_raw_temp_to_millidegc(vb->pmic_temp.val);
++		return 0;
++	}
++
++	return -EOPNOTSUPP;
++}
++
++static int vita_thermal_read_string(struct device *dev,
++				    enum hwmon_sensor_types type,
++				    u32 attr, int channel, const char **str)
++{
++	if (type != hwmon_temp || attr != hwmon_temp_label)
++		return -EOPNOTSUPP;
++
++	if (channel == 0) {
++		*str = "Battery";
++		return 0;
++	}
++	if (channel == 1) {
++		*str = "PMIC (Abby)";
++		return 0;
++	}
++
++	return -EOPNOTSUPP;
++}
++
++static const struct hwmon_ops vita_thermal_hwmon_ops = {
++	.is_visible = vita_thermal_is_visible,
++	.read = vita_thermal_read,
++	.read_string = vita_thermal_read_string,
++};
++
++static const struct hwmon_channel_info * const vita_thermal_info[] = {
++	HWMON_CHANNEL_INFO(temp,
++			   HWMON_T_INPUT | HWMON_T_LABEL,
++			   HWMON_T_INPUT | HWMON_T_LABEL),
++	NULL
++};
++
++static const struct hwmon_chip_info vita_thermal_chip_info = {
++	.ops = &vita_thermal_hwmon_ops,
++	.info = vita_thermal_info,
++};
++#endif
++
++static int vita_fmt_sample(char *buf, size_t size, const char *name, u16 cmd,
++			   const struct vita_cmd_sample *s, bool signed_val)
++{
++	if (signed_val) {
++		return scnprintf(buf, size,
++				 "%-14s cmd=0x%04X ok=%d len=%u res=0x%02X raw=0x%08X s16=%d\n",
++				 name, cmd, s->ok, s->len, s->res, s->val,
++				 (int)(s16)(s->val & 0xFFFF));
++	}
++
++	return scnprintf(buf, size,
++			 "%-14s cmd=0x%04X ok=%d len=%u res=0x%02X raw=0x%08X u32=%u\n",
++			 name, cmd, s->ok, s->len, s->res, s->val, s->val);
++}
++
++static ssize_t raw_telemetry_show(struct device *dev,
++				  struct device_attribute *attr, char *buf)
++{
++	struct vita_battery *vb = dev_get_drvdata(dev);
++	int len = 0;
++
++	vita_batt_update(vb, true);
++
++	len += scnprintf(buf + len, PAGE_SIZE - len,
++			 "baryon=0x%08X hw_info=0x%08X pstv=%d modern=%d usb_online=%d status=%d\n",
++			 vb->syscon->baryon_version, vb->syscon->hardware_info,
++			 vb->is_pstv, vb->modern_syscon, vb->usb_online, vb->status);
++
++	len += vita_fmt_sample(buf + len, PAGE_SIZE - len, "pwr_status",
++			       SYSCON_CMD_POWER_STATUS, &vb->pwr_800, false);
++	len += vita_fmt_sample(buf + len, PAGE_SIZE - len, "usb_det",
++			       SYSCON_CMD_USB_DET_STATUS, &vb->usb_det_805, false);
++	len += vita_fmt_sample(buf + len, PAGE_SIZE - len, "cookie_8c6",
++			       SYSCON_CMD_COOKIE_STATUS, &vb->cookie_8c6, false);
++	len += vita_fmt_sample(buf + len, PAGE_SIZE - len, "temp_log_8d0",
++			       SYSCON_CMD_TEMP_LOG, &vb->temp_log_8d0, false);
++
++	if (!vb->is_pstv) {
++		len += vita_fmt_sample(buf + len, PAGE_SIZE - len, "remain_mah",
++				       vb->modern_syscon ? SYSCON_CMD_REMAIN_CAP : SYSCON_CMD_REMAIN_CAP_OLD,
++				       &vb->remain_mah, false);
++		len += vita_fmt_sample(buf + len, PAGE_SIZE - len, "full_mah",
++				       SYSCON_CMD_BATT_FULL_CAP, &vb->full_mah, false);
++		len += vita_fmt_sample(buf + len, PAGE_SIZE - len, "design_mah",
++				       vb->modern_syscon ? SYSCON_CMD_BATT_DESIGN_CAP : SYSCON_CMD_BATT_DESIGN_OLD,
++				       &vb->design_mah, false);
++		len += vita_fmt_sample(buf + len, PAGE_SIZE - len, "voltage_mv",
++				       vb->modern_syscon ? SYSCON_CMD_BATT_VOLT : SYSCON_CMD_BATT_VOLT_OLD,
++				       &vb->voltage_mv, false);
++		len += vita_fmt_sample(buf + len, PAGE_SIZE - len, "capacity_pct",
++				       SYSCON_CMD_BATT_PCT, &vb->capacity_pct, false);
++		len += vita_fmt_sample(buf + len, PAGE_SIZE - len, "level_raw",
++				       SYSCON_CMD_BATT_LEVEL, &vb->level_raw, false);
++		len += vita_fmt_sample(buf + len, PAGE_SIZE - len, "batt_temp",
++				       vb->modern_syscon ? SYSCON_CMD_BATT_TEMP : SYSCON_CMD_BATT_TEMP_OLD,
++				       &vb->batt_temp, true);
++		len += vita_fmt_sample(buf + len, PAGE_SIZE - len, "pmic_temp",
++				       SYSCON_CMD_PMIC_TEMP, &vb->pmic_temp, true);
++		len += vita_fmt_sample(buf + len, PAGE_SIZE - len, "current_ma",
++				       vb->modern_syscon ? SYSCON_CMD_BATT_CURRENT : SYSCON_CMD_BATT_CURRENT_OLD,
++				       &vb->current_raw, true);
++		len += vita_fmt_sample(buf + len, PAGE_SIZE - len, "tte_min",
++				       vb->modern_syscon ? SYSCON_CMD_BATT_TTE : SYSCON_CMD_BATT_TTE_OLD,
++				       &vb->tte_min, false);
++		len += vita_fmt_sample(buf + len, PAGE_SIZE - len, "soh_raw",
++				       vb->modern_syscon ? SYSCON_CMD_BATT_SOH : SYSCON_CMD_BATT_SOH_OLD,
++				       &vb->soh_raw, false);
++		len += vita_fmt_sample(buf + len, PAGE_SIZE - len, "cycles",
++				       SYSCON_CMD_BATT_CYCLES, &vb->cycle_count, false);
++	}
++
++	return len;
++}
++
++static DEVICE_ATTR_RO(raw_telemetry);
++
++static struct attribute *vita_batt_attrs[] = {
++	&dev_attr_raw_telemetry.attr,
++	NULL,
++};
++ATTRIBUTE_GROUPS(vita_batt);
++
++static int vita_syscon_battery_probe(struct platform_device *pdev)
++{
++	static char *battery_supplicants[] = { "vita-battery" };
++	struct device *dev = &pdev->dev;
++	struct vita_syscon *syscon = dev_get_drvdata(dev->parent);
++	struct vita_battery *vb;
++	struct power_supply_config psy_cfg = {};
++	struct vita_cmd_sample volt_probe;
++	u16 cmd_volt;
++	int ret;
++
++	if (!syscon || !syscon->command_read)
++		return -ENODEV;
++
++	vb = devm_kzalloc(dev, sizeof(*vb), GFP_KERNEL);
++	if (!vb)
++		return -ENOMEM;
++
++	vb->dev = dev;
++	vb->syscon = syscon;
++	vb->modern_syscon = syscon->baryon_version > 0x70503;
++	vb->has_usb_det_805 = true;
++	vb->has_cookie_8c6 = true;
++	vb->has_temp_log_8d0 = true;
++	vb->has_level_903 = true;
++	mutex_init(&vb->lock);
++	INIT_DELAYED_WORK(&vb->poll_work, vita_batt_poll_work);
++	platform_set_drvdata(pdev, vb);
++
++	cmd_volt = vb->modern_syscon ? SYSCON_CMD_BATT_VOLT : SYSCON_CMD_BATT_VOLT_OLD;
++	if ((syscon->hardware_info & VITA_HW_INFO_MODEL_MASK) == VITA_HW_INFO_MODEL_PSTV ||
++	    of_machine_is_compatible("sony,pstv")) {
++		vb->is_pstv = true;
++	} else if (!of_machine_is_compatible("sony,vita1000") &&
++		   !of_machine_is_compatible("sony,vita2000")) {
++		int tries;
++
++		vb->is_pstv = true;
++		for (tries = 0; tries < 3; tries++) {
++			ret = vita_batt_read_cmd(syscon, cmd_volt, &volt_probe);
++			if (ret == 0 && volt_probe.val > 0) {
++				vb->is_pstv = false;
++				break;
++			}
++			msleep(50);
++		}
++	}
++
++	vita_batt_update(vb, true);
++
++	/* Skip unsupported optional commands on subsequent polls */
++	if (vb->usb_det_805.res == 0x3F)
++		vb->has_usb_det_805 = false;
++	if (vb->cookie_8c6.res == 0x3F)
++		vb->has_cookie_8c6 = false;
++	if (vb->temp_log_8d0.res == 0x3F)
++		vb->has_temp_log_8d0 = false;
++	if (vb->level_raw.res == 0x3F)
++		vb->has_level_903 = false;
++
++	if (vb->is_pstv) {
++		psy_cfg.drv_data = vb;
++		vb->ac_psy = devm_power_supply_register(dev, &vita_ac_desc, &psy_cfg);
++		if (IS_ERR(vb->ac_psy))
++			return PTR_ERR(vb->ac_psy);
++
++		dev_info(dev, "PlayStation TV AC power registered (hw_info=0x%08X 0x800=0x%X 0x805=0x%X)\n",
++			 syscon->hardware_info, vb->pwr_800.val, vb->usb_det_805.val);
++		return 0;
++	}
++
++	psy_cfg.drv_data = vb;
++	vb->batt_psy = devm_power_supply_register(dev, &vita_battery_desc, &psy_cfg);
++	if (IS_ERR(vb->batt_psy))
++		return PTR_ERR(vb->batt_psy);
++
++	memset(&psy_cfg, 0, sizeof(psy_cfg));
++	psy_cfg.drv_data = vb;
++	psy_cfg.supplied_to = battery_supplicants;
++	psy_cfg.num_supplicants = ARRAY_SIZE(battery_supplicants);
++	vb->usb_psy = devm_power_supply_register(dev, &vita_usb_desc, &psy_cfg);
++	if (IS_ERR(vb->usb_psy))
++		return PTR_ERR(vb->usb_psy);
++
++#if IS_ENABLED(CONFIG_HWMON)
++	if (vb->batt_temp.ok || vb->pmic_temp.ok) {
++		struct device *hwmon_dev;
++
++		hwmon_dev = devm_hwmon_device_register_with_info(dev, "vita_thermal",
++								 vb, &vita_thermal_chip_info,
++								 NULL);
++		if (IS_ERR(hwmon_dev))
++			dev_warn(dev, "failed to register vita_thermal hwmon: %ld\n",
++				 PTR_ERR(hwmon_dev));
++	}
++#endif
++
++	ret = devm_add_action_or_reset(dev, vita_batt_cancel_work, vb);
++	if (ret)
++		return ret;
++
++	schedule_delayed_work(&vb->poll_work, msecs_to_jiffies(VITA_BATT_POLL_MS));
++
++	dev_info(dev,
++		 "battery=%u%% %umV %dmA temp=%d/10C pmic=%u cycles=%u 0x800=0x%X 0x805=0x%X 0x8C6=0x%X\n",
++		 vb->capacity_pct.val, vb->voltage_mv.val, vb->current_ma,
++		 vita_raw_temp_to_decidegc(vb->batt_temp.val),
++		 vb->pmic_temp.val, vb->cycle_count.val,
++		 vb->pwr_800.val, vb->usb_det_805.val, vb->cookie_8c6.val);
++
++	return 0;
++}
++
++static int vita_batt_suspend(struct device *dev)
++{
++	struct vita_battery *vb = dev_get_drvdata(dev);
++
++	cancel_delayed_work_sync(&vb->poll_work);
++	return 0;
++}
++
++static int vita_batt_resume(struct device *dev)
++{
++	struct vita_battery *vb = dev_get_drvdata(dev);
++
++	if (!vb->is_pstv) {
++		vita_batt_update(vb, true);
++		schedule_delayed_work(&vb->poll_work,
++				      msecs_to_jiffies(VITA_BATT_POLL_MS));
++	}
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(vita_batt_pm_ops, vita_batt_suspend,
++				vita_batt_resume);
++
++static const struct of_device_id vita_syscon_battery_of_match[] = {
++	{ .compatible = "vita,syscon-battery" },
++	{ },
++};
++MODULE_DEVICE_TABLE(of, vita_syscon_battery_of_match);
++
++static struct platform_driver vita_syscon_battery_driver = {
++	.driver = {
++		.name = "vita-syscon-battery",
++		.of_match_table = vita_syscon_battery_of_match,
++		.dev_groups = vita_batt_groups,
++		.pm = pm_sleep_ptr(&vita_batt_pm_ops),
++	},
++	.probe = vita_syscon_battery_probe,
++};
++module_platform_driver(vita_syscon_battery_driver);
++
++MODULE_AUTHOR("LinuxOnVita Project");
++MODULE_DESCRIPTION("PlayStation Vita Syscon battery, USB charger, and thermal driver");
++MODULE_LICENSE("GPL");
++MODULE_ALIAS("platform:vita-syscon-battery");
+diff --git a/include/linux/mfd/vita-syscon.h b/include/linux/mfd/vita-syscon.h
+index 381cdee13..b8c5ba715 100644
+--- a/include/linux/mfd/vita-syscon.h
++++ b/include/linux/mfd/vita-syscon.h
+@@ -47,6 +47,9 @@ struct vita_syscon {
+ 	int wlan_power;
+ 	struct mutex wlan_mutex;
+ 	struct i2c_adapter *clockgen_i2c;
++	/* Power management */
++	int irq;
++	bool suspended;
+ 	/* Reboot */
+ 	struct notifier_block reboot_nb;
+ };
+diff --git a/sound/arm/vita-audio.c b/sound/arm/vita-audio.c
+index b8b6c76aa..2f646971a 100644
+--- a/sound/arm/vita-audio.c
++++ b/sound/arm/vita-audio.c
+@@ -19,8 +19,10 @@
+ #include <linux/notifier.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/pm.h>
+ #include <linux/spinlock.h>
+ #include <linux/string.h>
++#include <linux/sysfs.h>
+ #include <linux/workqueue.h>
+ 
+ #include <sound/control.h>
+@@ -143,6 +145,7 @@ struct vita_audio {
+ 	u8 capture_vol;
+ 	bool capture_mute;
+ 	bool capture_active;
++	bool in_standby;
+ };
+ 
+ static const DECLARE_TLV_DB_SCALE(vita_master_tlv, -6400, 100, 1);
+@@ -507,7 +510,8 @@ static void vita_hp_work_fn(struct work_struct *work)
+ 	struct vita_audio *chip = container_of(work, struct vita_audio, hp_work);
+ 
+ 	mutex_lock(&chip->codec_lock);
+-	vita_codec_apply_route(chip);
++	if (!chip->in_standby)
++		vita_codec_apply_route(chip);
+ 	mutex_unlock(&chip->codec_lock);
+ }
+ 
+@@ -1187,6 +1191,98 @@ static void vita_audio_remove(struct platform_device *pdev)
+ 	i2c_put_adapter(chip->i2c_adap);
+ }
+ 
++static int vita_audio_set_standby(struct vita_audio *chip, bool standby)
++{
++	unsigned int rate;
++	int ret = 0;
++
++	mutex_lock(&chip->codec_lock);
++	if (chip->in_standby == standby) {
++		mutex_unlock(&chip->codec_lock);
++		return 0;
++	}
++
++	rate = chip->active_rate ? chip->active_rate : 48000;
++
++	if (standby) {
++		vita_codec_write(chip, 0x0005, 0x0018);
++		vita_codec_write(chip, 0x0045, 0x0000);
++		vita_codec_write(chip, 0x0031, 0x0000);
++		vita_codec_write(chip, 0x0060, 0x0000);
++		vita_codec_write(chip, 0x001A, 0x0000);
++		vita_codec_write(chip, 0x0019, 0x0000);
++		chip->active_spk = false;
++		chip->active_hp = false;
++		vita_syscon_audio_clk_set(rate, false);
++		chip->in_standby = true;
++		mutex_unlock(&chip->codec_lock);
++		return 0;
++	}
++
++	vita_syscon_audio_clk_set(rate, true);
++	mutex_unlock(&chip->codec_lock);
++
++	ret = vita_codec_init(chip);
++	if (!ret) {
++		mutex_lock(&chip->codec_lock);
++		chip->in_standby = false;
++		mutex_unlock(&chip->codec_lock);
++	}
++	return ret;
++}
++
++static ssize_t standby_show(struct device *dev,
++			    struct device_attribute *attr, char *buf)
++{
++	struct vita_audio *chip = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%d\n", chip && chip->in_standby ? 1 : 0);
++}
++
++static ssize_t standby_store(struct device *dev,
++			     struct device_attribute *attr,
++			     const char *buf, size_t count)
++{
++	struct vita_audio *chip = dev_get_drvdata(dev);
++	unsigned int val;
++	int ret;
++
++	if (!chip)
++		return -ENODEV;
++
++	ret = kstrtouint(buf, 0, &val);
++	if (ret)
++		return ret;
++
++	ret = vita_audio_set_standby(chip, !!val);
++	return ret ? ret : count;
++}
++
++static DEVICE_ATTR_RW(standby);
++
++static struct attribute *vita_audio_attrs[] = {
++	&dev_attr_standby.attr,
++	NULL,
++};
++ATTRIBUTE_GROUPS(vita_audio);
++
++static int vita_audio_suspend(struct device *dev)
++{
++	struct vita_audio *chip = dev_get_drvdata(dev);
++
++	return chip ? vita_audio_set_standby(chip, true) : 0;
++}
++
++static int vita_audio_resume(struct device *dev)
++{
++	struct vita_audio *chip = dev_get_drvdata(dev);
++
++	return chip ? vita_audio_set_standby(chip, false) : 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(vita_audio_pm_ops, vita_audio_suspend,
++				vita_audio_resume);
++
+ static const struct of_device_id vita_audio_of_match[] = {
+ 	{ .compatible = "vita,audio" },
+ 	{ /* sentinel */ }
+@@ -1199,6 +1295,8 @@ static struct platform_driver vita_audio_driver = {
+ 	.driver = {
+ 		.name = DRIVER_NAME,
+ 		.of_match_table = vita_audio_of_match,
++		.dev_groups = vita_audio_groups,
++		.pm = pm_sleep_ptr(&vita_audio_pm_ops),
+ 	},
+ };
+ 

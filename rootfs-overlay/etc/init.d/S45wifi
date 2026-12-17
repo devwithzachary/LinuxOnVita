@@ -7,9 +7,11 @@ TIMEOUT=60
 case "$1" in
 start)
     (
+        echo $$ > /var/run/s45wifi.pid
         i=0
         IFACE=""
         while [ $i -lt $TIMEOUT ]; do
+            [ -f /var/run/alpine-nm-active ] && exit 0
             for candidate in mlan0 wlan0; do
                 if [ -e "/sys/class/net/$candidate" ] || ip link show "$candidate" >/dev/null 2>&1; then
                     IFACE="$candidate"
@@ -21,6 +23,7 @@ start)
         done
 
         if [ -n "$IFACE" ]; then
+            [ -f /var/run/alpine-nm-active ] && exit 0
             echo "[WiFi] $IFACE interface detected. Starting association..."
 
             # Priority 1: user-supplied config on SD card (supports pre-built release installs)
@@ -54,6 +57,7 @@ start)
             ip link set "$IFACE" up 2>/dev/null || true
 
             if [ -n "$WPA_CONF" ]; then
+                [ -f /var/run/alpine-nm-active ] && exit 0
                 echo "[WiFi] Using config: $WPA_CONF"
                 echo "[WiFi] Launching wpa_supplicant on $IFACE using $WPA_CONF..."
                 wpa_supplicant -B -i "$IFACE" -c "${WPA_CONF}" -O /var/run/wpa_supplicant
@@ -63,6 +67,7 @@ start)
                 echo "[WiFi] Waiting for $IFACE WPA handshake..."
                 k=0
                 while [ $k -lt 20 ]; do
+                    [ -f /var/run/alpine-nm-active ] && exit 0
                     wpa_cli -i "$IFACE" set ps 0 >/dev/null 2>&1 || true
                     WPA_STATE=$(wpa_cli -i "$IFACE" status 2>/dev/null | grep "^wpa_state=" | cut -d= -f2 || true)
                     if [ "$WPA_STATE" = "COMPLETED" ]; then
@@ -83,6 +88,7 @@ start)
                 j=0
                 IP=""
                 while [ $j -lt 25 ]; do
+                    [ -f /var/run/alpine-nm-active ] && exit 0
                     IP=$(ip -4 addr show "$IFACE" 2>/dev/null | grep -o 'inet [0-9.]*' | cut -d' ' -f2)
                     [ -n "$IP" ] && break
                     if [ "$j" -eq 10 ]; then
@@ -99,27 +105,35 @@ start)
                 done
 
                 if [ -n "$IP" ]; then
+                    if ! grep -qs '^nameserver[[:space:]]' /etc/resolv.conf 2>/dev/null; then
+                        printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' >> /etc/resolv.conf 2>/dev/null || true
+                    fi
+                    if [ -d /mnt/alpine/etc ] && grep -qs '^nameserver[[:space:]]' /etc/resolv.conf 2>/dev/null; then
+                        cat /etc/resolv.conf > /mnt/alpine/etc/resolv.conf 2>/dev/null || true
+                    fi
+                    SSH_USER="vita"
+                    for bconf in /mnt/ux0/linux/boot.conf /mnt/ur0/linux/boot.conf; do
+                        if [ -f "$bconf" ]; then
+                            u=$(sed -n 's/^DEFAULT_USER=//p' "$bconf" | head -n1)
+                            [ -n "$u" ] && SSH_USER="$u" && break
+                        fi
+                    done
                     BANNER="
 ==================================================
   Wi-Fi Connected! IP Address: $IP
-  SSH Ready: ssh root@$IP
+  SSH Ready: ssh ${SSH_USER}@$IP
 =================================================="
                     echo "$BANNER"
-                    echo "$BANNER" > /dev/tty1 2>/dev/null || true
+                    if ! pidof vita-installer >/dev/null 2>&1 && ! pidof vita-splash >/dev/null 2>&1; then
+                        echo "$BANNER" > /dev/tty1 2>/dev/null || true
+                    fi
                     echo "$BANNER" > /dev/kmsg 2>/dev/null || true
                     logger -t wifi "$IFACE connected with IP $IP"
-                    # Ensure SSH daemon is active
-                    if ! pidof sshd >/dev/null 2>&1; then
-                        if [ -x /etc/init.d/S50sshd ]; then
-                            /etc/init.d/S50sshd start >/dev/null 2>&1 || true
-                        elif [ -x /usr/sbin/sshd ]; then
-                            /usr/sbin/sshd 2>/dev/null || true
-                        fi
-                    fi
                 else
                     echo "[WiFi] $IFACE associated. Waiting for background DHCP..."
                 fi
                 # Start background reconnection and roaming daemon
+                [ -f /var/run/alpine-nm-active ] && exit 0
                 [ -x /usr/bin/vita-wifi-daemon ] && /usr/bin/vita-wifi-daemon start >/dev/null 2>&1 || true
             else
                 echo "[WiFi] No wpa_supplicant.conf found. Initializing idle Wi-Fi stack for vita-wifi..."
@@ -139,13 +153,19 @@ EOF
     echo "Starting Wi-Fi daemon in background..."
     ;;
 stop)
+    if [ -f /var/run/s45wifi.pid ]; then
+        kill "$(cat /var/run/s45wifi.pid 2>/dev/null)" 2>/dev/null || true
+        rm -f /var/run/s45wifi.pid
+    fi
     [ -x /usr/bin/vita-wifi-daemon ] && /usr/bin/vita-wifi-daemon stop >/dev/null 2>&1 || true
-    killall wpa_supplicant 2>/dev/null
-    killall udhcpc 2>/dev/null
-    for iface in mlan0 wlan0; do
-        /sbin/ifdown "$iface" 2>/dev/null
-        ip link set "$iface" down 2>/dev/null
-    done
+    killall wpa_supplicant 2>/dev/null || true
+    killall udhcpc 2>/dev/null || true
+    if [ ! -f /var/run/alpine-nm-active ]; then
+        for iface in mlan0 wlan0; do
+            /sbin/ifdown "$iface" 2>/dev/null || true
+            ip link set "$iface" down 2>/dev/null || true
+        done
+    fi
     echo "Wi-Fi stopped."
     ;;
 *)
