@@ -65,7 +65,7 @@ cat > "${RELEASE_DIR}/ux0/linux/wpa_supplicant.conf" << 'EOF'
 # LinuxOnVita Wi-Fi Configuration
 # ================================
 # Edit this file with your Wi-Fi credentials before booting Linux,
-# or connect directly on-device using 'vita-wifi'.
+# or connect during the first-launch setup wizard or NetworkManager.
 
 ctrl_interface=/var/run/wpa_supplicant
 update_config=1
