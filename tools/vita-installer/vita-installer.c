@@ -2350,7 +2350,9 @@ static int run_installer_wizard(void) {
       draw_chip_right(916, 304, enable_sudo ? "Enabled" : "Disabled",
                       enable_sudo ? MD3_DARK_TERTIARY_CONTAINER : MD3_DARK_SURFACE_CONTAINER_HIGHEST,
                       enable_sudo ? MD3_DARK_ON_TERTIARY_CONTAINER : MD3_DARK_ON_SURFACE_VARIANT);
-      draw_text(512, 340, enable_sudo ? "Added to wheel & /etc/sudoers.d/wheel" : "Standard non-admin user only",
+      draw_text(512, 340, enable_sudo
+                ? (user_pass_buf[0] ? "Sudo uses the account password" : "New accounts get passwordless sudo")
+                : "Standard non-admin user only",
                 MD3_DARK_ON_SURFACE, MD3_FONT_BODY_MD);
       draw_text(512, 378, "Tap here or press SEL to toggle sudoers", MD3_DARK_ON_SURFACE_VARIANT, MD3_FONT_BODY_MD);
 

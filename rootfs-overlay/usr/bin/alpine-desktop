@@ -1730,6 +1730,21 @@ if [ $CONFIGURE_ONLY -eq 0 ] && [ -d "${TARGET}/usr/bin" ]; then
     [ -x "${TARGET}/usr/bin/vita-tun" ] && [ -f /usr/share/alpine/extras/vita-tun ] && cp -f /usr/share/alpine/extras/vita-tun "${TARGET}/usr/bin/vita-tun" 2>/dev/null && chmod 0755 "${TARGET}/usr/bin/vita-tun" 2>/dev/null || true
 fi
 
+# Install the browser compatibility launcher for both new and existing desktops.
+if [ -x "${TARGET}/usr/bin/badwolf" ] && [ -f /usr/share/alpine/badwolf/badwolf ]; then
+    mkdir -p "${TARGET}/usr/local/bin" "${TARGET}/usr/local/libexec"
+    for entry in bin/badwolf libexec/badwolf-vita-sandbox; do
+        source="/usr/share/alpine/badwolf/${entry##*/}"
+        dest="${TARGET}/usr/local/$entry"
+        if [ -f "$source" ] && [ ! -L "$dest" ]; then
+            # Replace our own launcher, but leave any user-supplied override in place.
+            if [ ! -e "$dest" ] || { [ -f "$dest" ] && grep -qx '# LinuxOnVita managed BadWolf launcher' "$dest"; }; then
+                install -m 0755 "$source" "$dest"
+            fi
+        fi
+    done
+fi
+
 # Ensure Swap is active for smooth desktop multitasking
 /etc/init.d/S00mount start >/dev/null 2>&1 || true
 
