@@ -120,6 +120,8 @@ sudo vita-extras install dissent    # GTK4 Discord client from Alpine community
 sudo vita-extras install games      # Quake (vita-quake)
 ```
 
+The desktop installer's **Web Browsers** bundle includes NetSurf, BadWolf, and Dillo. NetSurf opens DuckDuckGo Lite when started with a new profile. Use BadWolf for sites that require JavaScript. On an existing desktop, install NetSurf with `sudo apk add netsurf`, then start a new desktop session to initialize its homepage. Existing NetSurf preferences are preserved.
+
 ---
 
 ## 7. Audio, Battery, Sleep & Brightness

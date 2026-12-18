@@ -1321,6 +1321,22 @@ fi
 
 cd "${HOME}" || cd /
 
+# Seed NetSurf's homepage as the desktop user. Honor its legacy config location.
+if [ -x /usr/bin/netsurf ]; then
+    netsurf_config="${XDG_CONFIG_HOME}/netsurf"
+    if [ -d "${HOME}/.netsurf" ] && [ -r "${HOME}/.netsurf" ] && [ -w "${HOME}/.netsurf" ]; then
+        netsurf_config="${HOME}/.netsurf"
+    fi
+    if [ ! -e "${netsurf_config}/Choices" ] && [ ! -L "${netsurf_config}/Choices" ]; then
+        (
+            umask 077
+            set -C
+            mkdir -p "${netsurf_config}" &&
+                printf '%s\n' 'homepage_url:https://lite.duckduckgo.com/lite/' > "${netsurf_config}/Choices"
+        )
+    fi
+fi
+
 SHOW_WELCOME=true
 [ -f "${HOME}/.config/linuxonvita/welcome.conf" ] && . "${HOME}/.config/linuxonvita/welcome.conf"
 if [ "${SHOW_WELCOME}" != "false" ] && [ -x /usr/bin/vita-desktop-welcome ]; then

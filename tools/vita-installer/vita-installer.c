@@ -1782,7 +1782,7 @@ static int run_installer_wizard(void) {
   static const ExtraBundle desktop_bundles[8] = {
     {"games",     "3D & Handheld Games",      "quakespasm, supertux, luanti, sdl2",    350},
     {"emulators", "Emulation",                "retroarch, dosbox-staging",             350},
-    {"browsers",  "Web Browsers",             "badwolf, dillo",                        320},
+    {"browsers",  "Web Browsers",             "badwolf, dillo, netsurf",               330},
     {"ide",       "IDE & Dev Suite",          "geany, git, gcc, g++, cmake, python3",  420},
     {"creative",  "Creative & Media",         "gimp, mpv, ffmpeg",                     320},
     {"remote",    "Remote & System Monitor",  "remmina, htop, btop, fastfetch, ncdu",  120},

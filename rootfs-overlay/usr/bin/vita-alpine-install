@@ -380,7 +380,7 @@ if [ $ONLINE -eq 1 ]; then
                 case "$b" in
                     games)     PKGS="quakespasm@testing supertux luanti mesa-demos sdl2" ;;
                     emulators) PKGS="retroarch dosbox-staging" ;;
-                    browsers)  PKGS="badwolf dillo setpriv" ;;
+                    browsers)  PKGS="badwolf dillo netsurf setpriv" ;;
                     ide)       PKGS="geany git gcc g++ make cmake python3 musl-dev" ;;
                     creative)  PKGS="gimp mpv ffmpeg" ;;
                     remote)    PKGS="remmina htop btop fastfetch ncdu" ;;
