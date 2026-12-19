@@ -51,7 +51,7 @@ On first boot, **LinuxOnVita Setup** guides you through 8 steps using touch, gam
    * **Alpine CLI:** Lightweight persistent Alpine console with `fbkeyboard` touch typing and gamepad navigation.
 4. **Storage & Upgrade Strategy:** Pick `ux0:` or `ur0:` and choose your container size (1 GB to 8 GB). If an existing `alpine.img` is found, you can Keep Existing, Upgrade In-Place, or Fresh Install.
 5. **Memory & Swap:** Uses smart ZRAM + swapfile defaults (or customize ZRAM and swap sizes).
-6. **Account & System:** Set your Linux username, password, hostname, and `sudo` access.
+6. **Account & System:** Set your Linux username, password, hostname, and `sudo` access. A new account created with sudo enabled and the password left blank gets passwordless sudo for that account.
 7. **Optional Extra Software:** Choose optional bundles (`webui`, `gputools`, `vpn`, `docs`, `games`, etc.). Setup automatically checks that selected bundles fit inside your chosen container size.
 8. **Install & Launch:** Formats/updates `alpine.img`, installs Alpine Linux 3.25, and boots straight into your chosen edition.
 
@@ -116,8 +116,11 @@ vita-extras list
 sudo vita-extras install webui      # Web Management Portal on port 8080
 sudo vita-extras install gputools   # vita-drm-test, vita-gl-test, vita-gpu-gui
 sudo vita-extras install vpn        # WireGuard, OpenSSH, vita-tun
+sudo vita-extras install dissent    # GTK4 Discord client from Alpine community
 sudo vita-extras install games      # Quake (vita-quake)
 ```
+
+The desktop installer's **Web Browsers** bundle includes NetSurf, BadWolf, and Dillo. NetSurf opens DuckDuckGo Lite when started with a new profile. Use BadWolf for sites that require JavaScript. On an existing desktop, install NetSurf with `sudo apk add netsurf`, then start a new desktop session to initialize its homepage. Existing NetSurf preferences are preserved.
 
 ---
 
@@ -139,6 +142,8 @@ sudo vita-extras install games      # Quake (vita-quake)
 ---
 
 ## 9. Troubleshooting & Recovery
+
+* **Badwolf startup:** Badwolf uses software rendering on LinuxOnVita. Inside the Alpine chroot, Bubblewrap isolates the whole browser because WebKit cannot start its per-process sandbox there. This gives less separation between browser processes. The fallback can access its profile directories and `~/Downloads` from your home directory. On an older image, install the helper with `sudo apk add setpriv`. If your administrator account requires a password, run `badwolf` in XFCE Terminal so sudo can prompt.
 
 * **Boot Log Inspection:** Boot logs are saved to `/tmp/boot-init.log` and copied to `/mnt/ux0/linux/boot-debug.log` (or `ur0:linux/boot-debug.log`). Press **SELECT** during the boot splash to view live logs on screen.
 * **Resetting Setup / Re-running the Installer:** Delete `<mount>/linux/alpine.img` (or choose Fresh Install on Step 4 after booting with a clean trigger) or run `sudo vita-installer` from a root rescue shell.

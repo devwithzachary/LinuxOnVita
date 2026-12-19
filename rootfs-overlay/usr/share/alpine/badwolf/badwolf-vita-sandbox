@@ -1,0 +1,63 @@
+#!/bin/sh
+# LinuxOnVita managed BadWolf launcher
+set -eu
+
+[ "$(id -u)" -eq 0 ] && [ "$#" -ge 2 ] || exit 1
+case "${SUDO_USER:-}" in
+    ''|-*|*[!a-z0-9_-]*) exit 1 ;;
+esac
+account=$SUDO_USER
+uid=$(id -u "$account")
+gid=$(id -g "$account")
+[ "$uid" -ge 1000 ] && [ "$uid" -lt 65000 ] && [ "$uid" = "${SUDO_UID:-}" ] || exit 1
+
+# Use the home directory from the system account, not caller-supplied HOME.
+browser_home=$(getent passwd "$account" | cut -d: -f6)
+[ "$browser_home" = "/home/$account" ] || exit 1
+display=$1
+xauthority=$2
+shift 2
+case "$display" in
+    :[0-9]*|unix:[0-9]*) ;;
+    *) echo "BadWolf requires a local X11 display." >&2; exit 1 ;;
+esac
+case "$xauthority" in
+    "$browser_home/.Xauthority"|/tmp/serverauth.*|"/run/user/$uid/"*) ;;
+    *) xauthority="$browser_home/.Xauthority" ;;
+esac
+umask 022
+
+# Isolate the whole browser when WebKit's per-process sandbox cannot start
+# inside a chroot. Drop root and block privilege gains before running GTK.
+exec /usr/bin/bwrap --unshare-pid --unshare-ipc --die-with-parent --new-session \
+    --ro-bind /bin /bin --ro-bind /lib /lib --ro-bind /usr /usr --ro-bind /etc /etc \
+    --proc /proc --dev /dev --perms 01777 --tmpfs /tmp --perms 01777 --tmpfs /dev/shm \
+    --dir /run --dir /home --dir "$browser_home" \
+    --dir "$browser_home/.config" --dir "$browser_home/.cache" \
+    --dir "$browser_home/.local" --dir "$browser_home/.local/share" \
+    --ro-bind-try /tmp/.X11-unix /tmp/.X11-unix \
+    --ro-bind-try "$xauthority" /run/badwolf.Xauthority \
+    --ro-bind-try "/run/user/$uid/pulse/native" /run/badwolf.pulse \
+    --bind "$browser_home/.config/badwolf" "$browser_home/.config/badwolf" \
+    --bind "$browser_home/.local/share/badwolf" "$browser_home/.local/share/badwolf" \
+    --bind "$browser_home/.cache/badwolf" "$browser_home/.cache/badwolf" \
+    --bind "$browser_home/Downloads" "$browser_home/Downloads" \
+    --bind "$browser_home/.cache/fontconfig" "$browser_home/.cache/fontconfig" \
+    --chdir "$browser_home" --clearenv \
+    --setenv PATH /usr/bin:/bin --setenv HOME "$browser_home" \
+    --setenv USER "$account" --setenv LOGNAME "$account" --setenv LANG C.UTF-8 \
+    --setenv DISPLAY "$display" --setenv XAUTHORITY /run/badwolf.Xauthority \
+    --setenv PULSE_SERVER unix:/run/badwolf.pulse \
+    --setenv GTK_THEME Vita-Cobalt-MD3 --setenv GDK_BACKEND x11 --setenv NO_AT_BRIDGE 1 \
+    --setenv LD_LIBRARY_PATH /usr/lib:/lib \
+    --setenv WEBKIT_DISABLE_DMABUF_RENDERER 1 --setenv WEBKIT_DISABLE_COMPOSITING_MODE 1 \
+    --setenv WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS 1 \
+    /bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups --no-new-privs \
+    --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
+    /bin/sh -ec '
+        umask 077
+        test -w "$HOME/.config/badwolf" && test -w "$HOME/.cache/fontconfig"
+        XDG_RUNTIME_DIR=$(mktemp -d /tmp/badwolf-runtime.XXXXXX)
+        export XDG_RUNTIME_DIR
+        exec /usr/bin/dbus-run-session -- /usr/bin/badwolf "$@"
+    ' badwolf "$@"
