@@ -15,7 +15,7 @@ This roadmap outlines completed releases, active hardware reverse-engineering wo
 flowchart LR
     V17["v1.7.0 (Released)\nIFTU KMS + SGX543 2D\nX11 EXA/Xv + Overlay"] --> V18["v1.8.0 (Released)\nSGX543MP4+ 3D GPU\nEGL + GLES2 + libGL"]
     V18 --> V20["v2.0.0 (Released)\nEnd-to-End Linux + MD3\nAudio + Battery + Sleep"]
-    V20 --> V21["v2.1.0\n6-Axis IMU + Compass\nUSB 2.0 Host & Gadget"]
+    V20 --> V21["v2.1.0\nKernel Perf + 500MHz/BUS\n6-Axis IMU + USB Gadget"]
     V21 --> V22["v2.2.0\nToshiba Venezia DSP\nV4L2 H.264 Hardware Decode"]
     V22 --> V23["v2.3.0\nSony Memory Card (MSIF)\nDual Cameras + DMA"]
     V23 --> V24["v2.4.0\nSysadmin, Dev Suite &\nTurnkey Gaming Hub"]
@@ -33,7 +33,7 @@ flowchart LR
 | **[v1.7.0]** | Released | **Hardware KMS Display, SGX543 2D GPU & Video Overlay** | `vita-drm` atomic KMS across OLED/LCD/PSTV HDMI, PowerVR SGX543MP4+ PTLA 2D acceleration + BIF MMU, IFTU Plane B YUV420/NV12 scaling overlay, custom `xf86-video-vita` EXA/Xv driver, and `vita-gpu` benchmark suite. |
 | **[v1.8.0]** | Released | **PowerVR SGX543MP4+ Full 3D GPU, OpenGL ES 2.0 & Desktop OpenGL** | Full 4-core SGX543MP4+ 3D pipeline (`VDM`/`MTE`/`TE`/`ISP`/`TSP`/`PDS`/`USSE`/`PBE`/`ZLS`), 56 MB CDRAM + 256 MB BIF MMU DRAM heaps, GPU DVFS, zero-copy X11 `DRI2`/`DRI3`, and userspace `EGL` + `GLES2` + `GLESv1_CM` + `libGL` for Moonlight, emulators, and 3D games. |
 | **[v2.0.0]** | Released | **End-to-End Linux Experience, Material Design 3, Native Audio & Power Management** | Direct Alpine boot (desktop or CLI), step-by-step MD3 first-launch GUI installer, unified Material Design 3 design across VPK/apps, standard Linux Wi-Fi/Bluetooth/audio tools, on-board audio (`WM1803E` + PSTV HDMI), battery fuel gauge, OLED/LCD sleep, PSTV 720p HDMI + USB Host + Ethernet, and 3D GPU stencil/OpenGL polish. |
-| **[v2.1.0]** | Planned | **6-Axis Motion IMU, 3-Axis Compass & Vita USB Gadget** | Gyroscope + accelerometer + compass (`IIO` + SDL2 motion sensors for gyro aiming) and PS Vita 1000/2000 USB Ethernet/storage gadget mode (`ConfigFS`). |
+| **[v2.1.0]** | Planned | **Kernel Performance, 500 MHz CPU / 222 MHz BUS, 6-Axis IMU & Vita USB Gadget** | Low-latency kernel tuning (`PREEMPT`, `HIGH_RES_TIMERS`, `NO_HZ_IDLE`, MGLRU, `schedutil`, debug cleanup), `222 MHz` System BUS + opt-in `500 MHz` CPU overclock, upstreamed `AndroidOnVita` kernel features (`pstore`, `PSI`, cgroups, IPv6, OverlayFS/FUSE/SquashFS), `SceMotion` IMU (`IIO`/SDL2), and PS Vita 1000/2000 USB gadget mode (`ConfigFS`). |
 | **[v2.2.0]** | Planned | **Toshiba Venezia Multimedia DSP & Hardware H.264 Video Decoding** | Clean-room Linux `v4l2_m2m` stateful H.264 hardware decoder (`/dev/video0`) on the Toshiba Venezia MeP-c5 DSP cluster for zero-CPU 720p60/1080p60 Moonlight streaming, `mpv`, and `ffmpeg`. |
 | **[v2.3.0]** | Planned | **Official Sony Memory Card (`MSIF`), Dual Cameras & Hardware DMA** | Native mounting of official Sony PS Vita Memory Cards without SD2Vita (`vita-msif`), V4L2 front/rear 60 FPS cameras (`SceCamera`), general-purpose SoC DMA, and OLED color-space control. |
 | **[v2.4.0]** | Planned | **Pocket Sysadmin, Developer Workstation & Turnkey Gaming Hub** | Network diagnostic suite (`vita-nettools`), one-command dev workstation (`vita-dev`), console font/keyboard scaler (`vita-font`), pre-configured GLES2/framebuffer emulators, fantasy consoles, and community `apk` repo. |
@@ -44,7 +44,7 @@ flowchart LR
 
 | Hardware Subsystem | Linux Driver / Component | Status |
 | :--- | :--- | :--- |
-| **CPU & DVFS** | 4x ARM Cortex-A9 SMP + `drivers/cpufreq/vita-cpufreq.c` (`111..444 MHz`) | Working |
+| **CPU & DVFS** | 4x ARM Cortex-A9 SMP + `drivers/cpufreq/vita-cpufreq.c` (`111..444 MHz`; `500 MHz` + `222 MHz` BUS planned in `v2.1.0`) | Working |
 | **Core SoC Buses** | `spi-vita` (`0xE0A00000`), `i2c-vita` (`0xE0500000` / `0xE0510000`), `gpio-vita`, `reset-vita`, `vita-syscon` | Working |
 | **Display & Video Overlay** | `vita-drm` IFTU Plane A + Plane B (BT.709 YUV420/NV12 CSC + bilinear scale), OLED/LCD DSI, PSTV ADV7533 HDMI | Working |
 | **2D GPU** | PowerVR SGX543MP4+ PTLA 2D blitter + 2-level BIF MMU + `xf86-video-vita` X11 EXA & XVideo | Working |
@@ -235,18 +235,33 @@ To ship `v2.0.0` safely with real hardware feedback at each stage, development i
 
 ---
 
-### [v2.1.0] - 6-Axis Motion IMU, 3-Axis Compass & USB 2.0 Host / Gadget
+### [v2.1.0] - Kernel Performance, 500 MHz CPU / 222 MHz BUS, 6-Axis IMU & USB 2.0 Host / Gadget
 
 **Priority:** MEDIUM-HIGH
-**Focus Areas:** Handheld gyro aiming and motion controls, PSTV rear USB-A port activation, and Vita USB gadget networking/storage.
+**Focus Areas:** Shared Linux 6.12 latency and memory tuning, `222 MHz` System BUS and opt-in `500 MHz` CPU overclock, upstreaming `AndroidOnVita` kernel capabilities, handheld gyro aiming and motion controls, PSTV rear USB-A port activation, and Vita USB gadget networking/storage.
 
+#### Recommended `v2.1.0` Starting Sequence
+1. **Hardware Clock & Silicon Probe (Read-Only First):** Dump Pervasive BaseClk (`0xE3103000..0xE3103060`) right after Linux boot on physical Vita 1000/2000 hardware to check the inherited System BUS clock (`111`, `166`, or `222 MHz`), read Cortex-A9 `MIDR` and PL310 `L2X0_CACHE_ID` / prefetch control registers for errata & L2 tuning, and probe `500 MHz` ARM register (`0xE3103000`/`0xE3103004`) + Syscon `VDD_ARM` state on VitaOS.
+2. **Shared Kernel Defconfig Latency, Memory & Cleanup Pass:** Apply and benchmark the low-latency defconfig overhaul (`HIGH_RES_TIMERS`, `NO_HZ_IDLE`, `HZ_300`, `PREEMPT`, `LRU_GEN`, `CPU_IDLE_GOV_TEO`, `SCHEDUTIL`, `SQUASHFS_DECOMP_MULTI_PERCPU`, `KERNEL_LZ4`, `UNWINDER_ARM`, and disabling `MMC_DEBUG`/`DYNAMIC_DEBUG`/`SLUB_DEBUG`/`SCHED_DEBUG`) across both `LinuxOnVita` and `AndroidOnVita`.
+3. **Enable `222 MHz` System BUS & Opt-In `500 MHz` CPU:** Wire verified `222 MHz` System BUS initialization and opt-in `500 MHz` CPU OPP into `vita-cpufreq` / `clk-vita` / `vita-cpu` and verify timer stability and thermals.
+4. **Bring Up `SceMotion` IMU & USB 2.0 Gadget (`ConfigFS`):** Probe and implement `vita-motion` (`IIO`/`evdev`) and Vita USB 2.0 Gadget (`RNDIS/NCM`, mass storage, serial, and `FunctionFS` for Android ADB/MTP).
+
+* **CPU 500 MHz Overclock & 222 MHz System BUS Scaling:**
+  * Probe Pervasive BaseClk (`0xE3103000..0xE3103060`) and Syscon `VDD_ARM` rails on physical Vita 1000/2000 hardware to confirm exact `500 MHz` ARM PLL/multiplier encoding, voltage stability, and timer scaling (`clk-vita.c`), and inspect the inherited System BUS clock at Linux boot.
+  * Bring up `222 MHz` System BUS scaling (if currently inheriting VitaOS idle `111/166 MHz`) to improve LPDDR2, DMA, and peripheral throughput across both `LinuxOnVita` and `AndroidOnVita`.
+  * Expose `500 MHz` CPU (+12.5%) as an opt-in overclock/performance tier in `vita-cpufreq`, `clk-vita`, and `vita-cpu`, and enable `CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y` for responsive dynamic frequency scaling.
+* **Shared Linux 6.12 Kernel Performance, Latency & Stability Overhaul (Shared with `AndroidOnVita`):**
+  * **Timers, Preemption & Idle:** Enable `CONFIG_HIGH_RES_TIMERS=y`, `CONFIG_NO_HZ_IDLE=y`, `CONFIG_HZ_300=y` (eliminating `10 ms` jiffy quantization on 60 FPS frame pacing, PipeWire audio, and 16 ms touch/gamepad polling), `CONFIG_PREEMPT=y`, and `CONFIG_CPU_IDLE_GOV_TEO=y` (replacing `LADDER`).
+  * **Low-RAM Memory & Scheduler Tuning:** Enable Multi-Gen LRU (`CONFIG_LRU_GEN=y`, `CONFIG_LRU_GEN_ENABLED=y`) to reduce `kswapd0` thrashing with 384 MB LZ4 zRAM, evaluate `CONFIG_ZRAM_MULTI_COMP=y` (`LZ4` hot + `ZSTD` secondary recompression for cold swap pages), and enable `CONFIG_SCHED_AUTOGROUP=y`, `CONFIG_NET_SCH_FQ_CODEL=y`, and `CONFIG_TCP_CONG_BBR=y`.
+  * **Upstream `AndroidOnVita` Kernel Capabilities into `vita_defconfig`:** Adopt `CONFIG_PSTORE_RAM=y` (crash log persistence across warm reboots), `CONFIG_PSI=y` (memory/CPU/IO stall telemetry), `CONFIG_CGROUPS=y` / `CONFIG_MEMCG=y`, `CONFIG_IPV6=y`, `CONFIG_OVERLAY_FS=y`, `CONFIG_FUSE_FS=y`, `CONFIG_SQUASHFS=y` with `CONFIG_SQUASHFS_DECOMP_MULTI_PERCPU=y` (parallel 4-core decompression), `CONFIG_SYNC_FILE=y`, and `CONFIG_DMABUF_HEAPS=y`.
+  * **Production Cleanup & Hardware Audit:** Switch `CONFIG_KERNEL_GZIP=y` to `CONFIG_KERNEL_LZ4=y` (faster `zImage` boot decompression on 444 MHz ARMv7), disable `CONFIG_MMC_DEBUG=y`, `CONFIG_DYNAMIC_DEBUG=y`, `CONFIG_SLUB_DEBUG=y`, and `CONFIG_SCHED_DEBUG=y` (keeping `CONFIG_DEBUG_PREEMPT` off), switch `CONFIG_UNWINDER_FRAME_POINTER=y` to `CONFIG_UNWINDER_ARM=y` (freeing ARM register `r11`), evaluate `CONFIG_THUMB2_KERNEL=y` (smaller kernel `.text` for the 32 KB Cortex-A9 L1I cache), audit Cortex-A9 & PL310 L2 cache hardware revisions for required errata and L2 prefetch/Full-Line-of-Zero settings, audit `sdif0`/`sdif2` high-speed + `cap-sdio-irq` DTS flags, optimize idle Syscon SPI polling between `vita-syscon-ts` and `vita-buttons` (throttle/pause touch polling during `sleep_mode=1` or idle), and harden `btmrvl_sdio` + `mwifiex_sdio` coexistence (or make `btmrvl_sdio` modular).
 * **6-Axis Gyroscope, Accelerometer & 3-Axis Compass (`SceMotion`):**
   * Probe and bring up the internal 3-axis gyroscope, 3-axis accelerometer, and AK8975/AK8963 magnetometer (`drivers/iio/imu/vita-motion.c`).
   * Expose both Linux `IIO` sensors and `evdev` `INPUT_PROP_ACCELEROMETER` / motion axes so **SDL2 (`SDL_SENSOR_GYRO` / `SDL_SENSOR_ACCEL`)**, **Moonlight** (gyro aiming), **RetroArch**, and **Steam Link** detect Vita motion controls automatically.
 * **USB 2.0 Dual-Role Controller (Host + Gadget):**
   * Bring up the Kermit USB 2.0 EHCI / OTG controller and Syscon VBUS power switching:
-    * **PlayStation TV:** Enables the rear **USB-A Host Port** for wired DualShock 3, DualShock 4, DualSense, and Xbox controllers, USB keyboards/mice, USB audio DACs, and external flash drives.
-    * **PS Vita 1000 / 2000:** Enables **ConfigFS USB Gadget** (`RNDIS/NCM` USB Ethernet networking over the Vita USB cable, USB mass-storage/MTP export, and USB serial console) plus OTG host cable support.
+    * **PlayStation TV:** Enables the rear **USB-A Host Port** for wired DualShock 3, DualShock 4, DualSense, and Xbox controllers (`CONFIG_HID_NINTENDO`, `CONFIG_JOYSTICK_XPAD`), USB keyboards/mice, USB audio DACs (`CONFIG_SND_USB_AUDIO`), and external flash drives.
+    * **PS Vita 1000 / 2000:** Enables **ConfigFS USB Gadget** (`RNDIS/NCM` USB Ethernet networking over the Vita USB cable, USB mass-storage/MTP export, USB serial console, and `FunctionFS` / `CONFIG_USB_CONFIGFS_F_FS` for Android wired ADB/MTP) plus OTG host cable support.
 
 ---
 
