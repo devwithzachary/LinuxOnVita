@@ -1,0 +1,24 @@
+#!/bin/sh
+# LinuxOnVita managed BadWolf launcher
+# The Vita GL shim lacks the GLX context entry point WebKit expects.
+export LD_LIBRARY_PATH=/usr/lib:/lib
+export WEBKIT_DISABLE_DMABUF_RENDERER=1
+export WEBKIT_DISABLE_COMPOSITING_MODE=1
+
+if /usr/bin/unshare -U /bin/true 2>/dev/null; then
+    exec /usr/bin/badwolf "$@"
+fi
+
+# The LinuxOnVita chroot prevents WebKit from creating a user namespace.
+# Prepare its writable directories as the desktop user before using bubblewrap.
+if [ ! -x /bin/setpriv ]; then
+    echo "BadWolf requires the setpriv package in the LinuxOnVita chroot (sudo apk add setpriv)." >&2
+    exit 1
+fi
+umask 077
+mkdir -p "$HOME/.config/badwolf" "$HOME/.local/share/badwolf" "$HOME/.cache/badwolf" "$HOME/.cache/fontconfig" "$HOME/Downloads" || exit 1
+# A terminal can prompt for an administrator password when required.
+if [ -t 0 ]; then
+    exec /usr/bin/sudo -- /usr/local/libexec/badwolf-vita-sandbox "${DISPLAY:-:0}" "${XAUTHORITY:-$HOME/.Xauthority}" "$@"
+fi
+exec /usr/bin/sudo -n -- /usr/local/libexec/badwolf-vita-sandbox "${DISPLAY:-:0}" "${XAUTHORITY:-$HOME/.Xauthority}" "$@"

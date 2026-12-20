@@ -278,6 +278,27 @@ static void drain_pending_events(int fd) {
   }
 }
 
+/* Older Vita thumb keyboards opened vita-buttons to observe Select. */
+static int is_thumb_keyboard(long pid) {
+  static const char keyboard[] = "/usr/local/bin/vita-thumb-keyboard";
+  char path[64], args[512];
+  snprintf(path, sizeof(path), "/proc/%ld/cmdline", pid);
+  FILE *file = fopen(path, "rb");
+  if (!file)
+    return 0;
+
+  size_t length = fread(args, 1, sizeof(args), file);
+  fclose(file);
+  const char *first_end = memchr(args, '\0', length);
+  if (!first_end)
+    return 0;
+
+  const char *script = first_end + 1;
+  size_t remaining = (size_t)((args + length) - script);
+  return remaining >= sizeof(keyboard) &&
+         memcmp(script, keyboard, sizeof(keyboard)) == 0;
+}
+
 static int buttons_used_by_game(dev_t buttons_rdev, pid_t self_pid) {
   DIR *proc_dir = opendir("/proc");
   struct dirent *ent;
@@ -309,6 +330,10 @@ static int buttons_used_by_game(dev_t buttons_rdev, pid_t self_pid) {
         *nl = '\0';
     }
     fclose(cf);
+
+    if ((strcmp(comm, "vita-thumb-keyb") == 0 ||
+         strncmp(comm, "python", 6) == 0) && is_thumb_keyboard(pid_val))
+      continue;
 
     if (strcmp(comm, "Xorg") == 0 || strcmp(comm, "X") == 0 ||
         strcmp(comm, "vita-powerd") == 0 ||
