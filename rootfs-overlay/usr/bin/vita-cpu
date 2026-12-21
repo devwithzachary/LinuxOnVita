@@ -11,6 +11,7 @@
 set -e
 
 CPU_SYS_DIR="/sys/devices/system/cpu/cpu0/cpufreq"
+BOOST_SYS="/sys/devices/system/cpu/cpufreq/boost"
 PERVASIVE_BASECLK_REG="0xE3103000"
 
 # Colors for terminal output
@@ -71,9 +72,31 @@ get_avail_freqs() {
 # Get available governors
 get_avail_governors() {
     if [ -f "$CPU_SYS_DIR/scaling_available_governors" ]; then
-        cat "$CPU_SYS_DIR/scaling_available_governors" 2>/dev/null || echo "performance powersave userspace ondemand conservative"
+        cat "$CPU_SYS_DIR/scaling_available_governors" 2>/dev/null || echo "performance powersave userspace ondemand conservative schedutil"
     else
-        echo "performance powersave userspace ondemand conservative"
+        echo "performance powersave userspace ondemand conservative schedutil"
+    fi
+}
+
+# Enable or disable opt-in 500 MHz CPU boost
+set_boost_state() {
+    state="$1"
+    if [ -w "$BOOST_SYS" ]; then
+        echo "$state" > "$BOOST_SYS" 2>/dev/null || true
+    fi
+}
+
+# Read System BUS clock from /proc/vita_hw_probe SMC 0x114 level
+get_bus_mhz() {
+    if [ -r /proc/vita_hw_probe ]; then
+        lvl=$(awk '/^SMC 0x114 BUS:/ {print $NF; exit}' /proc/vita_hw_probe 2>/dev/null || echo "")
+        case "$lvl" in
+            0x00000006|0x6) echo "222" ;;
+            0x00000005|0x5) echo "166" ;;
+            0x00000004|0x4) echo "111" ;;
+            0x00000003|0x3) echo "83" ;;
+            0x00000002|0x2) echo "55" ;;
+        esac
     fi
 }
 
@@ -141,6 +164,17 @@ cmd_status() {
     echo "  ${C_BOLD}Active Frequency:${C_RESET}     ${C_GREEN}${cur_mhz} MHz${C_RESET} ($((cur_mhz / 1000)).$(( (cur_mhz % 1000) / 100 )) GHz)"
     echo "  ${C_BOLD}Active Governor:${C_RESET}      ${C_YELLOW}${gov}${C_RESET}"
     echo "  ${C_BOLD}Online CPU Cores:${C_RESET}     ${num_cpus} (ARM Cortex-A9 MPCore)"
+    bus_mhz=$(get_bus_mhz)
+    if [ -n "$bus_mhz" ]; then
+        echo "  ${C_BOLD}System BUS Clock:${C_RESET}     ${bus_mhz} MHz"
+    fi
+    if [ -f "$BOOST_SYS" ]; then
+        if [ "$(cat "$BOOST_SYS" 2>/dev/null || echo 0)" = "1" ]; then
+            echo "  ${C_BOLD}500 MHz Boost:${C_RESET}        ${C_GREEN}Enabled (opt-in overclock)${C_RESET}"
+        else
+            echo "  ${C_BOLD}500 MHz Boost:${C_RESET}        Disabled (444 MHz stock cap)"
+        fi
+    fi
 
     # Format available frequencies
     echo ""
@@ -149,6 +183,7 @@ cmd_status() {
         m=$((f / 1000))
         label=""
         case "$m" in
+            500) label="(Opt-In Overclock / Boost)" ;;
             444) label="(Max Performance, High Speed)" ;;
             333) label="(Standard Balanced Baseline)" ;;
             222) label="(Intermediate Clock)" ;;
@@ -178,6 +213,7 @@ cmd_status() {
 cmd_max() {
     check_root
     echo "[+] Switching CPU to MAX Performance (444 MHz)..."
+    set_boost_state 0
     
     # First try performance governor
     if grep -q "performance" "$CPU_SYS_DIR/scaling_available_governors" 2>/dev/null; then
@@ -199,6 +235,7 @@ cmd_max() {
 cmd_balanced() {
     check_root
     echo "[+] Switching CPU to BALANCED standard profile (333 MHz)..."
+    set_boost_state 0
     
     if grep -q "userspace" "$CPU_SYS_DIR/scaling_available_governors" 2>/dev/null; then
         set_frequency_khz 333000
@@ -219,6 +256,7 @@ cmd_balanced() {
 cmd_powersave() {
     check_root
     echo "[+] Switching CPU to POWERSAVE profile (111 MHz)..."
+    set_boost_state 0
     
     if grep -q "powersave" "$CPU_SYS_DIR/scaling_available_governors" 2>/dev/null; then
         set_governor "powersave"
@@ -236,38 +274,113 @@ cmd_ondemand() {
     echo "[+] Switching CPU to ONDEMAND dynamic governor (111 - 444 MHz)..."
     
     if grep -q "ondemand" "$CPU_SYS_DIR/scaling_available_governors" 2>/dev/null; then
+        target_max=444000
+        [ "$(cat "$BOOST_SYS" 2>/dev/null || echo 0)" = "1" ] && target_max=500000
         # Reset policy limits to full range
         for cpu in /sys/devices/system/cpu/cpu*/cpufreq; do
             [ -w "$cpu/scaling_min_freq" ] && echo 111000 > "$cpu/scaling_min_freq" 2>/dev/null || true
-            [ -w "$cpu/scaling_max_freq" ] && echo 444000 > "$cpu/scaling_max_freq" 2>/dev/null || true
+            [ -w "$cpu/scaling_max_freq" ] && echo "$target_max" > "$cpu/scaling_max_freq" 2>/dev/null || true
         done
         set_governor "ondemand"
-        echo "${C_GREEN}[OK] CPU set to ONDEMAND dynamic scaling (111 - 444 MHz).${C_RESET}"
+        echo "${C_GREEN}[OK] CPU set to ONDEMAND dynamic scaling (111 - $((target_max / 1000)) MHz).${C_RESET}"
     else
         echo "${C_YELLOW}[!] Notice: ondemand governor not available, defaulting to balanced 333 MHz.${C_RESET}"
         cmd_balanced
     fi
 }
 
+# Subcommand: schedutil (Scheduler-driven dynamic scaling 111-444 MHz)
+cmd_schedutil() {
+    check_root
+    echo "[+] Switching CPU to SCHEDUTIL dynamic governor (111 - 444 MHz)..."
+
+    if grep -q "schedutil" "$CPU_SYS_DIR/scaling_available_governors" 2>/dev/null; then
+        target_max=444000
+        [ "$(cat "$BOOST_SYS" 2>/dev/null || echo 0)" = "1" ] && target_max=500000
+        for cpu in /sys/devices/system/cpu/cpu*/cpufreq; do
+            [ -w "$cpu/scaling_min_freq" ] && echo 111000 > "$cpu/scaling_min_freq" 2>/dev/null || true
+            [ -w "$cpu/scaling_max_freq" ] && echo "$target_max" > "$cpu/scaling_max_freq" 2>/dev/null || true
+        done
+        set_governor "schedutil"
+        echo "${C_GREEN}[OK] CPU set to SCHEDUTIL dynamic scaling (111 - $((target_max / 1000)) MHz).${C_RESET}"
+    else
+        echo "${C_YELLOW}[!] Notice: schedutil governor not available, falling back to ondemand.${C_RESET}"
+        cmd_ondemand
+    fi
+}
+
+# Subcommand: overclock (Opt-in 500 MHz boost)
+cmd_overclock() {
+    check_root
+    echo "[+] Enabling opt-in 500 MHz CPU overclock boost..."
+    set_boost_state 1
+    if grep -q "performance" "$CPU_SYS_DIR/scaling_available_governors" 2>/dev/null; then
+        set_governor "performance"
+        for cpu in /sys/devices/system/cpu/cpu*/cpufreq; do
+            [ -w "$cpu/scaling_max_freq" ] && echo 500000 > "$cpu/scaling_max_freq" 2>/dev/null || true
+        done
+    else
+        set_frequency_khz 500000
+    fi
+    new_mhz=$(get_cur_freq_mhz)
+    echo "${C_GREEN}[OK] CPU set to ${new_mhz} MHz ($(get_cur_governor), boost enabled).${C_RESET}"
+    echo "${C_YELLOW}[Note] Monitor device thermals and battery drain during sustained 500 MHz loads.${C_RESET}"
+}
+
+# Subcommand: boost on|off
+cmd_boost() {
+    mode="${1:-status}"
+    case "$mode" in
+        on|1|enable)
+            check_root
+            set_boost_state 1
+            for cpu in /sys/devices/system/cpu/cpu*/cpufreq; do
+                [ -w "$cpu/scaling_max_freq" ] && echo 500000 > "$cpu/scaling_max_freq" 2>/dev/null || true
+            done
+            echo "${C_GREEN}[OK] Opt-in 500 MHz boost enabled (max 500 MHz).${C_RESET}"
+            ;;
+        off|0|disable)
+            check_root
+            set_boost_state 0
+            for cpu in /sys/devices/system/cpu/cpu*/cpufreq; do
+                [ -w "$cpu/scaling_max_freq" ] && echo 444000 > "$cpu/scaling_max_freq" 2>/dev/null || true
+            done
+            echo "${C_GREEN}[OK] Opt-in 500 MHz boost disabled (max 444 MHz stock cap).${C_RESET}"
+            ;;
+        status|*)
+            if [ -f "$BOOST_SYS" ]; then
+                if [ "$(cat "$BOOST_SYS" 2>/dev/null || echo 0)" = "1" ]; then
+                    echo "500 MHz boost: enabled"
+                else
+                    echo "500 MHz boost: disabled"
+                fi
+            else
+                echo "500 MHz boost: unavailable on this kernel"
+            fi
+            ;;
+    esac
+}
+
 # Subcommand: set <mhz>
 cmd_set() {
     target="$1"
     if [ -z "$target" ]; then
-        echo "${C_RED}[!] Error: Target frequency in MHz required (111, 166, 222, 333, 444).${C_RESET}" >&2
+        echo "${C_RED}[!] Error: Target frequency in MHz required (111, 166, 222, 333, 444, 500).${C_RESET}" >&2
         exit 1
     fi
 
     check_root
 
     case "$target" in
-        111|111000)  set_frequency_khz 111000 ;;
-        166|166000)  set_frequency_khz 166000 ;;
-        222|222000)  set_frequency_khz 222000 ;;
-        333|333000)  set_frequency_khz 333000 ;;
-        444|444000)  set_frequency_khz 444000 ;;
+        111|111000)  set_boost_state 0; set_frequency_khz 111000 ;;
+        166|166000)  set_boost_state 0; set_frequency_khz 166000 ;;
+        222|222000)  set_boost_state 0; set_frequency_khz 222000 ;;
+        333|333000)  set_boost_state 0; set_frequency_khz 333000 ;;
+        444|444000)  set_boost_state 0; set_frequency_khz 444000 ;;
+        500|500000)  set_boost_state 1; set_frequency_khz 500000 ;;
         *)
             echo "${C_RED}[!] Unsupported frequency: ${target} MHz.${C_RESET}" >&2
-            echo "    Supported hardware operating points: 111, 166, 222, 333, 444 MHz." >&2
+            echo "    Supported hardware operating points: 111, 166, 222, 333, 444, 500 MHz." >&2
             exit 1
             ;;
     esac
@@ -342,7 +455,10 @@ Commands:
   balanced             Set CPU to balanced standard profile (333 MHz)
   powersave            Set CPU to minimum power consumption profile (111 MHz)
   ondemand             Enable dynamic on-demand frequency scaling (111 - 444 MHz)
-  set <MHz>            Set explicit operating point (111, 166, 222, 333, 444)
+  schedutil            Enable scheduler-driven dynamic scaling (111 - 444 MHz)
+  overclock, oc        Enable opt-in 500 MHz CPU overclock boost
+  boost <on|off>       Toggle opt-in 500 MHz boost ceiling for dynamic governors
+  set <MHz>            Set explicit operating point (111, 166, 222, 333, 444, 500)
   sleep                Immediately blank display and put screen to sleep
   wake                 Wake display and restore active brightness level
   dim                  Dim display to configured dim level (20%)
@@ -377,6 +493,15 @@ case "$ACTION" in
         ;;
     ondemand|dynamic|auto)
         cmd_ondemand
+        ;;
+    schedutil|sched)
+        cmd_schedutil
+        ;;
+    overclock|oc|500)
+        cmd_overclock
+        ;;
+    boost)
+        cmd_boost "$2"
         ;;
     set)
         cmd_set "$2"

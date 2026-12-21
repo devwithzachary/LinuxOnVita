@@ -463,6 +463,7 @@ deploy_desktop_helpers() {
     [ -f /usr/bin/vita-config ] && cp /usr/bin/vita-config "${TARGET}/usr/bin/vita-config" 2>/dev/null || true
     [ -f /usr/bin/vita-help ] && cp /usr/bin/vita-help "${TARGET}/usr/bin/vita-help" 2>/dev/null || true
     [ -f /usr/bin/vita-diagnostics ] && cp /usr/bin/vita-diagnostics "${TARGET}/usr/bin/vita-diagnostics" 2>/dev/null || true
+    [ -f /usr/bin/vita-hw-probe ] && cp /usr/bin/vita-hw-probe "${TARGET}/usr/bin/vita-hw-probe" 2>/dev/null || true
     [ -f /usr/bin/vita-extras ] && cp /usr/bin/vita-extras "${TARGET}/usr/bin/vita-extras" 2>/dev/null || true
     rm -f "${TARGET}/usr/bin/vita-power-menu" 2>/dev/null || true
     for gui in vita-cpu-gui vita-welcome-gui vita-power-gui; do
@@ -1715,7 +1716,14 @@ fi
 
 # Always refresh local initramfs-bundled GPU drivers, tools, and extras on boot
 if [ $CONFIGURE_ONLY -eq 0 ] && [ -d "${TARGET}/usr/bin" ]; then
-    [ -f /usr/bin/vita-extras ] && cp -f /usr/bin/vita-extras "${TARGET}/usr/bin/vita-extras" 2>/dev/null && chmod 0755 "${TARGET}/usr/bin/vita-extras" 2>/dev/null || true
+    for tool in vita-extras vita-cpu vita-hw-probe vita-brightness vita-reboot vita-gpu vita-storage vita-swap vita-led; do
+        rm -f "${TARGET}/usr/local/bin/${tool}" 2>/dev/null || true
+        if [ -f "/usr/bin/${tool}" ]; then
+            cp -f "/usr/bin/${tool}" "${TARGET}/usr/bin/${tool}" 2>/dev/null && chmod 0755 "${TARGET}/usr/bin/${tool}" 2>/dev/null || true
+        fi
+    done
+    rm -f "${TARGET}/usr/local/bin/vita-power" "${TARGET}/usr/local/bin/vita-drm-test" 2>/dev/null || true
+    ln -sf vita-cpu "${TARGET}/usr/bin/vita-power" 2>/dev/null || true
     rm -f "${TARGET}/usr/bin/vita-power-menu" 2>/dev/null || true
     for gui in vita-cpu-gui vita-welcome-gui vita-power-gui; do
         if [ -f "/usr/share/alpine/bin/${gui}" ]; then

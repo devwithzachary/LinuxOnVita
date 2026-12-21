@@ -1,0 +1,81 @@
+diff --git a/arch/arm/boot/dts/vita.dtsi b/arch/arm/boot/dts/vita.dtsi
+--- a/arch/arm/boot/dts/vita.dtsi
++++ b/arch/arm/boot/dts/vita.dtsi
+@@ -132,6 +132,11 @@
+ 
+ 		opp-444000000 {
+ 			opp-hz = /bits/ 64 <444000000>;
++		};
++
++		opp-500000000 {
++			opp-hz = /bits/ 64 <500000000>;
++			turbo-mode;
+ 		};
+ 	};
+ 
+diff --git a/drivers/clk/clk-vita.c b/drivers/clk/clk-vita.c
+--- a/drivers/clk/clk-vita.c
++++ b/drivers/clk/clk-vita.c
+@@ -56,7 +56,9 @@ static u32 vita_rate_to_mult(unsigned long rate)
+ 		return 6;
+ 	if (rate <= 388000000UL)
+ 		return 7;
+-	return 8;
++	if (rate <= 472000000UL)
++		return 8;
++	return 9;
+ }
+ 
+ static unsigned long vita_cpu_clk_recalc_rate(struct clk_hw *hw,
+diff --git a/drivers/cpufreq/vita-cpufreq.c b/drivers/cpufreq/vita-cpufreq.c
+--- a/drivers/cpufreq/vita-cpufreq.c
++++ b/drivers/cpufreq/vita-cpufreq.c
+@@ -46,6 +46,7 @@ static struct cpufreq_frequency_table vita_freq_table[] = {
+ 	{ .driver_data = 6, .frequency = 222000 },
+ 	{ .driver_data = 7, .frequency = 333000 },
+ 	{ .driver_data = 8, .frequency = 444000 },
++	{ .driver_data = 9, .frequency = 500000, .flags = CPUFREQ_BOOST_FREQ },
+ 	{ .driver_data = 0, .frequency = CPUFREQ_TABLE_END },
+ };
+ 
+@@ -176,7 +177,10 @@ static int __init vita_cpufreq_driver_init(void)
+ 		return ret;
+ 	}
+ 
+-	pr_info("PlayStation Vita CPUFreq driver registered (111-444 MHz)\n");
++	if (cpufreq_enable_boost_support())
++		pr_warn("Failed to enable opt-in 500 MHz boost sysfs control\n");
++
++	pr_info("PlayStation Vita CPUFreq driver registered (111-444 MHz, 500 MHz opt-in boost)\n");
+ 	return 0;
+ }
+ module_init(vita_cpufreq_driver_init);
+diff --git a/drivers/mfd/vita-syscon.c b/drivers/mfd/vita-syscon.c
+--- a/drivers/mfd/vita-syscon.c
++++ b/drivers/mfd/vita-syscon.c
+@@ -709,9 +709,9 @@ static irqreturn_t vita_syscon_rx_gpio_irq_handler(int irq, void *dev_id)
+ static int vita_syscon_probe(struct spi_device *spi)
+ {
+ 	struct vita_syscon *syscon;
+-	u8 baryon_version[SYSCON_RX_HEADER_SIZE + sizeof(syscon->baryon_version)];
+-	u8 hw_info[SYSCON_RX_HEADER_SIZE + sizeof(syscon->hardware_info)];
+-	u8 hw_flags[SYSCON_RX_HEADER_SIZE + sizeof(syscon->hardware_flags)];
++	u8 baryon_version[SYSCON_RX_HEADER_SIZE + sizeof(syscon->baryon_version) + 1];
++	u8 hw_info[SYSCON_RX_HEADER_SIZE + sizeof(syscon->hardware_info) + 1];
++	u8 hw_flags[SYSCON_RX_HEADER_SIZE + sizeof(syscon->hardware_flags) + 1];
+ 	int ret, irq;
+ 
+ 	pr_info("vita_syscon_probe\n");
+@@ -754,6 +754,12 @@ static int vita_syscon_probe(struct spi_device *spi)
+ 	ret = vita_syscon_command_read(syscon, 1, baryon_version, sizeof(baryon_version));
+ 	if (ret < 0) {
+ 		return ret;
++	}
++	if (baryon_version[SYSCON_RX_RESULT] != 0x00) {
++		msleep(5);
++		ret = vita_syscon_command_read(syscon, 1, baryon_version, sizeof(baryon_version));
++		if (ret < 0)
++			return ret;
+ 	}
+ 	memcpy(&syscon->baryon_version, &baryon_version[SYSCON_RX_DATA],
+ 	       sizeof(syscon->baryon_version));

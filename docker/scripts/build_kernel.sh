@@ -94,6 +94,7 @@ if [ -d "${PORT_DIR}" ]; then
     "${PORT_DIR}/linux_vita/scripts/config" --file "${PORT_DIR}/linux_vita/.config" --enable CONFIG_CPU_FREQ_GOV_USERSPACE
     "${PORT_DIR}/linux_vita/scripts/config" --file "${PORT_DIR}/linux_vita/.config" --enable CONFIG_CPU_FREQ_GOV_ONDEMAND
     "${PORT_DIR}/linux_vita/scripts/config" --file "${PORT_DIR}/linux_vita/.config" --enable CONFIG_CPU_FREQ_GOV_CONSERVATIVE
+    "${PORT_DIR}/linux_vita/scripts/config" --file "${PORT_DIR}/linux_vita/.config" --enable CONFIG_CPU_FREQ_GOV_SCHEDUTIL
     "${PORT_DIR}/linux_vita/scripts/config" --file "${PORT_DIR}/linux_vita/.config" --enable CONFIG_ARM_VITA_CPUFREQ
     "${PORT_DIR}/linux_vita/scripts/config" --file "${PORT_DIR}/linux_vita/.config" --enable CONFIG_BT
     "${PORT_DIR}/linux_vita/scripts/config" --file "${PORT_DIR}/linux_vita/.config" --enable CONFIG_BT_BREDR
@@ -195,6 +196,7 @@ else
     ./scripts/config --file .config --enable CONFIG_CPU_FREQ_GOV_USERSPACE
     ./scripts/config --file .config --enable CONFIG_CPU_FREQ_GOV_ONDEMAND
     ./scripts/config --file .config --enable CONFIG_CPU_FREQ_GOV_CONSERVATIVE
+    ./scripts/config --file .config --enable CONFIG_CPU_FREQ_GOV_SCHEDUTIL
     ./scripts/config --file .config --enable CONFIG_ARM_VITA_CPUFREQ
     ./scripts/config --file .config --enable CONFIG_DMA_CMA
     ./scripts/config --file .config --enable CONFIG_DRM

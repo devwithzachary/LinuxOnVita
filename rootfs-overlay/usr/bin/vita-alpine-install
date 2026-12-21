@@ -301,11 +301,15 @@ export SDL_VIDEO_EGL_DRIVER=/usr/local/lib/libEGL.so.1
 EOF
 
 emit_progress 43 gpu "Linking Vita hardware control tools..."
-for tool in vita-cpu vita-brightness vita-reboot vita-power vita-gpu vita-drm-test vita-storage vita-swap vita-led; do
+mkdir -p "${MOUNT_POINT}/usr/bin"
+for tool in vita-cpu vita-hw-probe vita-brightness vita-reboot vita-gpu vita-drm-test vita-storage vita-swap vita-led; do
+    rm -f "${MOUNT_POINT}/usr/local/bin/${tool}" 2>/dev/null || true
     if [ -x "/usr/bin/${tool}" ]; then
-        cp -f "/usr/bin/${tool}" "${MOUNT_POINT}/usr/local/bin/${tool}" 2>/dev/null || true
+        cp -f "/usr/bin/${tool}" "${MOUNT_POINT}/usr/bin/${tool}" 2>/dev/null && chmod 0755 "${MOUNT_POINT}/usr/bin/${tool}" 2>/dev/null || true
     fi
 done
+rm -f "${MOUNT_POINT}/usr/local/bin/vita-power" 2>/dev/null || true
+ln -sf vita-cpu "${MOUNT_POINT}/usr/bin/vita-power" 2>/dev/null || true
 
 mkdir -p "${MOUNT_POINT}/etc/udev/rules.d"
 cat << 'EOF' > "${MOUNT_POINT}/etc/udev/rules.d/90-vita-devices.rules"

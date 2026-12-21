@@ -1,0 +1,363 @@
+diff --git a/arch/arm/mach-vita/Makefile b/arch/arm/mach-vita/Makefile
+index c86281e7d..2cbdf1704
+--- a/arch/arm/mach-vita/Makefile
++++ b/arch/arm/mach-vita/Makefile
+@@ -1,3 +1,3 @@
+-obj-$(CONFIG_ARCH_VITA) += vita.o
++obj-$(CONFIG_ARCH_VITA) += vita.o vita_hw_probe.o
+ 
+ obj-$(CONFIG_SMP) += platsmp.o
+diff --git a/arch/arm/mach-vita/vita_hw_probe.c b/arch/arm/mach-vita/vita_hw_probe.c
+new file mode 100644
+index 000000000..000000000
+--- /dev/null
++++ b/arch/arm/mach-vita/vita_hw_probe.c
+@@ -0,0 +1,348 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Read-Only Silicon, PL310 L2 Cache, Pervasive BaseClk, SMC 0x114 & Syscon Probe
++ *
++ * Strictly read-only diagnostic driver exposing /proc/vita_hw_probe and a
++ * concise boot log summary for PlayStation Vita hardware characterization.
++ */
++
++#define pr_fmt(fmt) "vita-hw-probe: " fmt
++
++#include <linux/completion.h>
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/mutex.h>
++#include <linux/notifier.h>
++#include <linux/mfd/vita-syscon.h>
++#include <linux/of.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
++#include <linux/spi/spi.h>
++#include <linux/types.h>
++
++#include <asm/cputype.h>
++#include <asm/smp_scu.h>
++
++#define VITA_PERVASIVE_MISC_PA		0xE3100000UL
++#define VITA_PERVASIVE_BASECLK_PA	0xE3103000UL
++#define VITA_BASECLK_WORDS		25 /* 0x00..0x60 inclusive */
++
++#define VITA_PL310_PA			0x1A002000UL
++#define L2X0_CACHE_ID_OFF		0x000
++#define L2X0_CACHE_TYPE_OFF		0x004
++#define L2X0_CTRL_OFF			0x100
++#define L2X0_AUX_CTRL_OFF		0x104
++#define L2X0_TAG_LATENCY_OFF		0x108
++#define L2X0_DATA_LATENCY_OFF		0x10C
++#define L2X0_DEBUG_CTRL_OFF		0xF40
++#define L2X0_PREFETCH_CTRL_OFF		0xF60
++#define L2X0_POWER_CTRL_OFF		0xF80
++
++#define VITA_SMC_CLOCK_CTRL		0x114U
++#define VITA_CLK_GET_BUS		1U
++#define VITA_CLK_GET_GPU_XBAR		3U
++
++#define SYSCON_CMD_GET_POWER_STATUS	0x0883U
++
++static u32 boot_baseclk[VITA_BASECLK_WORDS];
++static u32 boot_misc_000;
++static u32 boot_misc_124;
++static u32 boot_misc_310;
++static u32 boot_smc_bus;
++static u32 boot_smc_xbar;
++static bool boot_snapshot_valid;
++
++static u32 vita_probe_smc(u32 cmd, u32 arg0, u32 arg1, u32 arg2, u32 arg3)
++{
++	register u32 r0 asm("r0") = arg0;
++	register u32 r1 asm("r1") = arg1;
++	register u32 r2 asm("r2") = arg2;
++	register u32 r3 asm("r3") = arg3;
++	register u32 r12 asm("r12") = cmd;
++
++	asm volatile(".arch_extension sec\n\t"
++		     "smc #0\n\t"
++		     : "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3), "+r"(r12)
++		     :
++		     : "cc", "memory");
++
++	return r0;
++}
++
++static u32 read_actlr(void)
++{
++	u32 val;
++
++	asm volatile("mrc p15, 0, %0, c1, c0, 1" : "=r"(val));
++	return val;
++}
++
++static const char *decode_arm_mult(u32 reg)
++{
++	switch (reg & 0x1F) {
++	case 4:
++		return "111 MHz (x4)";
++	case 5:
++		return "166 MHz (x6)";
++	case 6:
++		return "222 MHz (x8)";
++	case 7:
++	case 10:
++		return "333 MHz (x12)";
++	case 8:
++	case 14:
++		return "444 MHz (x16)";
++	case 9:
++		return "500 MHz (x18)";
++	default:
++		return "unknown";
++	}
++}
++
++static int __init vita_hw_probe_early_snapshot(void)
++{
++	void __iomem *clk_base;
++	void __iomem *misc_base;
++	int i;
++
++	clk_base = ioremap(VITA_PERVASIVE_BASECLK_PA, 0x100);
++	if (clk_base) {
++		for (i = 0; i < VITA_BASECLK_WORDS; i++)
++			boot_baseclk[i] = readl(clk_base + (i * 4));
++		iounmap(clk_base);
++		boot_snapshot_valid = true;
++	}
++
++	misc_base = ioremap(VITA_PERVASIVE_MISC_PA, 0x400);
++	if (misc_base) {
++		boot_misc_000 = readl(misc_base + 0x000);
++		boot_misc_124 = readl(misc_base + 0x124);
++		boot_misc_310 = readl(misc_base + 0x310);
++		iounmap(misc_base);
++	}
++
++	boot_smc_bus = vita_probe_smc(VITA_SMC_CLOCK_CTRL, VITA_CLK_GET_BUS, 0, 0, 0);
++	boot_smc_xbar = vita_probe_smc(VITA_SMC_CLOCK_CTRL, VITA_CLK_GET_GPU_XBAR, 0, 0, 0);
++
++	return 0;
++}
++arch_initcall(vita_hw_probe_early_snapshot);
++
++static int vita_hw_probe_show(struct seq_file *m, void *v)
++{
++	u32 midr, mpidr, ctr, actlr;
++	u32 impl, var, part, rev;
++	void __iomem *base;
++	int i;
++
++	seq_puts(m, "=== LinuxOnVita Read-Only Hardware Probe ===\n\n");
++
++	/* Cortex-A9 Silicon */
++	midr = read_cpuid_id();
++	mpidr = read_cpuid_mpidr();
++	ctr = read_cpuid_cachetype();
++	actlr = read_actlr();
++
++	impl = (midr >> 24) & 0xFF;
++	var = (midr >> 20) & 0x0F;
++	part = (midr >> 4) & 0xFFF;
++	rev = midr & 0x0F;
++
++	seq_puts(m, "[Cortex-A9 Silicon]\n");
++	seq_printf(m, "MIDR:           0x%08x (impl=0x%02x part=0x%03x r%up%u)\n",
++		   midr, impl, part, var, rev);
++	seq_printf(m, "MPIDR:          0x%08x\n", mpidr);
++	seq_printf(m, "CTR:            0x%08x\n", ctr);
++	seq_printf(m, "ACTLR:          0x%08x (FW=%u L2pf=%u L1pf=%u FLZ=%u SMP=%u)\n",
++		   actlr,
++		   !!(actlr & BIT(0)),
++		   !!(actlr & BIT(1)),
++		   !!(actlr & BIT(2)),
++		   !!(actlr & BIT(3)),
++		   !!(actlr & BIT(6)));
++
++	base = ioremap(scu_a9_get_base(), SZ_256);
++	if (base) {
++		seq_printf(m, "SCU CTRL:       0x%08x\n", readl(base + 0x00));
++		seq_printf(m, "SCU CONFIG:     0x%08x\n", readl(base + 0x04));
++		seq_printf(m, "SCU CPU_STATUS: 0x%08x\n", readl(base + 0x08));
++		iounmap(base);
++	} else {
++		seq_puts(m, "SCU:            ioremap failed\n");
++	}
++	seq_puts(m, "\n");
++
++	/* PL310 L2 Cache */
++	seq_puts(m, "[PL310 L2 Cache (0x1A002000)]\n");
++	base = ioremap(VITA_PL310_PA, 0x1000);
++	if (base) {
++		u32 cid = readl(base + L2X0_CACHE_ID_OFF);
++		u32 ctype = readl(base + L2X0_CACHE_TYPE_OFF);
++		u32 ctrl = readl(base + L2X0_CTRL_OFF);
++		u32 aux = readl(base + L2X0_AUX_CTRL_OFF);
++		u32 tag_lat = readl(base + L2X0_TAG_LATENCY_OFF);
++		u32 data_lat = readl(base + L2X0_DATA_LATENCY_OFF);
++		u32 dbg = readl(base + L2X0_DEBUG_CTRL_OFF);
++		u32 pf = readl(base + L2X0_PREFETCH_CTRL_OFF);
++		u32 pwr = readl(base + L2X0_POWER_CTRL_OFF);
++		u32 rtl = cid & 0x3F;
++		u32 way_kb = 16U << (((aux >> 17) & 0x7) ? (((aux >> 17) & 0x7) - 1) : 0);
++
++		seq_printf(m, "CACHE_ID:       0x%08x (part=0x%02x rtl=0x%02x)\n",
++			   cid, (cid >> 6) & 0xF, rtl);
++		seq_printf(m, "CACHE_TYPE:     0x%08x\n", ctype);
++		seq_printf(m, "CTRL:           0x%08x (enabled=%u)\n", ctrl, !!(ctrl & BIT(0)));
++		seq_printf(m, "AUX_CTRL:       0x%08x (FLZ=%u shared_ovr=%u Ipf=%u Dpf=%u early_BRESP=%u way=%uKB assoc=%u)\n",
++			   aux,
++			   !!(aux & BIT(0)),
++			   !!(aux & BIT(22)),
++			   !!(aux & BIT(29)),
++			   !!(aux & BIT(28)),
++			   !!(aux & BIT(30)),
++			   way_kb,
++			   (aux & BIT(16)) ? 16 : 8);
++		seq_printf(m, "TAG_LATENCY:    0x%08x\n", tag_lat);
++		seq_printf(m, "DATA_LATENCY:   0x%08x\n", data_lat);
++		seq_printf(m, "DEBUG_CTRL:     0x%08x\n", dbg);
++		seq_printf(m, "PREFETCH_CTRL:  0x%08x (dbl_lf=%u incr_dbl=%u Ipf=%u Dpf=%u offset=%u)\n",
++			   pf,
++			   !!(pf & BIT(30)),
++			   !!(pf & BIT(23)),
++			   !!(pf & BIT(29)),
++			   !!(pf & BIT(28)),
++			   pf & 0x1F);
++		seq_printf(m, "POWER_CTRL:     0x%08x (standby=%u dyn_clkgate=%u)\n",
++			   pwr, !!(pwr & BIT(0)), !!(pwr & BIT(1)));
++		iounmap(base);
++	} else {
++		seq_puts(m, "PL310:          ioremap failed\n");
++	}
++	seq_puts(m, "\n");
++
++	/* Pervasive BaseClk (0xE3103000..0xE3103060) & Misc */
++	seq_puts(m, "[Pervasive BaseClk (0xE3103000..0xE3103060)]\n");
++	seq_printf(m, "boot_snapshot:  %s\n", boot_snapshot_valid ? "valid" : "unavailable");
++	base = ioremap(VITA_PERVASIVE_BASECLK_PA, 0x100);
++	if (base) {
++		for (i = 0; i < VITA_BASECLK_WORDS; i++) {
++			u32 live = readl(base + (i * 4));
++
++			seq_printf(m, "+0x%02x: boot=0x%08x live=0x%08x\n",
++				   i * 4, boot_baseclk[i], live);
++		}
++		seq_printf(m, "ARM decoded:    boot=%s (div=0x%02x) | live=%s (div=0x%02x)\n",
++			   decode_arm_mult(boot_baseclk[0]),
++			   boot_baseclk[1] & 0xFF,
++			   decode_arm_mult(readl(base + 0x00)),
++			   readl(base + 0x04) & 0xFF);
++		seq_printf(m, "GPU +0x10:      boot=0x%08x | live=0x%08x\n",
++			   boot_baseclk[4], readl(base + 0x10));
++		iounmap(base);
++	} else {
++		seq_puts(m, "BaseClk:        ioremap failed\n");
++	}
++
++	base = ioremap(VITA_PERVASIVE_MISC_PA, 0x400);
++	if (base) {
++		seq_printf(m, "MISC +0x000:    boot=0x%08x live=0x%08x\n",
++			   boot_misc_000, readl(base + 0x000));
++		seq_printf(m, "MISC +0x124:    boot=0x%08x live=0x%08x\n",
++			   boot_misc_124, readl(base + 0x124));
++		seq_printf(m, "MISC +0x310:    boot=0x%08x live=0x%08x\n",
++			   boot_misc_310, readl(base + 0x310));
++		iounmap(base);
++	} else {
++		seq_puts(m, "Misc:           ioremap failed\n");
++	}
++
++	seq_printf(m, "SMC 0x114 BUS:  boot=0x%08x live=0x%08x\n",
++		   boot_smc_bus,
++		   vita_probe_smc(VITA_SMC_CLOCK_CTRL, VITA_CLK_GET_BUS, 0, 0, 0));
++	seq_printf(m, "SMC 0x114 XBAR: boot=0x%08x live=0x%08x\n",
++		   boot_smc_xbar,
++		   vita_probe_smc(VITA_SMC_CLOCK_CTRL, VITA_CLK_GET_GPU_XBAR, 0, 0, 0));
++	seq_puts(m, "\n");
++
++	/* Syscon & Elmo PMIC (0x0883) */
++	seq_puts(m, "[Syscon & Elmo PMIC (0x0883)]\n");
++	if (vita_syscon_is_ready()) {
++		struct device_node *np = of_find_compatible_node(NULL, NULL, "vita,syscon");
++
++		if (np) {
++			struct device *dev = bus_find_device_by_of_node(&spi_bus_type, np);
++
++			of_node_put(np);
++			if (dev) {
++				struct vita_syscon *syscon = dev_get_drvdata(dev);
++
++				if (syscon) {
++					u8 rx[SYSCON_RX_HEADER_SIZE + 8 + 1] = {};
++					int ret;
++
++					seq_printf(m, "baryon_version: 0x%08x\n",
++						   syscon->baryon_version);
++					seq_printf(m, "hardware_info:  0x%08x\n",
++						   syscon->hardware_info);
++					seq_puts(m, "hardware_flags:");
++					for (i = 0; i < 16; i++)
++						seq_printf(m, " %02x", syscon->hardware_flags[i]);
++					seq_puts(m, "\n");
++
++					if (syscon->command_read) {
++						ret = syscon->command_read(syscon,
++									   SYSCON_CMD_GET_POWER_STATUS,
++									   rx, sizeof(rx));
++						seq_printf(m, "cmd 0x0883 ret: %d hdr=[%02x %02x len=%02x res=%02x]\n",
++							   ret,
++							   rx[SYSCON_RX_STATUS_LO],
++							   rx[SYSCON_RX_STATUS_HI],
++							   rx[SYSCON_RX_LENGTH],
++							   rx[SYSCON_RX_RESULT]);
++						seq_puts(m, "cmd 0x0883 data:");
++						for (i = 0; i < 8; i++)
++							seq_printf(m, " %02x",
++								   rx[SYSCON_RX_DATA + i]);
++						seq_puts(m, "\n");
++					}
++				} else {
++					seq_puts(m, "syscon drvdata: NULL\n");
++				}
++				put_device(dev);
++			} else {
++				seq_puts(m, "syscon device:  not found on spi_bus_type\n");
++			}
++		} else {
++			seq_puts(m, "syscon OF node: not found\n");
++		}
++	} else {
++		seq_puts(m, "syscon:         not ready\n");
++	}
++
++	return 0;
++}
++
++static int __init vita_hw_probe_init(void)
++{
++	u32 midr = read_cpuid_id();
++	u32 cid = 0, aux = 0, pf = 0;
++	void __iomem *l2;
++
++	l2 = ioremap(VITA_PL310_PA, 0x1000);
++	if (l2) {
++		cid = readl(l2 + L2X0_CACHE_ID_OFF);
++		aux = readl(l2 + L2X0_AUX_CTRL_OFF);
++		pf = readl(l2 + L2X0_PREFETCH_CTRL_OFF);
++		iounmap(l2);
++	}
++
++	proc_create_single("vita_hw_probe", 0444, NULL, vita_hw_probe_show);
++
++	pr_info("Cortex-A9 MIDR=0x%08x (r%up%u) PL310 ID=0x%08x AUX=0x%08x PREFETCH=0x%08x\n",
++		midr, (midr >> 20) & 0x0F, midr & 0x0F, cid, aux, pf);
++	pr_info("boot BaseClk[0x00]=0x%08x (%s) [0x10]=0x%08x SMC0x114 bus=0x%x xbar=0x%x\n",
++		boot_baseclk[0], decode_arm_mult(boot_baseclk[0]),
++		boot_baseclk[4], boot_smc_bus, boot_smc_xbar);
++
++	return 0;
++}
++late_initcall(vita_hw_probe_init);
