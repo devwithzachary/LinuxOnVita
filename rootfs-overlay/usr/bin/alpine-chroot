@@ -433,7 +433,7 @@ ln -sf reboot "${TARGET}/usr/bin/poweroff" 2>/dev/null || true
 ln -sf reboot "${TARGET}/usr/bin/halt" 2>/dev/null || true
 ln -sf reboot "${TARGET}/sbin/poweroff" 2>/dev/null || true
 ln -sf reboot "${TARGET}/sbin/halt" 2>/dev/null || true
-for tool in vita-reboot vita-storage vita-gpu vita-quake vita-extras vita-cpu vita-hw-probe vita-brightness vita-swap vita-led; do
+for tool in vita-reboot vita-storage vita-gpu vita-quake vita-extras vita-cpu vita-hw-probe vita-motion-test vita-brightness vita-swap vita-led; do
     rm -f "${TARGET}/usr/local/bin/${tool}" 2>/dev/null || true
     if [ -f "/usr/bin/${tool}" ]; then
         cp -f "/usr/bin/${tool}" "${TARGET}/usr/bin/${tool}" 2>/dev/null && chmod 0755 "${TARGET}/usr/bin/${tool}" 2>/dev/null || true

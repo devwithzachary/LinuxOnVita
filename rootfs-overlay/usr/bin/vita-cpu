@@ -176,7 +176,15 @@ cmd_status() {
         fi
     fi
 
-    # Format available frequencies
+    # Format available frequencies (include boost OPP when exposed)
+    if [ -r "$CPU_SYS_DIR/scaling_boost_frequencies" ]; then
+        for bf in $(cat "$CPU_SYS_DIR/scaling_boost_frequencies" 2>/dev/null); do
+            case " $avail_f " in
+                *" $bf "*) ;;
+                *) avail_f="$avail_f $bf" ;;
+            esac
+        done
+    fi
     echo ""
     echo "  ${C_BOLD}Supported Operating Points:${C_RESET}"
     for f in $avail_f; do
@@ -289,14 +297,14 @@ cmd_ondemand() {
     fi
 }
 
-# Subcommand: schedutil (Scheduler-driven dynamic scaling 111-444 MHz)
+# Subcommand: schedutil (Scheduler-driven dynamic scaling)
 cmd_schedutil() {
     check_root
-    echo "[+] Switching CPU to SCHEDUTIL dynamic governor (111 - 444 MHz)..."
+    target_max=444000
+    [ "$(cat "$BOOST_SYS" 2>/dev/null || echo 0)" = "1" ] && target_max=500000
+    echo "[+] Switching CPU to SCHEDUTIL dynamic governor (111 - $((target_max / 1000)) MHz)..."
 
     if grep -q "schedutil" "$CPU_SYS_DIR/scaling_available_governors" 2>/dev/null; then
-        target_max=444000
-        [ "$(cat "$BOOST_SYS" 2>/dev/null || echo 0)" = "1" ] && target_max=500000
         for cpu in /sys/devices/system/cpu/cpu*/cpufreq; do
             [ -w "$cpu/scaling_min_freq" ] && echo 111000 > "$cpu/scaling_min_freq" 2>/dev/null || true
             [ -w "$cpu/scaling_max_freq" ] && echo "$target_max" > "$cpu/scaling_max_freq" 2>/dev/null || true

@@ -1,11 +1,11 @@
 /*
- * clock_probe.c - Read-Only VitaOS Clock, Silicon, SMC 0x114 & Syscon Probe (v1.01)
+ * clock_probe.c - Read-Only VitaOS Clock, Motion, USB & Silicon Probe (v1.02)
  *
  * Strictly read-only: queries live VitaOS clocks, Cortex-A9 MIDR/ACTLR,
  * TrustZone SMC 0x114(1,0)/(3,0), Elmo PMIC power status (Syscon 0x0883 via
- * ksceSysconReadCommand), Pervasive BaseClk (0xE3103000..0xE3103060 via
- * SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_IO_SO_R), and dumps in-RAM .text/.rodata
- * segments of ScePower, SceLowio, and SceSyscon to ux0:data/clock_probe/.
+ * ksceSysconReadCommand), Pervasive BaseClk / Reset / Gate & GPIO0 via
+ * SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_IO_SO_R, and dumps in-RAM .text/.rodata
+ * segments of SceMotionDev, SceUdcd, and SceUsbServ to ux0:data/clock_probe/.
  */
 
 #include <psp2kern/kernel/modulemgr.h>
@@ -224,13 +224,16 @@ int module_start(SceSize argc, const void *args) {
 	if (fd < 0)
 		return SCE_KERNEL_START_NO_RESIDENT;
 
-	log_str(fd, "LinuxOnVita Read-Only Clock Probe v1.01\n\n");
+	log_str(fd, "LinuxOnVita Read-Only Clock Probe v1.02\n\n");
 	dump_power_and_clocks(fd);
 	dump_mmio_ro(fd, "Pervasive BaseClk", 0xE3103000UL, 0x1000, 0x0, 0x64);
+	dump_mmio_ro(fd, "Pervasive Reset SPI/I2C", 0xE3101000UL, 0x1000, 0x100, 0x40);
+	dump_mmio_ro(fd, "Pervasive Gate SPI/I2C",  0xE3102000UL, 0x1000, 0x100, 0x40);
+	dump_mmio_ro(fd, "GPIO0",                   0xE20A0000UL, 0x1000, 0x0,   0x40);
 
 	log_str(fd, "\n");
 	static const char * const mods[] = {
-		"ScePower", "SceLowio", "SceSyscon"
+		"SceMotionDev", "SceUdcd", "SceUsbServ"
 	};
 	for (unsigned int i = 0; i < sizeof(mods) / sizeof(mods[0]); i++) {
 		dump_kernel_module_text(fd, mods[i]);

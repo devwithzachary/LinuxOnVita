@@ -65,7 +65,7 @@ int main(int argc, char *argv[]) {
 
 	psvDebugScreenInit();
 	printf("==================================================\n");
-	printf("  LinuxOnVita - Clock & Silicon Probe v1.00\n");
+	printf("  LinuxOnVita - Hardware & Motion Probe v1.02\n");
 	printf("==================================================\n\n");
 
 	sceIoMkdir("ux0:data", 0777);

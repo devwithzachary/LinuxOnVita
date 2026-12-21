@@ -833,6 +833,14 @@ Section "InputClass"
     Driver "evdev"
     Option "SendCoreEvents" "true"
 EndSection
+
+# Ignore 6-axis IMU motion sensors in Xorg (consumed directly by SDL2 / games / IIO)
+Section "InputClass"
+    Identifier "vita-motion-ignore"
+    MatchProduct "*Motion Sensors*"
+    MatchDevicePath "/dev/input/event*"
+    Option "Ignore" "on"
+EndSection
 EOF
 
     cat << 'EOF' > "${TARGET}/etc/X11/xorg-fbdev-fallback.conf"
@@ -1716,7 +1724,7 @@ fi
 
 # Always refresh local initramfs-bundled GPU drivers, tools, and extras on boot
 if [ $CONFIGURE_ONLY -eq 0 ] && [ -d "${TARGET}/usr/bin" ]; then
-    for tool in vita-extras vita-cpu vita-hw-probe vita-brightness vita-reboot vita-gpu vita-storage vita-swap vita-led; do
+    for tool in vita-extras vita-cpu vita-hw-probe vita-motion-test vita-brightness vita-reboot vita-gpu vita-storage vita-swap vita-led; do
         rm -f "${TARGET}/usr/local/bin/${tool}" 2>/dev/null || true
         if [ -f "/usr/bin/${tool}" ]; then
             cp -f "/usr/bin/${tool}" "${TARGET}/usr/bin/${tool}" 2>/dev/null && chmod 0755 "${TARGET}/usr/bin/${tool}" 2>/dev/null || true
@@ -1740,6 +1748,16 @@ if [ $CONFIGURE_ONLY -eq 0 ] && [ -d "${TARGET}/usr/bin" ]; then
         mkdir -p "${TARGET}/usr/lib/xorg/modules/drivers"
         cp -f /usr/share/alpine/vita_drv.so "${TARGET}/usr/lib/xorg/modules/drivers/vita_drv.so" 2>/dev/null && chmod 0755 "${TARGET}/usr/lib/xorg/modules/drivers/vita_drv.so" 2>/dev/null || true
     fi
+    mkdir -p "${TARGET}/etc/X11/xorg.conf.d"
+    cat << 'EOF' > "${TARGET}/etc/X11/xorg.conf.d/99-vita-motion-ignore.conf"
+# Ignore 6-axis IMU motion sensors in Xorg (consumed directly by SDL2 / games / IIO)
+Section "InputClass"
+    Identifier "vita-motion-ignore"
+    MatchProduct "*Motion Sensors*"
+    MatchDevicePath "/dev/input/event*"
+    Option "Ignore" "on"
+EndSection
+EOF
     if [ -d "${TARGET}/usr/local/lib" ]; then
         for so in libgbm.so.1 libGLESv2.so.2 libEGL.so.1 libGL.so.1 libGLESv1_CM.so.1; do
             if [ -f "/usr/share/alpine/${so}" ]; then

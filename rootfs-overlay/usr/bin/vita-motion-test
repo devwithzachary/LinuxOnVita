@@ -1,0 +1,59 @@
+#!/bin/sh
+# Read-only diagnostic helper for PlayStation Vita motion sensors (vita-motion).
+
+echo "=== LinuxOnVita Motion Sensor Test ==="
+echo ""
+echo "--- Kernel log (vita-motion / vita-syscon) ---"
+dmesg 2>/dev/null | grep -E "vita-motion|vita-syscon" | tail -n 15 || true
+echo ""
+
+IIO_DEV=""
+for d in /sys/bus/iio/devices/iio:device*; do
+    [ -r "$d/name" ] || continue
+    if [ "$(cat "$d/name" 2>/dev/null)" = "vita-motion" ]; then
+        IIO_DEV="$d"
+        break
+    fi
+done
+
+if [ -z "$IIO_DEV" ]; then
+    echo "[!] No vita-motion IIO device found under /sys/bus/iio/devices/."
+    exit 1
+fi
+
+echo "IIO device:    $IIO_DEV"
+[ -r "$IIO_DEV/chip_type" ] && echo "chip_type:     $(cat "$IIO_DEV/chip_type")"
+[ -r "$IIO_DEV/active" ] && echo "active (idle): $(cat "$IIO_DEV/active")"
+[ -r "$IIO_DEV/sample_count" ] && echo "sample_count:  $(cat "$IIO_DEV/sample_count")"
+[ -r "$IIO_DEV/raw_packet" ] && echo "raw_packet:    $(cat "$IIO_DEV/raw_packet")"
+echo ""
+
+echo "--- evdev input device ---"
+if [ -r /proc/bus/input/devices ]; then
+    grep -A 7 "PlayStation Vita Motion Sensors" /proc/bus/input/devices || echo "(not found)"
+fi
+echo ""
+
+echo "--- Sampling 10 live readings (tilt/rotate the Vita now) ---"
+i=1
+while [ "$i" -le 10 ]; do
+    ax=$(cat "$IIO_DEV/in_accel_x_raw" 2>/dev/null || echo "err")
+    ay=$(cat "$IIO_DEV/in_accel_y_raw" 2>/dev/null || echo "err")
+    az=$(cat "$IIO_DEV/in_accel_z_raw" 2>/dev/null || echo "err")
+    gx=$(cat "$IIO_DEV/in_anglvel_x_raw" 2>/dev/null || echo "err")
+    gy=$(cat "$IIO_DEV/in_anglvel_y_raw" 2>/dev/null || echo "err")
+    gz=$(cat "$IIO_DEV/in_anglvel_z_raw" 2>/dev/null || echo "err")
+    mx=$(cat "$IIO_DEV/in_magn_x_raw" 2>/dev/null || echo "err")
+    my=$(cat "$IIO_DEV/in_magn_y_raw" 2>/dev/null || echo "err")
+    mz=$(cat "$IIO_DEV/in_magn_z_raw" 2>/dev/null || echo "err")
+    t=$(cat "$IIO_DEV/in_temp_raw" 2>/dev/null || echo "err")
+    printf "[%2d/10] accel=(%6s,%6s,%6s) gyro=(%6s,%6s,%6s) mag=(%6s,%6s,%6s) temp=%s\n" \
+        "$i" "$ax" "$ay" "$az" "$gx" "$gy" "$gz" "$mx" "$my" "$mz" "$t"
+    i=$((i + 1))
+    [ "$i" -le 10 ] && sleep 0.5 2>/dev/null || true
+done
+
+echo ""
+[ -r "$IIO_DEV/sample_count" ] && echo "final sample_count: $(cat "$IIO_DEV/sample_count")"
+[ -r "$IIO_DEV/raw_packet" ] && echo "final raw_packet:   $(cat "$IIO_DEV/raw_packet")"
+echo "Note: vita-motion auto-sleeps 2s after the last IIO read (active returns to 0)."

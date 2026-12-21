@@ -1,0 +1,1346 @@
+diff --git a/arch/arm/boot/dts/vita.dtsi b/arch/arm/boot/dts/vita.dtsi
+--- a/arch/arm/boot/dts/vita.dtsi
++++ b/arch/arm/boot/dts/vita.dtsi
+@@ -376,6 +376,17 @@
+ 			vita,syscon = <&syscon>;
+ 			status = "okay";
+ 		};
++
++		motion: motion@e0a10000 {
++			compatible = "vita,motion";
++			reg = <0xe0a10000 0x1000>,
++			      <0xe3100000 0x4000>;
++			reg-names = "spi1", "pervasive";
++			boot-gpios = <&gpio0 27 GPIO_ACTIVE_HIGH>;
++			ready-gpios = <&gpio0 28 GPIO_ACTIVE_HIGH>;
++			vita,compass-i2c = <&i2c1>;
++			status = "disabled";
++		};
+ 
+ 		usbphy: usb-phy@e3100084 {
+ 			compatible = "vita,usb-phy";
+diff --git a/arch/arm/boot/dts/vita1000.dts b/arch/arm/boot/dts/vita1000.dts
+--- a/arch/arm/boot/dts/vita1000.dts
++++ b/arch/arm/boot/dts/vita1000.dts
+@@ -58,3 +58,8 @@
+ 	vita,panel-type = "oled";
+ 	status = "okay";
+ };
++
++&motion {
++	vita,motion-type = "barkley";
++	status = "okay";
++};
+diff --git a/arch/arm/boot/dts/vita2000.dts b/arch/arm/boot/dts/vita2000.dts
+--- a/arch/arm/boot/dts/vita2000.dts
++++ b/arch/arm/boot/dts/vita2000.dts
+@@ -57,3 +57,8 @@
+ 	vita,panel-type = "lcd";
+ 	status = "okay";
+ };
++
++&motion {
++	vita,motion-type = "mpu6500";
++	status = "okay";
++};
+diff --git a/include/linux/mfd/vita-syscon.h b/include/linux/mfd/vita-syscon.h
+--- a/include/linux/mfd/vita-syscon.h
++++ b/include/linux/mfd/vita-syscon.h
+@@ -74,4 +74,10 @@
+ bool vita_syscon_is_ready(void);
+ int vita_syscon_usb_vbus_set(bool enable);
+ 
++/* Motion sensor (Barkley / MPU-6500) power, reset, clockgen and hw_info helpers */
++int vita_syscon_motion_power_set(bool enable);
++int vita_syscon_motion_reset_set(bool assert_reset);
++int vita_syscon_motion_clk_set(bool enable);
++int vita_syscon_get_hardware_info(u32 *hw_info);
++
+ #endif /*  __LINUX_MFD_VITA_SYSCON_H */
+diff --git a/drivers/mfd/vita-syscon.c b/drivers/mfd/vita-syscon.c
+--- a/drivers/mfd/vita-syscon.c
++++ b/drivers/mfd/vita-syscon.c
+@@ -47,9 +47,11 @@
+  * Power-up: enable clock, power on, de-assert reset.
+  * Power-down is the reverse: assert reset, power off, disable clock.
+  */
++#define SYSCON_CMD_MOTION_POWER		0x887
+ #define SYSCON_CMD_USB_POWER		0x889
+ #define SYSCON_CMD_WIRELESS_POWER	0x88A
+ #define SYSCON_CMD_DEVICE_RESET		0x88F
++#define SYSCON_DEVICE_RESET_MOTION	0x02
+ #define SYSCON_DEVICE_RESET_WLANBT	0x10
+ 
+ /*
+@@ -71,4 +73,5 @@
+ #define CLOCKGEN_AUDIO_RATE_48K		BIT(0)
++#define CLOCKGEN_MOTION_BIT		BIT(2)
+ #define CLOCKGEN_WLANBT_BIT		BIT(3)
+ #define CLOCKGEN_AUDIO_CLK_BIT		BIT(4)
+ 
+@@ -211,6 +214,72 @@
+ }
+ EXPORT_SYMBOL_GPL(vita_syscon_audio_clk_set);
+ 
++int vita_syscon_motion_power_set(bool enable)
++{
++	struct vita_syscon *syscon = vita_syscon_global;
++
++	if (!syscon || !syscon->short_command_write)
++		return -ENODEV;
++
++	return syscon->short_command_write(syscon, SYSCON_CMD_MOTION_POWER,
++					   enable ? 1 : 0, 2);
++}
++EXPORT_SYMBOL_GPL(vita_syscon_motion_power_set);
++
++int vita_syscon_motion_reset_set(bool assert_reset)
++{
++	struct vita_syscon *syscon = vita_syscon_global;
++
++	if (!syscon || !syscon->short_command_write)
++		return -ENODEV;
++
++	return syscon->short_command_write(syscon, SYSCON_CMD_DEVICE_RESET,
++					   (assert_reset ? 0 : 1) |
++					   (SYSCON_DEVICE_RESET_MOTION << 8),
++					   3);
++}
++EXPORT_SYMBOL_GPL(vita_syscon_motion_reset_set);
++
++int vita_syscon_motion_clk_set(bool enable)
++{
++	struct vita_syscon *syscon = vita_syscon_global;
++	u8 reg_val;
++	int ret;
++
++	mutex_lock(&vita_clockgen_audio_mutex);
++	if (!syscon || !syscon->clockgen_i2c) {
++		mutex_unlock(&vita_clockgen_audio_mutex);
++		return -ENODEV;
++	}
++
++	ret = vita_clockgen_read_reg(syscon, CLOCKGEN_REG_CLOCK, &reg_val);
++	if (ret)
++		goto out;
++
++	if (enable)
++		reg_val |= CLOCKGEN_MOTION_BIT;
++	else
++		reg_val &= ~CLOCKGEN_MOTION_BIT;
++
++	ret = vita_clockgen_write_reg(syscon, CLOCKGEN_REG_CLOCK, reg_val);
++out:
++	mutex_unlock(&vita_clockgen_audio_mutex);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(vita_syscon_motion_clk_set);
++
++int vita_syscon_get_hardware_info(u32 *hw_info)
++{
++	struct vita_syscon *syscon = vita_syscon_global;
++
++	if (!syscon || !hw_info)
++		return -ENODEV;
++
++	*hw_info = syscon->hardware_info;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(vita_syscon_get_hardware_info);
++
+ bool vita_syscon_is_ready(void)
+ {
+ 	return vita_syscon_global != NULL;
+@@ -668,6 +737,7 @@
+ 	 */
+ 	vita_syscon_short_command_write(syscon, 0x89B, 0, 2);  /* MSIF */
+ 	vita_syscon_short_command_write(syscon, 0x888, 0, 2);  /* game card */
++	vita_syscon_short_command_write(syscon, SYSCON_CMD_MOTION_POWER, 0, 2);  /* motion */
+ 
+ 	if (syscon->wlan_power)
+ 		vita_syscon_wlan_power_off(syscon);
+diff --git a/drivers/iio/imu/Kconfig b/drivers/iio/imu/Kconfig
+--- a/drivers/iio/imu/Kconfig
++++ b/drivers/iio/imu/Kconfig
+@@ -98,6 +98,15 @@ source "drivers/iio/imu/inv_mpu6050/Kconfig"
+ source "drivers/iio/imu/st_lsm6dsx/Kconfig"
+ source "drivers/iio/imu/st_lsm9ds0/Kconfig"
+ 
++config VITA_MOTION
++	tristate "PlayStation Vita 6-axis IMU and compass (Barkley / MPU-6500)"
++	depends on IIO && INPUT && I2C && GPIOLIB
++	help
++	  Say Y here to enable the PlayStation Vita motion sensor driver
++	  supporting both Vita 1000 (Barkley STM32P10SoE over SPI1) and
++	  Vita 2000 (InvenSense MPU-6500 over SPI1 + AK09911 over I2C1).
++	  Exposes Linux IIO channels and an evdev input device.
++
+ endmenu
+ 
+ config IIO_ADIS_LIB
+diff --git a/drivers/iio/imu/Makefile b/drivers/iio/imu/Makefile
+--- a/drivers/iio/imu/Makefile
++++ b/drivers/iio/imu/Makefile
+@@ -28,3 +28,5 @@ obj-$(CONFIG_KMX61) += kmx61.o
+ 
+ obj-y += st_lsm6dsx/
+ obj-y += st_lsm9ds0/
++
++obj-$(CONFIG_VITA_MOTION) += vita-motion.o
+diff --git a/drivers/input/joydev.c b/drivers/input/joydev.c
+--- a/drivers/input/joydev.c
++++ b/drivers/input/joydev.c
+@@ -805,6 +805,11 @@ static bool joydev_dev_is_blacklisted(struct input_dev *dev)
+ {
+ 	const struct input_device_id *id;
+ 
++	/* Pure IMU motion sensors should not spawn spurious /dev/input/js* nodes */
++	if (test_bit(INPUT_PROP_ACCELEROMETER, dev->propbit) &&
++	    !test_bit(EV_KEY, dev->evbit))
++		return true;
++
+ 	for (id = joydev_blacklist; id->flags; id++) {
+ 		if (input_match_device_id(dev, id)) {
+ 			dev_dbg(&dev->dev,
+diff --git a/drivers/iio/imu/vita-motion.c b/drivers/iio/imu/vita-motion.c
+new file mode 100644
+index 000000000..81cd6d484
+--- /dev/null
++++ b/drivers/iio/imu/vita-motion.c
+@@ -0,0 +1,1136 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * PlayStation Vita 6-axis IMU and 3-axis compass driver
++ *
++ * Supports:
++ *   - PS Vita 1000 (OLED): Barkley STM32P10SoE motion MCU over SPI1
++ *   - PS Vita 2000 (LCD):  InvenSense MPU-6500 over SPI1 + AK09911 over I2C1
++ *
++ * Exposes both Linux IIO channels and an evdev input device
++ * ("PlayStation Vita Motion Sensors" with INPUT_PROP_ACCELEROMETER).
++ *
++ * Hardware sequences derived from read-only analysis of VitaOS SceMotionDev,
++ * SceSyscon, and SceLowio.
++ */
++
++#include <linux/bitrev.h>
++#include <linux/completion.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/iio/iio.h>
++#include <linux/iio/sysfs.h>
++#include <linux/input.h>
++#include <linux/io.h>
++#include <linux/mfd/vita-syscon.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/notifier.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/slab.h>
++#include <linux/unaligned.h>
++#include <linux/workqueue.h>
++
++/* Pervasive register offsets (base 0xE3100000) */
++#define PERV_MISC_MOTION_ISO		0x0188
++#define PERV_RESET_SPI1			0x1108
++#define PERV_GATE_SPI1			0x2108
++
++/* SPI1 controller registers (base 0xE0A10000) */
++#define SPI_RXFIFO			0x00
++#define SPI_TXFIFO			0x04
++#define SPI_CONTROL			0x08
++#define SPI_CLKDIV			0x0C
++#define SPI_STATUS			0x10
++#define SPI_MODE			0x14
++#define SPI_FIFO_CTL			0x18
++#define SPI_UNK20			0x20
++#define SPI_INT_STAT			0x24
++#define SPI_RXFIFO_STAT			0x28
++#define SPI_TXFIFO_STAT			0x2C
++
++#define SPI_CONTROL_VAL			0x00030001
++#define SPI_MODE_VAL			0x00020007
++#define SPI_INT_STAT_CLEAR		0x00000F01
++#define SPI_FIFO_CTL_TX_FLUSH		BIT(0)
++#define SPI_FIFO_CTL_RX_FLUSH		BIT(1)
++#define SPI_TXFIFO_STAT_BUSY_MASK	0x1F8
++
++/* Barkley (Vita 1000) constants */
++#define BARKLEY_CLKDIV			6
++#define BARKLEY_PKT_SIZE		59
++#define BARKLEY_CMD_READ_SAMPLE		0x02
++#define BARKLEY_CMD_SET_MODE		0x0F
++#define BARKLEY_MODE_ACTIVE_9AXIS	0x00
++#define BARKLEY_MODE_STANDBY		0x03
++
++/* MPU-6500 (Vita 2000) constants */
++#define MPU6500_CLKDIV			3
++#define MPU6500_REG_SMPLRT_DIV		0x19
++#define MPU6500_REG_CONFIG		0x1A
++#define MPU6500_REG_GYRO_CONFIG		0x1B
++#define MPU6500_REG_ACCEL_CONFIG	0x1C
++#define MPU6500_REG_ACCEL_XOUT_H	0x3B
++#define MPU6500_REG_USER_CTRL		0x6A
++#define MPU6500_REG_PWR_MGMT_1		0x6B
++#define MPU6500_REG_WHO_AM_I		0x75
++#define MPU6500_READ_BIT		0x80
++
++/* AK09911 (Vita 2000 compass on I2C1) */
++#define AK09911_I2C_ADDR		0x0C
++#define AK09911_REG_WIA1		0x00
++#define AK09911_REG_WIA2		0x01
++#define AK09911_REG_ST1			0x10
++#define AK09911_REG_HXL			0x11
++#define AK09911_REG_CNTL2		0x31
++#define AK09911_WIA1_VAL		0x48
++#define AK09911_WIA2_VAL		0x05
++#define AK09911_CNTL2_CONT_100HZ	0x08
++
++#define VITA_MOTION_POLL_MS		10
++#define VITA_MOTION_IDLE_OFF_MS		2000
++
++enum vita_motion_type {
++	VITA_MOTION_BARKLEY = 0,
++	VITA_MOTION_MPU6500 = 1,
++};
++
++struct vita_motion {
++	struct device *dev;
++	struct iio_dev *indio_dev;
++	struct input_dev *input;
++	void __iomem *spi_base;
++	void __iomem *perv_base;
++	struct gpio_desc *boot_gpio;
++	struct gpio_desc *ready_gpio;
++	struct i2c_adapter *compass_i2c;
++
++	enum vita_motion_type type;
++	bool compass_present;
++	bool active;
++	u8 mpu_whoami;
++	int evdev_users;
++
++	struct mutex lock;
++	struct delayed_work poll_work;
++	struct delayed_work idle_off_work;
++
++	/* Latest decoded sensor readings */
++	s16 accel[3];
++	s16 gyro[3];
++	s16 magn[3];
++	s16 temp;
++	u16 temp_extra;
++	u16 last_seq;
++	u32 last_mask;
++	u8 last_rx[BARKLEY_PKT_SIZE];
++	u8 last_rx_len;
++	bool last_rx_valid;
++	ktime_t last_poll_ktime;
++	unsigned long sample_count;
++};
++
++static inline u32 vspi_read(struct vita_motion *st, u32 reg)
++{
++	return readl(st->spi_base + reg);
++}
++
++static inline void vspi_write(struct vita_motion *st, u32 reg, u32 val)
++{
++	writel(val, st->spi_base + reg);
++}
++
++static void vita_motion_spi1_gate_set(struct vita_motion *st, bool enable)
++{
++	u32 val = readl(st->perv_base + PERV_GATE_SPI1);
++
++	if (enable)
++		val |= BIT(0);
++	else
++		val &= ~BIT(0);
++	writel(val, st->perv_base + PERV_GATE_SPI1);
++	mb();
++}
++
++static void vita_motion_spi1_reset_set(struct vita_motion *st, bool assert_reset)
++{
++	u32 val = readl(st->perv_base + PERV_RESET_SPI1);
++
++	if (assert_reset)
++		val |= BIT(0);
++	else
++		val &= ~BIT(0);
++	writel(val, st->perv_base + PERV_RESET_SPI1);
++	mb();
++}
++
++static void vita_motion_iso_set(struct vita_motion *st, bool isolated)
++{
++	u32 val = readl(st->perv_base + PERV_MISC_MOTION_ISO);
++
++	if (isolated)
++		val |= BIT(0);
++	else
++		val &= ~BIT(0);
++	writel(val, st->perv_base + PERV_MISC_MOTION_ISO);
++	mb();
++}
++
++static void vita_motion_spi1_init(struct vita_motion *st, u32 clkdiv)
++{
++	vita_motion_spi1_reset_set(st, false);
++	vita_motion_spi1_gate_set(st, true);
++
++	vspi_write(st, SPI_CONTROL, SPI_CONTROL_VAL);
++	vspi_write(st, SPI_CLKDIV, clkdiv);
++	vspi_write(st, SPI_MODE, SPI_MODE_VAL);
++	vspi_write(st, SPI_UNK20, 0);
++	vspi_write(st, SPI_INT_STAT, SPI_INT_STAT_CLEAR);
++	mb();
++
++	vita_motion_spi1_gate_set(st, false);
++}
++
++static int vita_motion_spi1_xfer(struct vita_motion *st,
++				 const u8 *tx, u8 *rx, size_t len,
++				 bool bitrev, bool barkley_delay)
++{
++	size_t chunk_max = barkley_delay ? BARKLEY_PKT_SIZE : 64;
++	size_t offset = 0;
++	int ret = 0;
++	int timeout;
++	int drain;
++
++	if (!len)
++		return 0;
++
++	vita_motion_spi1_gate_set(st, true);
++
++	/* Flush RX FIFO */
++	vspi_write(st, SPI_FIFO_CTL, vspi_read(st, SPI_FIFO_CTL) | SPI_FIFO_CTL_RX_FLUSH);
++	for (drain = 0; drain < 128 && vspi_read(st, SPI_RXFIFO_STAT); drain++)
++		(void)vspi_read(st, SPI_RXFIFO);
++
++	/* Flush TX FIFO */
++	vspi_write(st, SPI_FIFO_CTL, vspi_read(st, SPI_FIFO_CTL) | SPI_FIFO_CTL_TX_FLUSH);
++	if (vspi_read(st, SPI_TXFIFO_STAT) & SPI_TXFIFO_STAT_BUSY_MASK) {
++		ret = -EBUSY;
++		goto out;
++	}
++
++	while (offset < len) {
++		size_t chunk = min(len - offset, chunk_max);
++		size_t i;
++
++		for (i = 0; i < chunk; i++) {
++			u8 b = tx ? tx[offset + i] : 0;
++
++			if (bitrev)
++				b = bitrev8(b);
++			vspi_write(st, SPI_TXFIFO, b);
++		}
++
++		vspi_write(st, SPI_STATUS, 1);
++		timeout = 200;
++		while (!(vspi_read(st, SPI_STATUS) & 1) && --timeout > 0)
++			udelay(10);
++		if (!timeout) {
++			ret = -ETIMEDOUT;
++			break;
++		}
++
++		if (barkley_delay)
++			usleep_range(1300, 1500);
++
++		timeout = 100;
++		while (vspi_read(st, SPI_TXFIFO_STAT) && --timeout > 0)
++			usleep_range(100, 200);
++		if (!timeout) {
++			ret = -ETIMEDOUT;
++			break;
++		}
++
++		for (i = 0; i < chunk; i++) {
++			u32 v;
++
++			timeout = 100;
++			while (!vspi_read(st, SPI_RXFIFO_STAT) && --timeout > 0)
++				usleep_range(100, 200);
++			if (!timeout) {
++				ret = -ETIMEDOUT;
++				goto done_status;
++			}
++			v = vspi_read(st, SPI_RXFIFO) & 0xFF;
++			if (rx)
++				rx[offset + i] = bitrev ? bitrev8((u8)v) : (u8)v;
++		}
++
++		offset += chunk;
++	}
++
++done_status:
++	vspi_write(st, SPI_STATUS, 0);
++	timeout = 200;
++	while ((vspi_read(st, SPI_STATUS) & 1) && --timeout > 0)
++		udelay(10);
++out:
++	vita_motion_spi1_gate_set(st, false);
++	return ret;
++}
++
++/* ==================== Vita 1000: Barkley backend ==================== */
++
++static int barkley_build_frame(u8 *tx, const u8 *sub1, u8 len1,
++			       const u8 *sub2, u8 len2)
++{
++	u8 total = len1 + len2 + 3;
++	u8 sum = 0;
++	u8 i;
++
++	if (total > BARKLEY_PKT_SIZE)
++		return -EINVAL;
++
++	memset(tx, 0, BARKLEY_PKT_SIZE);
++	tx[0] = total;
++	memcpy(&tx[1], sub1, len1);
++	if (sub2 && len2)
++		memcpy(&tx[1 + len1], sub2, len2);
++	tx[total - 2] = 0x00;
++
++	for (i = 0; i < total - 1; i++)
++		sum += tx[i];
++	tx[total - 1] = sum;
++	return 0;
++}
++
++static int barkley_power_on(struct vita_motion *st)
++{
++	int ret;
++
++	ret = vita_syscon_motion_power_set(true);
++	if (ret)
++		return ret;
++
++	if (st->boot_gpio)
++		gpiod_direction_output(st->boot_gpio, 1);
++	if (st->ready_gpio)
++		gpiod_direction_input(st->ready_gpio);
++
++	vita_motion_spi1_init(st, BARKLEY_CLKDIV);
++	vita_motion_iso_set(st, false);
++
++	ret = vita_syscon_motion_reset_set(true);
++	if (!ret) {
++		usleep_range(2000, 3000);
++		ret = vita_syscon_motion_reset_set(false);
++	}
++	if (ret) {
++		vita_motion_iso_set(st, true);
++		vita_syscon_motion_power_set(false);
++		return ret;
++	}
++
++	msleep(80);
++	st->active = true;
++	return 0;
++}
++
++static int barkley_poll_sample(struct vita_motion *st, bool send_mode, u8 mode)
++{
++	static const u8 sub_read[2] = { BARKLEY_CMD_READ_SAMPLE, 0x02 };
++	u8 sub_mode[3] = { BARKLEY_CMD_SET_MODE, 0x03, mode };
++	u8 tx[BARKLEY_PKT_SIZE];
++	u8 rx[BARKLEY_PKT_SIZE];
++	u8 total, sum = 0;
++	unsigned int off;
++	int ret;
++
++	ret = barkley_build_frame(tx, sub_read, sizeof(sub_read),
++				  send_mode ? sub_mode : NULL,
++				  send_mode ? sizeof(sub_mode) : 0);
++	if (ret)
++		return ret;
++
++	memset(rx, 0, sizeof(rx));
++	ret = vita_motion_spi1_xfer(st, tx, rx, sizeof(rx), false, true);
++	if (ret)
++		return ret;
++
++	memcpy(st->last_rx, rx, sizeof(rx));
++	st->last_rx_len = rx[0];
++	st->last_rx_valid = false;
++
++	total = rx[0];
++	if (total < 3 || total > BARKLEY_PKT_SIZE)
++		return -EIO;
++
++	for (off = 0; off < (unsigned int)(total - 1); off++)
++		sum += rx[off];
++	if (sum != rx[total - 1])
++		return -EBADMSG;
++
++	st->last_rx_valid = true;
++
++	off = 1;
++	while (off + 1 < (unsigned int)(total - 1) && rx[off] != 0) {
++		u8 cmd = rx[off];
++		u8 slen = rx[off + 1];
++
++		if (slen < 2 || off + slen > (unsigned int)(total - 1))
++			break;
++
++		if (cmd == BARKLEY_CMD_READ_SAMPLE && slen >= 10) {
++			u8 fmt = rx[off + 2];
++			u16 seq = get_unaligned_le16(&rx[off + 4]);
++			u32 mask = get_unaligned_le32(&rx[off + 6]);
++			const u8 *q = &rx[off + 10];
++			int rem = (int)slen - 10;
++			int k;
++
++			st->last_seq = seq;
++			st->last_mask = mask;
++
++			for (k = 0; k < 6; k++) {
++				u8 nib = (mask >> (4 * k)) & 0xF;
++
++				if (!nib)
++					break;
++
++				if (nib & 0x1) {
++					if (rem < 4)
++						break;
++					st->temp = (s16)get_unaligned_le16(q);
++					st->temp_extra = get_unaligned_le16(q + 2);
++					q += 4;
++					rem -= 4;
++				}
++				if (nib & 0x2) {
++					int gsz = (fmt == 0) ? 12 : 6;
++
++					if (rem < gsz)
++						break;
++					st->gyro[0] = (s16)(get_unaligned_le16(q + 0) ^ 0x8000);
++					st->gyro[1] = (s16)(get_unaligned_le16(q + 2) ^ 0x8000);
++					st->gyro[2] = (s16)(get_unaligned_le16(q + 4) ^ 0x8000);
++					q += gsz;
++					rem -= gsz;
++				}
++				if (nib & 0x4) {
++					if (rem < 6)
++						break;
++					st->accel[0] = (s16)(get_unaligned_le16(q + 0) ^ 0x8000);
++					st->accel[1] = (s16)(get_unaligned_le16(q + 2) ^ 0x8000);
++					st->accel[2] = (s16)(get_unaligned_le16(q + 4) ^ 0x8000);
++					q += 6;
++					rem -= 6;
++				}
++				if (nib & 0x8) {
++					if (rem < 6)
++						break;
++					st->magn[0] = (s16)get_unaligned_le16(q + 0);
++					st->magn[1] = (s16)get_unaligned_le16(q + 2);
++					st->magn[2] = (s16)get_unaligned_le16(q + 4);
++					q += 6;
++					rem -= 6;
++				}
++			}
++			st->sample_count++;
++			st->last_poll_ktime = ktime_get();
++		}
++
++		off += slen;
++	}
++
++	return 0;
++}
++
++static void barkley_power_off(struct vita_motion *st)
++{
++	if (st->active) {
++		u8 tx[BARKLEY_PKT_SIZE];
++		u8 rx[BARKLEY_PKT_SIZE];
++		const u8 sub_standby[3] = {
++			BARKLEY_CMD_SET_MODE, 0x03, BARKLEY_MODE_STANDBY
++		};
++
++		if (!barkley_build_frame(tx, sub_standby, sizeof(sub_standby), NULL, 0))
++			vita_motion_spi1_xfer(st, tx, rx, sizeof(rx), false, true);
++	}
++
++	vita_syscon_motion_reset_set(true);
++	vita_motion_iso_set(st, true);
++	vita_motion_spi1_reset_set(st, true);
++	vita_motion_spi1_gate_set(st, false);
++
++	if (st->boot_gpio)
++		gpiod_set_value_cansleep(st->boot_gpio, 0);
++
++	vita_syscon_motion_power_set(false);
++	st->active = false;
++}
++
++/* ==================== Vita 2000: MPU-6500 + AK09911 ==================== */
++
++static int mpu6500_write_reg(struct vita_motion *st, u8 reg, u8 val)
++{
++	u8 tx[2] = { reg, val };
++
++	return vita_motion_spi1_xfer(st, tx, NULL, sizeof(tx), true, false);
++}
++
++static int mpu6500_read_reg(struct vita_motion *st, u8 reg, u8 *val)
++{
++	u8 tx[2] = { reg | MPU6500_READ_BIT, 0x00 };
++	u8 rx[2] = { 0, 0 };
++	int ret;
++
++	ret = vita_motion_spi1_xfer(st, tx, rx, sizeof(rx), true, false);
++	if (ret)
++		return ret;
++	*val = rx[1];
++	return 0;
++}
++
++static int ak09911_read(struct vita_motion *st, u8 reg, u8 *buf, u16 len)
++{
++	struct i2c_msg msgs[2] = {
++		{
++			.addr = AK09911_I2C_ADDR,
++			.flags = 0,
++			.len = 1,
++			.buf = &reg,
++		},
++		{
++			.addr = AK09911_I2C_ADDR,
++			.flags = I2C_M_RD,
++			.len = len,
++			.buf = buf,
++		},
++	};
++	int ret;
++
++	if (!st->compass_i2c)
++		return -ENODEV;
++
++	ret = i2c_transfer(st->compass_i2c, msgs, 2);
++	return (ret == 2) ? 0 : (ret < 0 ? ret : -EIO);
++}
++
++static int ak09911_write(struct vita_motion *st, u8 reg, u8 val)
++{
++	u8 data[2] = { reg, val };
++	struct i2c_msg msg = {
++		.addr = AK09911_I2C_ADDR,
++		.flags = 0,
++		.len = sizeof(data),
++		.buf = data,
++	};
++	int ret;
++
++	if (!st->compass_i2c)
++		return -ENODEV;
++
++	ret = i2c_transfer(st->compass_i2c, &msg, 1);
++	return (ret == 1) ? 0 : (ret < 0 ? ret : -EIO);
++}
++
++static int mpu6500_power_on(struct vita_motion *st)
++{
++	u8 wia[2] = { 0, 0 };
++	int ret;
++
++	vita_syscon_motion_clk_set(false);
++	ret = vita_syscon_motion_power_set(true);
++	if (ret)
++		return ret;
++
++	msleep(100);
++	vita_motion_spi1_init(st, MPU6500_CLKDIV);
++	vita_motion_iso_set(st, false);
++
++	mpu6500_write_reg(st, MPU6500_REG_PWR_MGMT_1, 0x80);
++	msleep(20);
++	mpu6500_write_reg(st, MPU6500_REG_PWR_MGMT_1, 0x01);
++	msleep(20);
++	mpu6500_write_reg(st, MPU6500_REG_USER_CTRL, 0x10); /* I2C_IF_DIS */
++	mpu6500_write_reg(st, MPU6500_REG_GYRO_CONFIG, 0x18); /* +/-2000 dps */
++	mpu6500_write_reg(st, MPU6500_REG_ACCEL_CONFIG, 0x08); /* +/-4g (8192 LSB/g) */
++	mpu6500_read_reg(st, MPU6500_REG_WHO_AM_I, &st->mpu_whoami);
++
++	st->compass_present = false;
++	if (st->compass_i2c) {
++		if (st->ready_gpio) {
++			gpiod_direction_output(st->ready_gpio, 0);
++			udelay(5);
++			gpiod_set_value_cansleep(st->ready_gpio, 1);
++			udelay(100);
++		}
++		if (ak09911_read(st, AK09911_REG_WIA1, wia, 2) == 0 &&
++		    wia[0] == AK09911_WIA1_VAL && wia[1] == AK09911_WIA2_VAL) {
++			if (ak09911_write(st, AK09911_REG_CNTL2, AK09911_CNTL2_CONT_100HZ) == 0)
++				st->compass_present = true;
++		}
++	}
++
++	st->active = true;
++	return 0;
++}
++
++static int mpu6500_poll_sample(struct vita_motion *st)
++{
++	u8 tx[15];
++	u8 rx[15];
++	int ret;
++
++	memset(tx, 0, sizeof(tx));
++	memset(rx, 0, sizeof(rx));
++	tx[0] = MPU6500_REG_ACCEL_XOUT_H | MPU6500_READ_BIT;
++
++	ret = vita_motion_spi1_xfer(st, tx, rx, sizeof(rx), true, false);
++	if (ret)
++		return ret;
++
++	st->accel[0] = (s16)get_unaligned_be16(&rx[1]);
++	st->accel[1] = (s16)get_unaligned_be16(&rx[3]);
++	st->accel[2] = (s16)get_unaligned_be16(&rx[5]);
++	st->temp     = (s16)get_unaligned_be16(&rx[7]);
++	st->gyro[0]  = (s16)get_unaligned_be16(&rx[9]);
++	st->gyro[1]  = (s16)get_unaligned_be16(&rx[11]);
++	st->gyro[2]  = (s16)get_unaligned_be16(&rx[13]);
++
++	memcpy(st->last_rx, rx, sizeof(rx));
++	st->last_rx_len = sizeof(rx);
++	st->last_rx_valid = true;
++
++	if (st->compass_present) {
++		u8 st1 = 0;
++
++		if (ak09911_read(st, AK09911_REG_ST1, &st1, 1) == 0 && (st1 & 0x01)) {
++			u8 mbuf[8];
++
++			if (ak09911_read(st, AK09911_REG_HXL, mbuf, sizeof(mbuf)) == 0) {
++				st->magn[0] = (s16)get_unaligned_le16(&mbuf[0]) << 2;
++				st->magn[1] = (s16)get_unaligned_le16(&mbuf[2]) << 2;
++				st->magn[2] = (s16)get_unaligned_le16(&mbuf[4]) << 2;
++			}
++		}
++	}
++
++	st->sample_count++;
++	st->last_poll_ktime = ktime_get();
++	return 0;
++}
++
++static void mpu6500_power_off(struct vita_motion *st)
++{
++	if (st->active)
++		mpu6500_write_reg(st, MPU6500_REG_PWR_MGMT_1, 0x40); /* sleep */
++
++	vita_motion_iso_set(st, true);
++	vita_motion_spi1_reset_set(st, true);
++	vita_motion_spi1_gate_set(st, false);
++	vita_syscon_motion_power_set(false);
++	st->active = false;
++}
++
++/* ==================== Common helpers ==================== */
++
++static int vita_motion_power_on(struct vita_motion *st)
++{
++	if (st->active)
++		return 0;
++
++	if (st->type == VITA_MOTION_BARKLEY)
++		return barkley_power_on(st);
++	return mpu6500_power_on(st);
++}
++
++static void vita_motion_power_off(struct vita_motion *st)
++{
++	if (!st->active)
++		return;
++
++	if (st->type == VITA_MOTION_BARKLEY)
++		barkley_power_off(st);
++	else
++		mpu6500_power_off(st);
++}
++
++static int vita_motion_poll(struct vita_motion *st, bool prime_mode)
++{
++	if (st->type == VITA_MOTION_BARKLEY)
++		return barkley_poll_sample(st, prime_mode, BARKLEY_MODE_ACTIVE_9AXIS);
++	return mpu6500_poll_sample(st);
++}
++
++static void vita_motion_report_input(struct vita_motion *st)
++{
++	if (!st->input)
++		return;
++
++	input_report_abs(st->input, ABS_X, st->accel[0]);
++	input_report_abs(st->input, ABS_Y, st->accel[1]);
++	input_report_abs(st->input, ABS_Z, st->accel[2]);
++	input_report_abs(st->input, ABS_RX, st->gyro[0]);
++	input_report_abs(st->input, ABS_RY, st->gyro[1]);
++	input_report_abs(st->input, ABS_RZ, st->gyro[2]);
++	input_event(st->input, EV_MSC, MSC_TIMESTAMP, (int)ktime_to_us(ktime_get()));
++	input_sync(st->input);
++}
++
++static void vita_motion_poll_work(struct work_struct *work)
++{
++	struct vita_motion *st = container_of(to_delayed_work(work),
++					      struct vita_motion, poll_work);
++	int ret;
++
++	mutex_lock(&st->lock);
++	if (st->evdev_users > 0 && st->active) {
++		ret = vita_motion_poll(st, false);
++		if (!ret)
++			vita_motion_report_input(st);
++		schedule_delayed_work(&st->poll_work,
++				      msecs_to_jiffies(VITA_MOTION_POLL_MS));
++	}
++	mutex_unlock(&st->lock);
++}
++
++static void vita_motion_idle_off_work(struct work_struct *work)
++{
++	struct vita_motion *st = container_of(to_delayed_work(work),
++					      struct vita_motion, idle_off_work);
++
++	mutex_lock(&st->lock);
++	if (st->evdev_users == 0 && st->active)
++		vita_motion_power_off(st);
++	mutex_unlock(&st->lock);
++}
++
++static int vita_motion_input_open(struct input_dev *dev)
++{
++	struct vita_motion *st = input_get_drvdata(dev);
++	int ret = 0;
++
++	cancel_delayed_work_sync(&st->idle_off_work);
++	mutex_lock(&st->lock);
++	if (st->evdev_users == 0 && !st->active) {
++		ret = vita_motion_power_on(st);
++		if (ret) {
++			mutex_unlock(&st->lock);
++			return ret;
++		}
++		if (st->type == VITA_MOTION_BARKLEY) {
++			vita_motion_poll(st, true);
++			msleep(15);
++		}
++	}
++	st->evdev_users++;
++	schedule_delayed_work(&st->poll_work,
++			      msecs_to_jiffies(VITA_MOTION_POLL_MS));
++	mutex_unlock(&st->lock);
++	return 0;
++}
++
++static void vita_motion_input_close(struct input_dev *dev)
++{
++	struct vita_motion *st = input_get_drvdata(dev);
++
++	mutex_lock(&st->lock);
++	if (st->evdev_users > 0)
++		st->evdev_users--;
++	if (st->evdev_users == 0) {
++		mutex_unlock(&st->lock);
++		cancel_delayed_work_sync(&st->poll_work);
++		mutex_lock(&st->lock);
++		if (st->evdev_users == 0)
++			vita_motion_power_off(st);
++	}
++	mutex_unlock(&st->lock);
++}
++
++/* ==================== IIO interface ==================== */
++
++#define VITA_MOTION_CHANNEL(_type, _axis, _index) {		\
++	.type = _type,						\
++	.modified = 1,						\
++	.channel2 = IIO_MOD_##_axis,				\
++	.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),		\
++	.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE),	\
++	.scan_index = _index,					\
++	.scan_type = {						\
++		.sign = 's',					\
++		.realbits = 16,					\
++		.storagebits = 16,				\
++		.endianness = IIO_CPU,				\
++	},							\
++}
++
++static const struct iio_chan_spec vita_motion_channels[] = {
++	VITA_MOTION_CHANNEL(IIO_ACCEL, X, 0),
++	VITA_MOTION_CHANNEL(IIO_ACCEL, Y, 1),
++	VITA_MOTION_CHANNEL(IIO_ACCEL, Z, 2),
++	VITA_MOTION_CHANNEL(IIO_ANGL_VEL, X, 3),
++	VITA_MOTION_CHANNEL(IIO_ANGL_VEL, Y, 4),
++	VITA_MOTION_CHANNEL(IIO_ANGL_VEL, Z, 5),
++	VITA_MOTION_CHANNEL(IIO_MAGN, X, 6),
++	VITA_MOTION_CHANNEL(IIO_MAGN, Y, 7),
++	VITA_MOTION_CHANNEL(IIO_MAGN, Z, 8),
++	{
++		.type = IIO_TEMP,
++		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),
++		.scan_index = 9,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 16,
++			.storagebits = 16,
++			.endianness = IIO_CPU,
++		},
++	},
++};
++
++static int vita_motion_read_raw(struct iio_dev *indio_dev,
++				struct iio_chan_spec const *chan,
++				int *val, int *val2, long mask)
++{
++	struct vita_motion *st = iio_priv(indio_dev);
++	int ret;
++
++	switch (mask) {
++	case IIO_CHAN_INFO_RAW:
++		mutex_lock(&st->lock);
++		if (!st->active) {
++			ret = vita_motion_power_on(st);
++			if (ret) {
++				mutex_unlock(&st->lock);
++				return ret;
++			}
++			vita_motion_poll(st, true);
++			msleep(15);
++		}
++		if (!st->last_rx_valid ||
++		    ktime_ms_delta(ktime_get(), st->last_poll_ktime) >= 8) {
++			ret = vita_motion_poll(st, false);
++			if (ret == -EIO || ret == -EBADMSG) {
++				usleep_range(2500, 3000);
++				ret = vita_motion_poll(st, false);
++			}
++			if (ret < 0 && st->sample_count > 0)
++				ret = 0;
++		} else {
++			ret = 0;
++		}
++		if (st->evdev_users == 0)
++			mod_delayed_work(system_wq, &st->idle_off_work,
++					 msecs_to_jiffies(VITA_MOTION_IDLE_OFF_MS));
++
++		if (!ret) {
++			switch (chan->type) {
++			case IIO_ACCEL:
++				*val = st->accel[chan->scan_index];
++				break;
++			case IIO_ANGL_VEL:
++				*val = st->gyro[chan->scan_index - 3];
++				break;
++			case IIO_MAGN:
++				*val = st->magn[chan->scan_index - 6];
++				break;
++			case IIO_TEMP:
++				*val = st->temp;
++				break;
++			default:
++				ret = -EINVAL;
++				break;
++			}
++		}
++		mutex_unlock(&st->lock);
++		return ret ? ret : IIO_VAL_INT;
++
++	case IIO_CHAN_INFO_SCALE:
++		switch (chan->type) {
++		case IIO_ACCEL:
++			/* +/-4g (8192 LSB/g): 9.80665 / 8192 = 0.001197101 m/s^2 per LSB */
++			*val = 0;
++			*val2 = 1197101;
++			return IIO_VAL_INT_PLUS_NANO;
++		case IIO_ANGL_VEL:
++			/* 2000 dps / 32768 * pi/180 = 0.001065264 rad/s per LSB */
++			*val = 0;
++			*val2 = 1065264;
++			return IIO_VAL_INT_PLUS_NANO;
++		case IIO_MAGN:
++			/* Barkley AK8975C: 0.000375 Gauss/LSB; Vita 2000 AK09911: 0.001500 Gauss/LSB */
++			*val = 0;
++			*val2 = (st->type == VITA_MOTION_BARKLEY) ? 375 : 1500;
++			return IIO_VAL_INT_PLUS_MICRO;
++		default:
++			return -EINVAL;
++		}
++
++	default:
++		return -EINVAL;
++	}
++}
++
++/* Read-only diagnostic sysfs attributes */
++static ssize_t chip_type_show(struct device *dev,
++			      struct device_attribute *attr, char *buf)
++{
++	struct vita_motion *st = iio_priv(dev_to_iio_dev(dev));
++
++	if (st->type == VITA_MOTION_BARKLEY)
++		return sysfs_emit(buf, "barkley-spi1\n");
++	return sysfs_emit(buf, "mpu6500-spi1 (whoami=0x%02x compass=%d)\n",
++			  st->mpu_whoami, st->compass_present);
++}
++
++static ssize_t raw_packet_show(struct device *dev,
++			       struct device_attribute *attr, char *buf)
++{
++	struct vita_motion *st = iio_priv(dev_to_iio_dev(dev));
++	int len = 0;
++	int i;
++
++	mutex_lock(&st->lock);
++	len += sysfs_emit_at(buf, len, "len=%u seq=%u mask=0x%08x valid=%d data=",
++			     st->last_rx_len, st->last_seq,
++			     st->last_mask, st->last_rx_valid);
++	for (i = 0; i < BARKLEY_PKT_SIZE; i++) {
++		if (st->type == VITA_MOTION_MPU6500 && i >= 15)
++			break;
++		len += sysfs_emit_at(buf, len, "%02x", st->last_rx[i]);
++	}
++	len += sysfs_emit_at(buf, len, "\n");
++	mutex_unlock(&st->lock);
++	return len;
++}
++
++static ssize_t sample_count_show(struct device *dev,
++				 struct device_attribute *attr, char *buf)
++{
++	struct vita_motion *st = iio_priv(dev_to_iio_dev(dev));
++
++	return sysfs_emit(buf, "%lu\n", st->sample_count);
++}
++
++static ssize_t active_show(struct device *dev,
++			   struct device_attribute *attr, char *buf)
++{
++	struct vita_motion *st = iio_priv(dev_to_iio_dev(dev));
++
++	return sysfs_emit(buf, "%d\n", st->active);
++}
++
++static IIO_DEVICE_ATTR_RO(chip_type, 0);
++static IIO_DEVICE_ATTR_RO(raw_packet, 0);
++static IIO_DEVICE_ATTR_RO(sample_count, 0);
++static IIO_DEVICE_ATTR_RO(active, 0);
++
++static struct attribute *vita_motion_attributes[] = {
++	&iio_dev_attr_chip_type.dev_attr.attr,
++	&iio_dev_attr_raw_packet.dev_attr.attr,
++	&iio_dev_attr_sample_count.dev_attr.attr,
++	&iio_dev_attr_active.dev_attr.attr,
++	NULL
++};
++
++static const struct attribute_group vita_motion_attribute_group = {
++	.attrs = vita_motion_attributes,
++};
++
++static const struct iio_info vita_motion_info = {
++	.read_raw = vita_motion_read_raw,
++	.attrs = &vita_motion_attribute_group,
++};
++
++/* ==================== Probe / Remove / Shutdown ==================== */
++
++static int vita_motion_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct iio_dev *indio_dev;
++	struct vita_motion *st;
++	struct device_node *i2c_np;
++	struct resource *perv_res;
++	const char *mtype = NULL;
++	u32 hw_info = 0;
++	int ret;
++
++	if (!vita_syscon_is_ready())
++		return -EPROBE_DEFER;
++
++	indio_dev = devm_iio_device_alloc(dev, sizeof(*st));
++	if (!indio_dev)
++		return -ENOMEM;
++
++	st = iio_priv(indio_dev);
++	st->dev = dev;
++	st->indio_dev = indio_dev;
++	mutex_init(&st->lock);
++	INIT_DELAYED_WORK(&st->poll_work, vita_motion_poll_work);
++	INIT_DELAYED_WORK(&st->idle_off_work, vita_motion_idle_off_work);
++	platform_set_drvdata(pdev, st);
++
++	st->spi_base = devm_platform_ioremap_resource_byname(pdev, "spi1");
++	if (IS_ERR(st->spi_base))
++		return PTR_ERR(st->spi_base);
++
++	perv_res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "pervasive");
++	if (!perv_res)
++		return -EINVAL;
++	st->perv_base = devm_ioremap(dev, perv_res->start, resource_size(perv_res));
++	if (!st->perv_base)
++		return -ENOMEM;
++
++	st->boot_gpio = devm_gpiod_get_optional(dev, "boot", GPIOD_ASIS);
++	if (IS_ERR(st->boot_gpio))
++		return dev_err_probe(dev, PTR_ERR(st->boot_gpio),
++				     "failed to get boot gpio\n");
++
++	st->ready_gpio = devm_gpiod_get_optional(dev, "ready", GPIOD_ASIS);
++	if (IS_ERR(st->ready_gpio))
++		return dev_err_probe(dev, PTR_ERR(st->ready_gpio),
++				     "failed to get ready gpio\n");
++
++	i2c_np = of_parse_phandle(dev->of_node, "vita,compass-i2c", 0);
++	if (i2c_np) {
++		st->compass_i2c = of_find_i2c_adapter_by_node(i2c_np);
++		of_node_put(i2c_np);
++	}
++
++	if (vita_syscon_get_hardware_info(&hw_info) == 0) {
++		if ((hw_info & 0xFF0000) == 0x820000)
++			st->type = VITA_MOTION_MPU6500;
++		else
++			st->type = VITA_MOTION_BARKLEY;
++	} else {
++		of_property_read_string(dev->of_node, "vita,motion-type", &mtype);
++		if (mtype && !strcmp(mtype, "mpu6500"))
++			st->type = VITA_MOTION_MPU6500;
++		else
++			st->type = VITA_MOTION_BARKLEY;
++	}
++
++	/* Register input (evdev) device */
++	st->input = devm_input_allocate_device(dev);
++	if (!st->input)
++		return -ENOMEM;
++
++	st->input->name = "PlayStation Vita Motion Sensors";
++	st->input->phys = "vita-motion/input0";
++	st->input->id.bustype = BUS_SPI;
++	st->input->open = vita_motion_input_open;
++	st->input->close = vita_motion_input_close;
++	input_set_drvdata(st->input, st);
++
++	__set_bit(INPUT_PROP_ACCELEROMETER, st->input->propbit);
++	__set_bit(EV_ABS, st->input->evbit);
++	__set_bit(EV_MSC, st->input->evbit);
++	__set_bit(MSC_TIMESTAMP, st->input->mscbit);
++
++	input_set_abs_params(st->input, ABS_X, -32768, 32767, 0, 0);
++	input_set_abs_params(st->input, ABS_Y, -32768, 32767, 0, 0);
++	input_set_abs_params(st->input, ABS_Z, -32768, 32767, 0, 0);
++	input_abs_set_res(st->input, ABS_X, 8192);
++	input_abs_set_res(st->input, ABS_Y, 8192);
++	input_abs_set_res(st->input, ABS_Z, 8192);
++
++	input_set_abs_params(st->input, ABS_RX, -32768, 32767, 0, 0);
++	input_set_abs_params(st->input, ABS_RY, -32768, 32767, 0, 0);
++	input_set_abs_params(st->input, ABS_RZ, -32768, 32767, 0, 0);
++	input_abs_set_res(st->input, ABS_RX, 16);
++	input_abs_set_res(st->input, ABS_RY, 16);
++	input_abs_set_res(st->input, ABS_RZ, 16);
++
++	ret = input_register_device(st->input);
++	if (ret) {
++		if (st->compass_i2c)
++			i2c_put_adapter(st->compass_i2c);
++		return ret;
++	}
++
++	/* Register IIO device */
++	indio_dev->name = "vita-motion";
++	indio_dev->info = &vita_motion_info;
++	indio_dev->modes = INDIO_DIRECT_MODE;
++	indio_dev->channels = vita_motion_channels;
++	indio_dev->num_channels = ARRAY_SIZE(vita_motion_channels);
++
++	ret = devm_iio_device_register(dev, indio_dev);
++	if (ret) {
++		if (st->compass_i2c)
++			i2c_put_adapter(st->compass_i2c);
++		return ret;
++	}
++
++	/* One-shot hardware probe so dmesg shows chip status, then standby */
++	mutex_lock(&st->lock);
++	ret = vita_motion_power_on(st);
++	if (!ret) {
++		int p1, p2;
++
++		p1 = vita_motion_poll(st, true);
++		msleep(15);
++		p2 = vita_motion_poll(st, false);
++		dev_info(dev,
++			 "probe %s: p1=%d p2=%d rx_len=%u valid=%d mask=0x%08x accel=(%d,%d,%d) gyro=(%d,%d,%d) magn=(%d,%d,%d)\n",
++			 st->type == VITA_MOTION_BARKLEY ? "barkley" : "mpu6500",
++			 p1, p2, st->last_rx_len, st->last_rx_valid, st->last_mask,
++			 st->accel[0], st->accel[1], st->accel[2],
++			 st->gyro[0], st->gyro[1], st->gyro[2],
++			 st->magn[0], st->magn[1], st->magn[2]);
++		vita_motion_power_off(st);
++	} else {
++		dev_warn(dev, "initial power-on probe failed: %d\n", ret);
++	}
++	mutex_unlock(&st->lock);
++
++	return 0;
++}
++
++static void vita_motion_remove(struct platform_device *pdev)
++{
++	struct vita_motion *st = platform_get_drvdata(pdev);
++
++	cancel_delayed_work_sync(&st->poll_work);
++	cancel_delayed_work_sync(&st->idle_off_work);
++
++	mutex_lock(&st->lock);
++	vita_motion_power_off(st);
++	mutex_unlock(&st->lock);
++
++	if (st->compass_i2c)
++		i2c_put_adapter(st->compass_i2c);
++}
++
++static void vita_motion_shutdown(struct platform_device *pdev)
++{
++	struct vita_motion *st = platform_get_drvdata(pdev);
++
++	cancel_delayed_work_sync(&st->poll_work);
++	cancel_delayed_work_sync(&st->idle_off_work);
++
++	mutex_lock(&st->lock);
++	vita_motion_power_off(st);
++	mutex_unlock(&st->lock);
++}
++
++static const struct of_device_id vita_motion_of_match[] = {
++	{ .compatible = "vita,motion" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, vita_motion_of_match);
++
++static struct platform_driver vita_motion_driver = {
++	.probe = vita_motion_probe,
++	.remove = vita_motion_remove,
++	.shutdown = vita_motion_shutdown,
++	.driver = {
++		.name = "vita-motion",
++		.of_match_table = vita_motion_of_match,
++	},
++};
++module_platform_driver(vita_motion_driver);
++
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("PlayStation Vita 6-axis IMU and compass driver");
