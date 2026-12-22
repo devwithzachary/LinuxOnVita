@@ -170,6 +170,7 @@ Usage:
   vita-usb-gadget serial                      (alias: acm, exposes /dev/ttyGS0)
   vita-usb-gadget composite [ip/cidr]         (alias: ncm+serial)
   vita-usb-gadget mass-storage <path> [ro]    (expose image or block device)
+  vita-usb-gadget gui                         (open desktop USB Gadget GUI)
   vita-usb-gadget stop
 EOF
 }
@@ -267,6 +268,14 @@ case "${cmd}" in
         require_root "$@"
         mount_configfs
         stop_gadget
+        ;;
+    gui)
+        if [ -n "${DISPLAY:-}" ] && [ -x /usr/bin/vita-usb-gui ]; then
+            exec /usr/bin/vita-usb-gui
+        else
+            echo "[!] Graphical USB Gadget manager requires an active X11 desktop session."
+            exit 1
+        fi
         ;;
     help|-h|--help)
         usage

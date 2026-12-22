@@ -16,7 +16,7 @@ LinuxOnVita turns your console into a **standalone, interactive handheld or TV L
 
 > [!TIP]
 > * Looking for the complete manual? Read the **[Complete User Guide](USER_GUIDE.md)** for walkthroughs on installation, the guided first-launch setup wizard, XFCE4 Desktop and Alpine CLI modes, gamepad and USB controls, audio, battery and sleep, `vita-extras`, and troubleshooting.
-> * Want to see upcoming milestones? Check out the **[Project Roadmap](ROADMAP.md)** for `v2.0.0` through `v2.4.0`.
+> * Want to see upcoming milestones? Check out the **[Project Roadmap](ROADMAP.md)** for `v2.1.0` through `v2.4.0`.
 
 ---
 
@@ -28,9 +28,12 @@ LinuxOnVita turns your console into a **standalone, interactive handheld or TV L
 - **Native Audio (`vita-audio` + PipeWire):**
   - **PS Vita 1000 / 2000:** Wolfson `WM1803E` stereo speakers, 3.5mm headphones with automatic jack switching, built-in microphone, physical volume buttons, and PipeWire mixer integration.
   - **PlayStation TV:** Native HDMI digital audio (`ADV7533` + Kermit `SPDIF`) over your TV or monitor speakers.
-- **PlayStation TV USB Host & Wired Ethernet:** Rear USB-A Host port (`EHCI`/`OHCI` + `phy-vita-usb`) supporting USB keyboards, mice, touchscreens, gamepads, and USB drives, plus built-in Realtek `RTL8152` wired Ethernet (`eth0`).
+- **Low-Latency Kernel, 222 MHz BUS & Opt-In 500 MHz CPU (`vita-cpu`):** Preemptible Linux 6.12 kernel (`PREEMPT`, `HIGH_RES_TIMERS`, `NO_HZ_IDLE`, `HZ_300`, MGLRU, LZ4/ZSTD zRAM, `schedutil`), 222 MHz System BUS, and an opt-in 500 MHz CPU boost mode exposed in `vita-cpu`, `vita-cpu-gui`, and `vita-config`.
+- **9-Axis Motion Sensors (`vita-motion`):** Internal 3-axis accelerometer, 3-axis gyroscope, and 3-axis compass exposed via Linux `IIO` and `evdev` (with auto-standby) on PS Vita 1000 (`Barkley` SPI1) and PS Vita 2000 (`MPU-6500` + `AK09911`).
+- **PS Vita 1000/2000 USB 2.0 Gadget (`vita-udc`):** High-Speed ConfigFS USB gadget modes managed via `vita-usb-gadget`, `vita-usb-gui`, or `vita-config` (CDC NCM and RNDIS Ethernet, ACM serial console, composite NCM+ACM, mass storage, and FunctionFS).
+- **PlayStation TV USB Host & Wired Ethernet:** Rear USB-A Host port (`EHCI`/`OHCI` + `phy-vita-usb`) supporting USB keyboards, mice, touchscreens, gamepads (DualShock 3/4/DualSense, Nintendo Switch, Xbox), USB audio DACs (`SND_USB_AUDIO`), and USB drives, plus built-in Realtek `RTL8152` wired Ethernet (`eth0`).
 - **Syscon Battery Fuel Gauge, Thermals & Hardware Sleep (`vita-battery`, `vita-powerd`):** Live battery percentage, remaining runtime, voltage, current draw, cycle count, charging status, and battery/PMIC temperature sensors (`lm-sensors`), plus short-press Power button hardware display sleep (MIPI DCS Sleep In, 111 MHz CPU, 41 MHz GPU, audio standby).
-- **Standard Linux Desktop & System Tray:** XFCE4 desktop with the Material Design 3 `Vita-Cobalt-MD3` theme, NetworkManager (`nm-applet` / `nmtui`), BlueZ (`blueman-manager` / `bluetoothctl`), PipeWire (`pavucontrol`), and native C MD3 utilities (`vita-welcome-gui`, `vita-cpu-gui`, `vita-power-gui`).
+- **Standard Linux Desktop & System Tray:** XFCE4 desktop with the Material Design 3 `Vita-Cobalt-MD3` theme, NetworkManager (`nm-applet` / `nmtui`), BlueZ (`blueman-manager` / `bluetoothctl`), PipeWire (`pavucontrol`), and native C MD3 utilities (`vita-welcome-gui`, `vita-cpu-gui`, `vita-usb-gui`, `vita-power-gui`).
 - **On-Demand Optional Extras (`vita-extras`):** Keep the base image lean and install optional bundles only when needed (`webui` Web Management Portal on port 8080, `gputools`, `vpn` WireGuard/TUN tools, and `games`).
 - **Sony Memory Card Independence & Storage Safety:** Boot directly from SD2Vita (`ux0:`) or internal eMMC (`ur0:`) via in-memory kernel pre-staging, with Vita partitions mounted read-only by default.
 - **Automated Docker Build:** Build the entire distribution (RootFS, Linux 6.12 kernel, loaders, and `LinuxOnVita.vpk`) with `./build.sh all`.
@@ -84,18 +87,19 @@ For full usage instructions, gamepad shortcuts, and troubleshooting, see the **[
 
 | Hardware Subsystem | Status | Implementation Details |
 | :--- | :--- | :--- |
-| **CPU & DVFS** | **Working** | Quad-core ARM Cortex-A9 SMP + `vita-cpufreq` (111-444 MHz) |
+| **CPU & DVFS** | **Working** | Quad-core ARM Cortex-A9 SMP + `vita-cpufreq` (111-444 MHz + opt-in 500 MHz boost, 222 MHz BUS, `schedutil`) |
 | **Display & Video Overlay** | **Working** | `vita-drm` atomic KMS, IFTU Plane A/B (YUV420/NV12 scaling), 960x544 OLED/LCD & 1280x720 PSTV HDMI |
 | **Backlight Control** | **Working (2000 LCD)** | Dynamic I2C PWM backlight on PS Vita 2000 (`vita-brightness`); OLED fixed at Level 15 Gamma |
 | **2D & 3D GPU (SGX543MP4+)** | **Working** | PTLA 2D EXA/Xv, 56 MB CDRAM + 256 MB DRAM MMU heaps, EGL 1.5, GLES 2.0/1.1, Desktop OpenGL 1.x, 8-bit stencil |
 | **On-Board Audio (Vita)** | **Working** | `WM1803E` (`I2C0`) + Kermit `I2S7`/`I2S1` + `DMAC4` + PipeWire (speakers, 3.5mm auto-jack, mic) |
 | **HDMI Audio (PSTV)** | **Working** | `ADV7533` (`I2C1`) + Kermit `SPDIF` + `DMAC4` + PipeWire (`PS TV HDMI Audio`) |
-| **PSTV USB Host & Ethernet** | **Working** | Rear USB-A Host (`EHCI`/`OHCI` + `phy-vita-usb` for HID & storage) + built-in `RTL8152` Ethernet (`eth0`) |
+| **PSTV USB Host & Ethernet** | **Working** | Rear USB-A Host (`EHCI`/`OHCI` + `phy-vita-usb` for HID, PS/Nintendo/Xbox gamepads, USB audio DACs, storage) + `RTL8152` Ethernet (`eth0`) |
 | **Controls, Touch & RTC** | **Working** | `vita-buttons` (buttons + dual sticks), `vita-syscon-ts` (front/rear touch), `rtc-vita` |
 | **Storage (eMMC / SD2Vita)** | **Working** | `sdhci-vita` on `SDIF0` (internal eMMC) and `SDIF1` (SD2Vita microSD), read-only by default |
 | **Wi-Fi & Bluetooth** | **Working** | Marvell 88W8787 (`mwifiex_sdio` + NetworkManager, `btmrvl_sdio` + BlueZ/Blueman) |
 | **Battery, Thermals & Sleep** | **Working** | Syscon fuel gauge (`power_supply`), `vita_thermal` `hwmon`, `softdog`, and SPI2 OLED/LCD display sleep |
-| **6-Axis IMU & Vita USB Gadget** | **Planned (`v2.1.0`)** | Gyroscope/accelerometer/compass (`IIO`) and handheld USB gadget/OTG |
+| **6-Axis IMU & Compass (`vita-motion`)** | **Working (`v2.1.0`)** | Barkley SPI1 (1000) & MPU-6500/AK09911 (2000), IIO & evdev with auto-standby |
+| **Vita USB 2.0 Gadget (`vita-udc`)** | **Working (`v2.1.0`)** | Kermit High-Speed UDC + ConfigFS (`ncm`, `rndis`, `serial`, `composite`, `mass-storage`, `FunctionFS`) |
 | **Venezia H.264 Codec DSP** | **Planned (`v2.2.0`)** | `v4l2_m2m` hardware H.264 decode |
 | **Sony Memory Card (MSIF) & Cameras** | **Planned (`v2.3.0`)** | Official Sony Memory Card (`MSIF`) and V4L2 cameras |
 

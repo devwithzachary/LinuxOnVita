@@ -1,6 +1,6 @@
-# LinuxOnVita v2.0.0: Complete User Guide
+# LinuxOnVita v2.1.0: Complete User Guide
 
-Welcome to the user manual for **LinuxOnVita v2.0.0**. This guide covers installing and updating LinuxOnVita, using the first-launch setup wizard, navigating XFCE4 Desktop and Alpine CLI modes, PlayStation TV setup, audio/power/storage controls, and troubleshooting.
+Welcome to the user manual for **LinuxOnVita v2.1.0**. This guide covers installing and updating LinuxOnVita, using the first-launch setup wizard, navigating XFCE4 Desktop and Alpine CLI modes, PlayStation TV setup, USB Gadget modes, motion sensors, audio/power/storage controls, and troubleshooting.
 
 ---
 
@@ -66,7 +66,8 @@ On first boot, **LinuxOnVita Setup** guides you through 8 steps using touch, gam
 * **Desktop Icons:** Home, Terminal, Files, and On-Screen Keyboard.
 * **Included MD3 Utilities:**
   * **Welcome Guide (`vita-welcome-gui`):** Quick reference for controls and extras, with a "Show on startup" toggle.
-  * **CPU Power & Frequency (`vita-cpu-gui`):** Switch between Power Save (111 MHz), Balanced (333 MHz), Performance (444 MHz), or dynamic `schedutil` scaling.
+  * **CPU Power & Frequency (`vita-cpu-gui`):** Switch between 500 MHz Overclock (opt-in boost), 444 MHz Max, 333 MHz Balanced, Dynamic (`schedutil`), and 111 MHz Powersave.
+  * **USB Gadget Modes (`vita-usb-gui`, Vita 1000/2000):** Switch between CDC NCM Ethernet, RNDIS Ethernet, ACM Serial, Composite (NCM + Serial), and Off.
   * **Power & Session (`vita-power-gui`):** Log Out, Restart to VitaOS, or Power Off.
 
 ### Switching Between Desktop and CLI Modes
@@ -92,7 +93,7 @@ On first boot, **LinuxOnVita Setup** guides you through 8 steps using touch, gam
 * **Power Button (Hold 3+ Seconds):** Clean system shutdown
 
 ### PlayStation TV (VTE-1000) Controls & Peripherals
-* **USB Host (Rear USB-A Port):** Plug in USB keyboards, mice/trackpads, USB touchscreens, wired PS3/PS4/DualSense controllers, or USB hubs (all work in both `vita-installer` and XFCE4).
+* **USB Host (Rear USB-A Port):** Plug in USB keyboards, mice/trackpads, USB touchscreens, wired PS3/PS4/DualSense, Nintendo Switch, and Xbox controllers, USB audio DACs, flash drives, or USB hubs (all work in both `vita-installer` and XFCE4).
 * **Bluetooth Controllers & Peripherals:** Pair DualShock 3/4/DualSense or Bluetooth keyboards/mice via the taskbar Bluetooth icon or `vita-bluetooth`.
 * **Wired Ethernet:** Plug an Ethernet cable into the PSTV LAN port for automatic `eth0` DHCP networking.
 
@@ -108,6 +109,20 @@ On first boot, **LinuxOnVita Setup** guides you through 8 steps using touch, gam
 ### Bluetooth
 * **Desktop:** Click the Bluetooth icon in the taskbar to open `blueman-manager` and scan/pair devices.
 * **CLI:** Run `vita-bluetooth` or `bluetoothctl`.
+
+### USB Gadget Modes (PS Vita 1000 / 2000)
+* **Desktop:** Open **USB Gadget Modes** (`vita-usb-gui`) from the Apps menu to switch between CDC NCM Ethernet, RNDIS Ethernet, ACM Serial, Composite (NCM + Serial), or Disable.
+* **CLI / TUI:** Run `vita-config usb` or use `vita-usb-gadget` directly:
+```sh
+vita-usb-gadget status
+sudo vita-usb-gadget ncm                            # USB Ethernet at 172.16.42.1/24
+sudo vita-usb-gadget rndis                          # Legacy Windows USB Ethernet
+sudo vita-usb-gadget serial                         # Exposes /dev/ttyGS0 -> PC /dev/ttyACM0
+sudo vita-usb-gadget composite                      # NCM Ethernet + ACM Serial together
+sudo vita-usb-gadget mass-storage /path/to/img [ro] # Expose disk image or block device
+sudo vita-usb-gadget stop
+```
+* **Host PC SSH over USB Ethernet:** On a Linux host PC with NCM active, assign `172.16.42.2/24` to the new USB network interface and connect with `ssh <username>@172.16.42.1`.
 
 ### Optional Extras (`vita-extras`)
 Install or remove optional software bundles inside Alpine anytime:
@@ -130,6 +145,8 @@ The desktop installer's **Web Browsers** bundle includes NetSurf, BadWolf, and D
 * **Battery & Thermals (Handhelds):** Run `sensors` in Terminal to view battery and PMIC temperatures, or hover over the taskbar battery icon for live percentage, charging state, and remaining runtime.
 * **Sleep Mode (Handhelds):** Short-press the Power button to turn off the OLED/LCD panel and drop CPU/GPU clocks to idle while keeping background SSH/downloads alive. Press Power or the PS button to wake.
 * **Brightness (PS Vita 2000 Slim Only):** Hold the **PS Button** and press **Volume Up / Down**, or run `vita-brightness`. (PS Vita 1000 OLED uses fixed Level 15 Gamma; PSTV uses external TV/monitor brightness.)
+* **Opt-In 500 MHz CPU Overclock:** Enable `500 MHz Overclock` in `vita-cpu-gui`, `vita-config cpu`, or run `sudo vita-cpu overclock`. Monitor battery and PMIC temperatures via `sensors` during sustained workloads.
+* **Motion Sensors (`vita-motion`):** PS Vita 1000 (`Barkley` SPI1) and PS Vita 2000 (`MPU-6500` + `AK09911`) expose 3-axis accelerometer, gyroscope, and compass sensors through Linux `IIO` and `evdev` with automatic idle standby. Run `vita-motion-test` to inspect live readings.
 
 ---
 

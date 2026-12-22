@@ -466,7 +466,7 @@ deploy_desktop_helpers() {
     [ -f /usr/bin/vita-hw-probe ] && cp /usr/bin/vita-hw-probe "${TARGET}/usr/bin/vita-hw-probe" 2>/dev/null || true
     [ -f /usr/bin/vita-extras ] && cp /usr/bin/vita-extras "${TARGET}/usr/bin/vita-extras" 2>/dev/null || true
     rm -f "${TARGET}/usr/bin/vita-power-menu" 2>/dev/null || true
-    for gui in vita-cpu-gui vita-welcome-gui vita-power-gui; do
+    for gui in vita-cpu-gui vita-usb-gui vita-welcome-gui vita-power-gui; do
         [ -f "/usr/share/alpine/bin/${gui}" ] && cp -f "/usr/share/alpine/bin/${gui}" "${TARGET}/usr/bin/${gui}" 2>/dev/null || true
     done
     [ -x "${TARGET}/usr/bin/vita-gpu-gui" ] && [ -f /usr/share/alpine/extras/vita-gpu-gui ] && cp -f /usr/share/alpine/extras/vita-gpu-gui "${TARGET}/usr/bin/vita-gpu-gui" 2>/dev/null || true
@@ -671,6 +671,22 @@ Icon=utilities-system-monitor
 Terminal=false
 Categories=Settings;System;
 EOF
+
+    if [ ! -f /proc/device-tree/compatible ] || ! grep -qa "sony,pstv" /proc/device-tree/compatible 2>/dev/null; then
+        cat << 'EOF' > "${TARGET}/usr/share/applications/vita-usb-gadget.desktop"
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=USB Gadget Modes
+Comment=Configure PlayStation Vita USB Ethernet and Serial gadget modes
+Exec=/usr/bin/vita-usb-gui
+Icon=drive-removable-media-usb
+Terminal=false
+Categories=Settings;System;Network;
+EOF
+    else
+        rm -f "${TARGET}/usr/share/applications/vita-usb-gadget.desktop"
+    fi
 
     cat << 'EOF' > "${TARGET}/usr/share/applications/vita-power-menu.desktop"
 [Desktop Entry]
@@ -1075,7 +1091,7 @@ EOF
 EOF
 
     cat << 'EOF' > "${cfg_root}/panel/whiskermenu-1.rc"
-favorites=xfce4-terminal.desktop,thunar.desktop,toggle-keyboard.desktop,vita-network.desktop,blueman-manager.desktop,vita-cpu.desktop,welcome.desktop
+favorites=xfce4-terminal.desktop,thunar.desktop,toggle-keyboard.desktop,vita-network.desktop,blueman-manager.desktop,vita-cpu.desktop,vita-usb-gadget.desktop,welcome.desktop
 button-title=Apps
 show-button-title=true
 show-button-icon=true
@@ -1218,7 +1234,7 @@ configure_xfce() {
     rm -f "${TARGET}/etc/sudoers.d/vita-tools"
     cat << 'EOF' > "${TARGET}/etc/sudoers.d/zz-vita-tools"
 Defaults env_keep += "DISPLAY XAUTHORITY SSH_CONNECTION SSH_TTY"
-%wheel ALL=(ALL:ALL) NOPASSWD: /usr/bin/vita-reboot, /usr/bin/reboot, /sbin/reboot, /usr/bin/poweroff, /sbin/poweroff, /usr/bin/vita-wifi, /usr/bin/vita-bluetooth, /usr/bin/vita-cpu, /usr/bin/vita-storage, /usr/bin/vita-gpu, /usr/bin/vita-swap
+%wheel ALL=(ALL:ALL) NOPASSWD: /usr/bin/vita-reboot, /usr/bin/reboot, /sbin/reboot, /usr/bin/poweroff, /sbin/poweroff, /usr/bin/vita-wifi, /usr/bin/vita-bluetooth, /usr/bin/vita-cpu, /usr/bin/vita-usb-gadget, /usr/bin/vita-storage, /usr/bin/vita-gpu, /usr/bin/vita-swap
 EOF
     chmod 0440 "${TARGET}/etc/sudoers.d/zz-vita-tools" 2>/dev/null || true
     if [ -f "${TARGET}/etc/sudoers" ] && ! grep -Eq '^[@#]includedir[[:space:]]+/etc/sudoers\.d' "${TARGET}/etc/sudoers" 2>/dev/null; then
@@ -1733,11 +1749,34 @@ if [ $CONFIGURE_ONLY -eq 0 ] && [ -d "${TARGET}/usr/bin" ]; then
     rm -f "${TARGET}/usr/local/bin/vita-power" "${TARGET}/usr/local/bin/vita-drm-test" 2>/dev/null || true
     ln -sf vita-cpu "${TARGET}/usr/bin/vita-power" 2>/dev/null || true
     rm -f "${TARGET}/usr/bin/vita-power-menu" 2>/dev/null || true
-    for gui in vita-cpu-gui vita-welcome-gui vita-power-gui; do
+    for gui in vita-cpu-gui vita-usb-gui vita-welcome-gui vita-power-gui; do
         if [ -f "/usr/share/alpine/bin/${gui}" ]; then
             cp -f "/usr/share/alpine/bin/${gui}" "${TARGET}/usr/bin/${gui}" 2>/dev/null && chmod 0755 "${TARGET}/usr/bin/${gui}" 2>/dev/null || true
         fi
     done
+    if [ ! -f /proc/device-tree/compatible ] || ! grep -qa "sony,pstv" /proc/device-tree/compatible 2>/dev/null; then
+        mkdir -p "${TARGET}/usr/share/applications"
+        cat << 'EOF' > "${TARGET}/usr/share/applications/vita-usb-gadget.desktop"
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=USB Gadget Modes
+Comment=Configure PlayStation Vita USB Ethernet and Serial gadget modes
+Exec=/usr/bin/vita-usb-gui
+Icon=drive-removable-media-usb
+Terminal=false
+Categories=Settings;System;Network;
+EOF
+    else
+        rm -f "${TARGET}/usr/share/applications/vita-usb-gadget.desktop"
+    fi
+    if [ -d "${TARGET}/etc/sudoers.d" ]; then
+        cat << 'EOF' > "${TARGET}/etc/sudoers.d/zz-vita-tools"
+Defaults env_keep += "DISPLAY XAUTHORITY SSH_CONNECTION SSH_TTY"
+%wheel ALL=(ALL:ALL) NOPASSWD: /usr/bin/vita-reboot, /usr/bin/reboot, /sbin/reboot, /usr/bin/poweroff, /sbin/poweroff, /usr/bin/vita-wifi, /usr/bin/vita-bluetooth, /usr/bin/vita-cpu, /usr/bin/vita-usb-gadget, /usr/bin/vita-storage, /usr/bin/vita-gpu, /usr/bin/vita-swap
+EOF
+        chmod 0440 "${TARGET}/etc/sudoers.d/zz-vita-tools" 2>/dev/null || true
+    fi
     [ -x "${TARGET}/usr/bin/vita-gpu-gui" ] && [ -f /usr/share/alpine/extras/vita-gpu-gui ] && cp -f /usr/share/alpine/extras/vita-gpu-gui "${TARGET}/usr/bin/vita-gpu-gui" 2>/dev/null && chmod 0755 "${TARGET}/usr/bin/vita-gpu-gui" 2>/dev/null || true
     if [ -d /usr/share/alpine/extras ]; then
         mkdir -p "${TARGET}/usr/share/linuxonvita/extras"

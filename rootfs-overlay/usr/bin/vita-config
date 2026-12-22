@@ -596,12 +596,93 @@ menu_cpu() {
     while true; do
         print_dashboard_header
         echo -e "${C_YELLOW}${C_BOLD}[CPU & Performance Scaling]${C_RESET}"
-        echo " 1) Max Performance Profile (444 MHz - Compilation, Desktop & Emulation)"
-        echo " 2) Balanced Standard Profile (333 MHz - Default System Baseline)"
-        echo " 3) Powersave Mode (111 MHz - Battery Preservation & Background Tasks)"
-        echo " 4) Dynamic Scaling Governor (ondemand - Auto scales clock to CPU load)"
-        echo " 5) Set Custom Frequency (111, 166, 222, 333, 444 MHz)"
-        echo " 6) View Detailed Clock, Core Load & Thermal Telemetry"
+        echo " 1) Overclock Performance Profile (500 MHz - Opt-in Boost, Monitor Thermals)"
+        echo " 2) Max Performance Profile (444 MHz - Compilation, Desktop & Emulation)"
+        echo " 3) Balanced Standard Profile (333 MHz - Default System Baseline)"
+        echo " 4) Powersave Mode (111 MHz - Battery Preservation & Background Tasks)"
+        echo " 5) Dynamic Scaling Governor (schedutil - Auto scales clock to CPU load)"
+        echo " 6) Set Custom Frequency (111, 166, 222, 333, 444, 500 MHz)"
+        echo " 7) View Detailed Clock, Core Load & Thermal Telemetry"
+        echo " 8) Return to Main Menu"
+        echo "================================================================================"
+        printf " Select an option [1-8]: "
+        read -r choice
+        case "$choice" in
+            1)
+                echo ""
+                /usr/bin/vita-cpu overclock
+                sleep 1
+                ;;
+            2)
+                echo ""
+                /usr/bin/vita-cpu max
+                sleep 1
+                ;;
+            3)
+                echo ""
+                /usr/bin/vita-cpu balanced
+                sleep 1
+                ;;
+            4)
+                echo ""
+                /usr/bin/vita-cpu powersave
+                sleep 1
+                ;;
+            5)
+                echo ""
+                /usr/bin/vita-cpu schedutil
+                sleep 1
+                ;;
+            6)
+                echo ""
+                echo "Available frequencies: 111, 166, 222, 333, 444, 500 MHz"
+                printf "Enter target frequency (MHz): "
+                read -r target_mhz
+                if [ "$target_mhz" = "500" ]; then
+                    /usr/bin/vita-cpu overclock
+                elif [ -n "$target_mhz" ]; then
+                    /usr/bin/vita-cpu set "$target_mhz"
+                fi
+                press_enter
+                ;;
+            7)
+                echo ""
+                /usr/bin/vita-cpu status
+                press_enter
+                ;;
+            8|"")
+                return 0
+                ;;
+            *)
+                echo "Invalid option."
+                sleep 1
+                ;;
+        esac
+    done
+}
+
+# USB Gadget Modes Menu (PS Vita 1000 / 2000)
+menu_usb() {
+    while true; do
+        print_dashboard_header
+        if [ -z "$(ls -A /sys/class/udc 2>/dev/null)" ]; then
+            echo -e "${C_YELLOW}${C_BOLD}[USB Gadget Modes - Not Available]${C_RESET}"
+            echo " Notice: No USB Device Controller (UDC) detected."
+            echo " PlayStation TV uses its rear USB-A port in Host mode."
+            echo ""
+            echo " 1) Return to Main Menu"
+            echo "================================================================================"
+            printf " Select an option [1]: "
+            read -r _
+            return 0
+        fi
+        echo -e "${C_YELLOW}${C_BOLD}[USB Gadget Modes (vita-usb-gadget)]${C_RESET}"
+        echo " 1) USB Ethernet (CDC NCM)        - Driverless PC network & SSH (172.16.42.1/24)"
+        echo " 2) USB Ethernet (RNDIS)          - Legacy Windows USB network (172.16.42.1/24)"
+        echo " 3) USB Serial Console (ACM)      - Exposes /dev/ttyGS0 -> PC /dev/ttyACM0"
+        echo " 4) Composite (NCM + Serial)      - USB Ethernet and Serial console together"
+        echo " 5) Disable USB Gadget            - Unbind controller and disconnect"
+        echo " 6) View Current USB Gadget Status"
         echo " 7) Return to Main Menu"
         echo "================================================================================"
         printf " Select an option [1-7]: "
@@ -609,37 +690,32 @@ menu_cpu() {
         case "$choice" in
             1)
                 echo ""
-                /usr/bin/vita-cpu max
-                sleep 1
+                /usr/bin/vita-usb-gadget ncm
+                press_enter
                 ;;
             2)
                 echo ""
-                /usr/bin/vita-cpu balanced
-                sleep 1
+                /usr/bin/vita-usb-gadget rndis
+                press_enter
                 ;;
             3)
                 echo ""
-                /usr/bin/vita-cpu powersave
-                sleep 1
+                /usr/bin/vita-usb-gadget serial
+                press_enter
                 ;;
             4)
                 echo ""
-                /usr/bin/vita-cpu ondemand
-                sleep 1
+                /usr/bin/vita-usb-gadget composite
+                press_enter
                 ;;
             5)
                 echo ""
-                echo "Available frequencies: 111, 166, 222, 333, 444 MHz"
-                printf "Enter target frequency (MHz): "
-                read -r target_mhz
-                if [ -n "$target_mhz" ]; then
-                    /usr/bin/vita-cpu set "$target_mhz"
-                fi
-                press_enter
+                /usr/bin/vita-usb-gadget stop
+                sleep 1
                 ;;
             6)
                 echo ""
-                /usr/bin/vita-cpu status
+                /usr/bin/vita-usb-gadget status
                 press_enter
                 ;;
             7|"")
@@ -1004,16 +1080,17 @@ menu_main() {
         echo "  1) Wireless & Networking       (Connect to Wi-Fi, scan, radio toggle, IP)"
         echo "  2) Bluetooth & Peripherals     (Pair keyboards, mice, gamepads, status)"
         echo "  3) Display & Screen Sleep      (Brightness on 2000 LCD, sleep daemon, dim)"
-        echo "  4) CPU & Performance           (444 MHz max, 333 MHz standard, powersave)"
+        echo "  4) CPU & Performance           (500 MHz OC, 444 MHz max, 333 MHz, schedutil)"
         echo "  5) LED Indicator Modes         (PS Button: Heartbeat, Disk, Solid, Off)"
         echo "  6) Storage & Partition Safety  (Read-only ux0 protection, remounts, space)"
         echo "  7) Memory & Compressed Swap    (ZRAM compressed RAM, swapfile allocation)"
         echo "  8) Gamepad & Virtual Keyboard  (Touch keyboard toggle, shortcuts cheat sheet)"
         echo "  9) Desktop & Boot Preferences  (Boot to IceWM toggle, setup wizard, logs)"
-        echo " 10) System Reboot & Shutdown    (Reboot to VitaOS, Power off console)"
-        echo " 11) Exit Control Center"
+        echo " 10) USB Gadget Modes            (NCM/RNDIS Ethernet, ACM Serial on Vita)"
+        echo " 11) System Reboot & Shutdown    (Reboot to VitaOS, Power off console)"
+        echo " 12) Exit Control Center"
         echo "================================================================================"
-        printf " Select a category [1-11]: "
+        printf " Select a category [1-12]: "
         read -r choice
         case "$choice" in
             1) menu_wifi ;;
@@ -1025,8 +1102,9 @@ menu_main() {
             7) menu_memory ;;
             8) menu_input ;;
             9) menu_desktop ;;
-            10) menu_power ;;
-            11|q|Q|exit)
+            10) menu_usb ;;
+            11) menu_power ;;
+            12|q|Q|exit)
                 clear_screen
                 echo "Exited PlayStation Vita Handheld Control Center."
                 break
@@ -1057,7 +1135,8 @@ Commands:
   bluetooth [args...]   Jump to Bluetooth settings or pass args to vita-bluetooth
   webui [args...]       Manage web portal (vita-webui start/stop/status/url)
   display [level]       Adjust brightness (PS Vita 2000 LCD) or toggle display sleep
-  cpu [profile|mhz]     Set CPU profile (max, balanced, powersave, 444, 333)
+  cpu [profile|mhz]     Set CPU profile (overclock, max, balanced, schedutil, powersave)
+  usb [mode]            Manage USB gadget mode (status, ncm, rndis, serial, composite, stop)
   storage [ro|rw]       Toggle storage protection mode on ux0
   led [mode]            Set PS Button LED mode (heartbeat, disk, on, off)
   swap [on|off]         Toggle ZRAM RAM compression
@@ -1146,6 +1225,13 @@ case "$ACTION" in
             /usr/bin/vita-cpu "$@"
         else
             menu_cpu
+        fi
+        ;;
+    usb|gadget)
+        if [ "$#" -gt 0 ]; then
+            /usr/bin/vita-usb-gadget "$@"
+        else
+            menu_usb
         fi
         ;;
     led)
