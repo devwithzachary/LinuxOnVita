@@ -3,6 +3,29 @@
 All notable changes to LinuxOnVita are documented here.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) conventions.
 
+## [v2.1.0] - 2026-12-22
+
+### What's New
+- Added an opt-in 500 MHz CPU overclock mode available from the CPU Power Profiles app, the console control center, and the command line.
+- Added dynamic CPU frequency scaling as an optional power profile that adjusts clock speed automatically under load.
+- Added full motion sensor support on PS Vita handhelds, exposing the built-in gyroscope, accelerometer, and compass for motion controls in games and streaming apps.
+- Added USB Gadget mode on PS Vita handhelds so you can connect to a computer over the Vita USB cable as a wired USB network adapter, USB serial console, or USB mass storage device.
+- Added a USB Gadget desktop app and console control center menu for switching USB modes on handheld consoles.
+- Added expanded wired USB controller and USB audio interface support on PlayStation TV, including Nintendo, PlayStation, and Xbox controllers.
+- Added NetSurf as an additional lightweight browser in the optional Browsers software bundle.
+
+### What's Changed
+- Tuned the Linux kernel for lower latency, smoother desktop responsiveness, better audio and frame pacing, and faster boot times.
+- Raised the system memory bus clock to 222 MHz and improved low-memory handling for smoother multitasking and desktop performance.
+- Expanded built-in kernel capabilities with IPv6 networking, container resource controls, crash log persistence, and overlay and compressed filesystem support.
+- Refreshed the documentation, user guide, and roadmap for v2.1.0.
+- Updated the Vita launcher app and package metadata to v2.1.0.
+
+### What's Fixed
+- Fixed administrator permissions and password handling when creating a user account during first-launch Alpine Linux setup.
+- Fixed desktop joystick cursor movement and right-stick scrolling failing to stay active reliably.
+- Fixed the BadWolf web browser failing to start cleanly on PS Vita.
+
 ## [v2.0.0] - 2026-12-17
 
 ### What's New

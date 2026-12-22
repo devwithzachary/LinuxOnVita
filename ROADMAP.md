@@ -33,8 +33,8 @@ flowchart LR
 | **[v1.7.0]** | Released | **Hardware KMS Display, SGX543 2D GPU & Video Overlay** | `vita-drm` atomic KMS across OLED/LCD/PSTV HDMI, PowerVR SGX543MP4+ PTLA 2D acceleration + BIF MMU, IFTU Plane B YUV420/NV12 scaling overlay, custom `xf86-video-vita` EXA/Xv driver, and `vita-gpu` benchmark suite. |
 | **[v1.8.0]** | Released | **PowerVR SGX543MP4+ Full 3D GPU, OpenGL ES 2.0 & Desktop OpenGL** | Full 4-core SGX543MP4+ 3D pipeline (`VDM`/`MTE`/`TE`/`ISP`/`TSP`/`PDS`/`USSE`/`PBE`/`ZLS`), 56 MB CDRAM + 256 MB BIF MMU DRAM heaps, GPU DVFS, zero-copy X11 `DRI2`/`DRI3`, and userspace `EGL` + `GLES2` + `GLESv1_CM` + `libGL` for Moonlight, emulators, and 3D games. |
 | **[v2.0.0]** | Released | **End-to-End Linux Experience, Material Design 3, Native Audio & Power Management** | Direct Alpine boot (desktop or CLI), step-by-step MD3 first-launch GUI installer, unified Material Design 3 design across VPK/apps, standard Linux Wi-Fi/Bluetooth/audio tools, on-board audio (`WM1803E` + PSTV HDMI), battery fuel gauge, OLED/LCD sleep, PSTV 720p HDMI + USB Host + Ethernet, and 3D GPU stencil/OpenGL polish. |
-| **[v2.1.0]** | Planned | **Kernel Performance, 500 MHz CPU / 222 MHz BUS, 6-Axis IMU & Vita USB Gadget** | Low-latency kernel tuning (`PREEMPT`, `HIGH_RES_TIMERS`, `NO_HZ_IDLE`, MGLRU, `schedutil`, debug cleanup), `222 MHz` System BUS + opt-in `500 MHz` CPU overclock, upstreamed `AndroidOnVita` kernel features (`pstore`, `PSI`, cgroups, IPv6, OverlayFS/FUSE/SquashFS), `SceMotion` IMU (`IIO`/SDL2), and PS Vita 1000/2000 USB gadget mode (`ConfigFS`). |
-| **[v2.2.0]** | Planned | **Toshiba Venezia Multimedia DSP & Hardware H.264 Video Decoding** | Clean-room Linux `v4l2_m2m` stateful H.264 hardware decoder (`/dev/video0`) on the Toshiba Venezia MeP-c5 DSP cluster for zero-CPU 720p60/1080p60 Moonlight streaming, `mpv`, and `ffmpeg`. |
+| **[v2.1.0]** | Released | **Kernel Performance, 500 MHz CPU / 222 MHz BUS, 6-Axis IMU & USB Gadget** | Low-latency kernel tuning (`PREEMPT`, `HIGH_RES_TIMERS`, `NO_HZ_IDLE`, MGLRU, `schedutil`, debug cleanup), `222 MHz` System BUS + opt-in `500 MHz` CPU overclock, upstreamed `AndroidOnVita` kernel features (`pstore`, `PSI`, cgroups, IPv6, OverlayFS/FUSE/SquashFS), `SceMotion` IMU (`IIO`/SDL2), and PS Vita 1000/2000 USB gadget mode (`ConfigFS`). |
+| **[v2.2.0]** | Planned | **Toshiba Venezia Multimedia DSP, H.264 Decode & Community Fixes** | Clean-room Linux `v4l2_m2m` stateful H.264 hardware decoder (`/dev/video0`) on the Toshiba Venezia MeP-c5 DSP cluster for zero-CPU 720p60/1080p60 Moonlight streaming, `mpv`, and `ffmpeg`, plus Wi-Fi persistence, storage/PSVSD clarity, `ur0:` `ext4` container reliability, and Vita 2000 LCD display fixes. |
 | **[v2.3.0]** | Planned | **Official Sony Memory Card (`MSIF`), Dual Cameras & Hardware DMA** | Native mounting of official Sony PS Vita Memory Cards without SD2Vita (`vita-msif`), V4L2 front/rear 60 FPS cameras (`SceCamera`), general-purpose SoC DMA, and OLED color-space control. |
 | **[v2.4.0]** | Planned | **Pocket Sysadmin, Developer Workstation & Turnkey Gaming Hub** | Network diagnostic suite (`vita-nettools`), one-command dev workstation (`vita-dev`), console font/keyboard scaler (`vita-font`), pre-configured GLES2/framebuffer emulators, fantasy consoles, and community `apk` repo. |
 
@@ -44,7 +44,7 @@ flowchart LR
 
 | Hardware Subsystem | Linux Driver / Component | Status |
 | :--- | :--- | :--- |
-| **CPU & DVFS** | 4x ARM Cortex-A9 SMP + `drivers/cpufreq/vita-cpufreq.c` (`111..444 MHz`; `500 MHz` + `222 MHz` BUS planned in `v2.1.0`) | Working |
+| **CPU & DVFS** | 4x ARM Cortex-A9 SMP + `drivers/cpufreq/vita-cpufreq.c` (`111..444 MHz`, opt-in `500 MHz` boost, `222 MHz` BUS, `schedutil`) | **Working (`v2.1.0`)** |
 | **Core SoC Buses** | `spi-vita` (`0xE0A00000`), `i2c-vita` (`0xE0500000` / `0xE0510000`), `gpio-vita`, `reset-vita`, `vita-syscon` | Working |
 | **Display & Video Overlay** | `vita-drm` IFTU Plane A + Plane B (BT.709 YUV420/NV12 CSC + bilinear scale), OLED/LCD DSI, PSTV ADV7533 HDMI | Working |
 | **2D GPU** | PowerVR SGX543MP4+ PTLA 2D blitter + 2-level BIF MMU + `xf86-video-vita` X11 EXA & XVideo | Working |
@@ -58,7 +58,7 @@ flowchart LR
 | **On-Board & HDMI Audio** | Wolfson `WM1803E` (`I2C0`, speakers/headphones/mic) + PSTV `ADV7533` HDMI (`I2C1` + Kermit `SPDIF`) + `DMAC4` + PipeWire | **Working (`v2.0.0`)** |
 | **PSTV USB Host & Ethernet** | `phy-vita-usb` + `EHCI`/`OHCI` rear USB-A Host (HID keyboards, mice, touchscreens, gamepads, storage) + built-in `RTL8152` Ethernet (`eth0`) | **Working (`v2.0.0`)** |
 | **Battery, Charger & Sleep** | Syscon/Abby fuel gauge (`power_supply`), thermal `hwmon`, `softdog` watchdog, and SPI2 OLED/LCD hardware sleep + driver PM callbacks | **Working (`v2.0.0`)** |
-| **6-Axis IMU & Vita USB Gadget** | `SceMotion` gyro/accel/compass (`IIO`/`evdev`) and PS Vita 1000/2000 USB gadget/OTG | Planned (`v2.1.0`) |
+| **6-Axis IMU & Vita USB Gadget** | `SceMotion` gyro/accel/compass (`IIO`/`evdev`) and PS Vita 1000/2000 High-Speed USB 2.0 Gadget (`vita-udc` + `ConfigFS`) | **Working (`v2.1.0`)** |
 | **Venezia H.264 Codec DSP** | Toshiba Venezia MeP-c5 `v4l2_m2m` H.264 stateful hardware video decoder (`/dev/video0`) | Planned (`v2.2.0`) |
 | **MSIF Card & Cameras** | Official Sony Memory Card (`MSIF` `0xE0900000`), front/rear V4L2 CMOS cameras, SoC `DMAC` | Planned (`v2.3.0`) |
 
@@ -235,7 +235,7 @@ To ship `v2.0.0` safely with real hardware feedback at each stage, development i
 
 ---
 
-### [v2.1.0] - Kernel Performance, 500 MHz CPU / 222 MHz BUS, 6-Axis IMU & USB 2.0 Host / Gadget
+### [v2.1.0] - Kernel Performance, 500 MHz CPU / 222 MHz BUS, 6-Axis IMU & USB 2.0 Host / Gadget (Released)
 
 **Priority:** MEDIUM-HIGH
 **Focus Areas:** Shared Linux 6.12 latency and memory tuning, `222 MHz` System BUS and opt-in `500 MHz` CPU overclock, upstreaming `AndroidOnVita` kernel capabilities, handheld gyro aiming and motion controls, PSTV rear USB-A port activation, and Vita USB gadget networking/storage.
@@ -261,7 +261,7 @@ To ship `v2.0.0` safely with real hardware feedback at each stage, development i
 * **USB 2.0 Dual-Role Controller (Host + Gadget):**
   * Bring up the Kermit USB 2.0 EHCI / OTG controller and Syscon VBUS power switching:
     * **PlayStation TV:** Enables the rear **USB-A Host Port** for wired DualShock 3, DualShock 4, DualSense, and Xbox controllers (`CONFIG_HID_NINTENDO`, `CONFIG_JOYSTICK_XPAD`), USB keyboards/mice, USB audio DACs (`CONFIG_SND_USB_AUDIO`), and external flash drives.
-    * **PS Vita 1000 / 2000:** Enables **ConfigFS USB Gadget** (`RNDIS/NCM` USB Ethernet networking over the Vita USB cable, USB mass-storage/MTP export, USB serial console, and `FunctionFS` / `CONFIG_USB_CONFIGFS_F_FS` for Android wired ADB/MTP) plus OTG host cable support.
+    * **PS Vita 1000 / 2000:** Enables **ConfigFS USB Gadget** (`RNDIS/NCM` USB Ethernet networking over the Vita USB cable, USB mass-storage/MTP export, USB serial console, and `FunctionFS` / `CONFIG_USB_CONFIGFS_F_FS` for Android wired ADB/MTP).
 
 ---
 
@@ -282,6 +282,13 @@ To ship `v2.0.0` safely with real hardware feedback at each stage, development i
     * Package a turnkey Moonlight launcher/profile once `vita-venezia-vdec` (`h264_v4l2m2m`) hardware H.264 decoding and native on-board ALSA audio are active, targeting Vita-native `960x544p60` streaming without CPU decode bottlenecks.
     * Include known Alpine Qt6/SDL3 runtime workarounds (`QT_QUICK_BACKEND=software` for QML UI rendering, `SDL_RENDER_DRIVER=opengles2` and `SDL_VIDEO_FORCE_EGL=1` to avoid Alpine `sdl3`/`sdl2-compat` `X11_SyncWindow` crashes) and tuned UDP socket receive buffers (`net.core.rmem_max` / `net.core.rmem_default`) to prevent Wi-Fi IDR keyframe packet loss.
 
+* **Community Issue Fixes, Storage Reliability & Hardware Compatibility:**
+  * **Wi-Fi Credential Persistence & NetworkManager Sync (`#29`):** Fix `vita-wifi` saving `wpa_supplicant.conf` to an unmounted `/mnt/ux0` directory instead of mounted `/mnt/ur0` (require a `/proc/mounts` match instead of `|| [ -d "$m" ]`), and update `vita-alpine-services` `import_wpa_to_nm()` to refresh existing `.nmconnection` PSKs when `wpa_supplicant.conf` changes.
+  * **Storage Detection Clarity for Sony Memory Card & PSVSD (`#30`, `#34`):** Clarify the unmounted `/mnt/ux0` status label in `vita-installer` and the Vita launcher (`app/main.c`) so users know `/mnt/ux0` in Linux requires SD2Vita until Sony Memory Card (`MSIF`) and PSVSD drivers are available.
+  * **PSVSD Support on PS Vita 1000 3G (`#34`):** Investigate and enable the internal 3G Mini-PCIe USB host bus and power rail on Vita 1000 3G models and extend `vita-storage` / `S05vita` to discover and mount USB mass storage (`/dev/sd*`) for PSVSD adapters (pending physical 3G PSVSD hardware verification).
+  * **Internal Storage (`ur0:`) Container Integrity & `ext4` Journaling (`#33`):** Enable `e2fsprogs` (`mkfs.ext4` + `e2fsck -p`) in Buildroot so `alpine.img` uses journaled `ext4` with pre-mount repair instead of unjournaled BusyBox `ext2`, validate container mount/write health at the end of `vita-alpine-install` before writing `boot.conf`, stop `vita-login` from looping silently on container I/O errors in `alpine-chroot` / `alpine-desktop`, and investigate VitaOS `ur0:` TexFAT/exFAT dirty-mount I/O errors.
+  * **PS Vita 2000 (Slim LCD) Top/Bottom Scanline Corruption (`#31`):** Audit baremetal `vita-libbaremetal` LCD/DSI initialization (`display.c`, `dsi.c`, `lcd.c` panel DDB detection and vertical porch / `0xC0` timing registers) on physical Vita 2000 LCD panel revisions (`PCH-2001` / `PCH-2016`).
+
 ---
 
 ### [v2.3.0] - Official Sony Memory Card (`MSIF`), Dual Cameras & Hardware DMA
@@ -295,6 +302,8 @@ To ship `v2.0.0` safely with real hardware feedback at each stage, development i
   * Initialize the front and rear I2C CMOS sensors and parallel/CSI capture DMA into CDRAM, exposing `/dev/video1` and `/dev/video2` (`640x480 @ 60 FPS`) for V4L2 apps, QR scanning, and vision projects.
 * **General-Purpose SoC DMA & OLED Color-Space Controls:**
   * Bring up the Kermit `DMAC` scatter-gather engine to offload SDIO/SPI/audio transfers, and expose Vita 1000 OLED original wide-gamut vs calibrated sRGB color-matrix switching in `vita-drm` and `vita-config`.
+* **Handheld USB Host / OTG Role Switching (Powered Hub / OTG Y-Cable):**
+  * Add an optional runtime role switch on PS Vita 1000 and 2000 Port 2 between USB Gadget mode (`vita-udc`) and USB Host mode (`ehci2`/`ohci2`) for keyboards, mice, gamepads, and flash drives when paired with an externally powered OTG Y-cable or self-powered USB hub (since handhelds do not have a 5V VBUS boost regulator on the bottom port).
 
 ---
 

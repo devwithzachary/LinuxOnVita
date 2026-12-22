@@ -1,0 +1,288 @@
+#!/bin/sh
+# PlayStation Vita USB Gadget (ConfigFS) Helper
+# Manages NCM Ethernet, RNDIS Ethernet, ACM serial, composite, and mass storage
+# gadget modes on PS Vita 1000 and 2000 handhelds via vita-udc.
+
+set -eu
+
+CONFIGFS_MNT="/sys/kernel/config"
+GADGET_NAME="g_vita"
+GADGET_DIR="${CONFIGFS_MNT}/usb_gadget/${GADGET_NAME}"
+DEFAULT_IP="172.16.42.1/24"
+DEV_MAC="02:56:49:54:41:01"
+HOST_MAC="02:56:49:54:41:02"
+
+require_root() {
+    if [ "$(id -u)" -ne 0 ]; then
+        echo "[!] Please run as root (for example: sudo vita-usb-gadget $*)"
+        exit 1
+    fi
+}
+
+mount_configfs() {
+    if [ ! -d "${CONFIGFS_MNT}/usb_gadget" ]; then
+        mount -t configfs none "${CONFIGFS_MNT}" 2>/dev/null || {
+            echo "[!] Failed to mount configfs at ${CONFIGFS_MNT}"
+            exit 1
+        }
+    fi
+}
+
+detect_udc() {
+    udc=""
+    for entry in /sys/class/udc/*; do
+        [ -e "${entry}" ] || continue
+        udc="$(basename "${entry}")"
+        break
+    done
+    if [ -z "${udc}" ]; then
+        echo "[!] No USB Device Controller (UDC) found under /sys/class/udc/."
+        echo "    Note: vita-udc is enabled on PS Vita 1000/2000 only (not PSTV)."
+        exit 1
+    fi
+    printf '%s' "${udc}"
+}
+
+stop_gadget() {
+    if [ -d "${GADGET_DIR}" ]; then
+        if [ -f "${GADGET_DIR}/UDC" ]; then
+            echo "" > "${GADGET_DIR}/UDC" 2>/dev/null || true
+        fi
+        ip link set usb0 down 2>/dev/null || true
+
+        for link in "${GADGET_DIR}"/configs/c.1/*; do
+            [ -L "${link}" ] && rm -f "${link}"
+        done
+
+        [ -d "${GADGET_DIR}/configs/c.1/strings/0x409" ] && rmdir "${GADGET_DIR}/configs/c.1/strings/0x409" 2>/dev/null || true
+        [ -d "${GADGET_DIR}/configs/c.1" ] && rmdir "${GADGET_DIR}/configs/c.1" 2>/dev/null || true
+
+        for fn in "${GADGET_DIR}"/functions/*; do
+            [ -d "${fn}" ] && rmdir "${fn}" 2>/dev/null || true
+        done
+
+        [ -d "${GADGET_DIR}/strings/0x409" ] && rmdir "${GADGET_DIR}/strings/0x409" 2>/dev/null || true
+        rmdir "${GADGET_DIR}" 2>/dev/null || true
+        echo "[OK] USB gadget stopped and removed."
+    else
+        echo "[i] USB gadget is not currently active."
+    fi
+}
+
+init_gadget_base() {
+    product="$1"
+    config_desc="$2"
+    id_product="$3"
+    use_iad="${4:-1}"
+
+    mkdir -p "${GADGET_DIR}"
+    echo "0x1d6b" > "${GADGET_DIR}/idVendor"
+    echo "${id_product}" > "${GADGET_DIR}/idProduct"
+    echo "0x0100" > "${GADGET_DIR}/bcdDevice"
+    echo "0x0200" > "${GADGET_DIR}/bcdUSB"
+    if [ "${use_iad}" = "1" ]; then
+        echo "0xef" > "${GADGET_DIR}/bDeviceClass"
+        echo "0x02" > "${GADGET_DIR}/bDeviceSubClass"
+        echo "0x01" > "${GADGET_DIR}/bDeviceProtocol"
+    fi
+
+    mkdir -p "${GADGET_DIR}/strings/0x409"
+    echo "0123456789" > "${GADGET_DIR}/strings/0x409/serialnumber"
+    echo "LinuxOnVita" > "${GADGET_DIR}/strings/0x409/manufacturer"
+    echo "${product}" > "${GADGET_DIR}/strings/0x409/product"
+
+    mkdir -p "${GADGET_DIR}/configs/c.1/strings/0x409"
+    echo "${config_desc}" > "${GADGET_DIR}/configs/c.1/strings/0x409/configuration"
+    echo "250" > "${GADGET_DIR}/configs/c.1/MaxPower"
+}
+
+bring_up_net() {
+    ip_cidr="$1"
+    i=0
+    while [ ! -d /sys/class/net/usb0 ] && [ "$i" -lt 20 ]; do
+        sleep 0.1 2>/dev/null || sleep 1
+        i=$((i + 1))
+    done
+    if [ -d /sys/class/net/usb0 ]; then
+        ip addr flush dev usb0 2>/dev/null || true
+        ip addr add "${ip_cidr}" dev usb0
+        ip link set usb0 up
+        echo "[OK] usb0 configured with ${ip_cidr}"
+    else
+        echo "[!] usb0 interface did not appear yet; check dmesg."
+    fi
+}
+
+show_status() {
+    echo "=== LinuxOnVita USB Gadget Status ==="
+    udc=""
+    for entry in /sys/class/udc/*; do
+        [ -e "${entry}" ] || continue
+        udc="$(basename "${entry}")"
+        break
+    done
+    if [ -z "${udc}" ]; then
+        echo "UDC:           none (not available on PSTV)"
+        exit 0
+    fi
+
+    state="$(cat "/sys/class/udc/${udc}/state" 2>/dev/null || echo unknown)"
+    speed="$(cat "/sys/class/udc/${udc}/current_speed" 2>/dev/null || echo unknown)"
+    echo "UDC:           ${udc}"
+    echo "State:         ${state}"
+    echo "Current speed: ${speed}"
+
+    if [ -d "${GADGET_DIR}" ]; then
+        bound="$(cat "${GADGET_DIR}/UDC" 2>/dev/null || echo "")"
+        echo "Gadget:        ${GADGET_NAME} (bound=${bound:-none})"
+        fns=""
+        for fn in "${GADGET_DIR}"/functions/*; do
+            [ -d "${fn}" ] || continue
+            fns="${fns} $(basename "${fn}")"
+        done
+        echo "Functions:    ${fns:- none}"
+    else
+        echo "Gadget:        inactive"
+    fi
+
+    if [ -d /sys/class/net/usb0 ]; then
+        echo "usb0:          present"
+        ip -4 addr show dev usb0 2>/dev/null | sed 's/^/  /' || true
+    else
+        echo "usb0:          not present"
+    fi
+
+    if [ -e /dev/ttyGS0 ]; then
+        echo "ttyGS0:        available"
+    else
+        echo "ttyGS0:        not present"
+    fi
+}
+
+usage() {
+    cat << 'EOF'
+PlayStation Vita USB Gadget Helper (vita-usb-gadget)
+
+Usage:
+  vita-usb-gadget status
+  vita-usb-gadget ncm [ip/cidr]               (alias: eth, default: 172.16.42.1/24)
+  vita-usb-gadget rndis [ip/cidr]             (legacy Windows USB Ethernet)
+  vita-usb-gadget serial                      (alias: acm, exposes /dev/ttyGS0)
+  vita-usb-gadget composite [ip/cidr]         (alias: ncm+serial)
+  vita-usb-gadget mass-storage <path> [ro]    (expose image or block device)
+  vita-usb-gadget gui                         (open desktop USB Gadget GUI)
+  vita-usb-gadget stop
+EOF
+}
+
+cmd="${1:-status}"
+case "${cmd}" in
+    status)
+        show_status
+        ;;
+    ncm|eth)
+        require_root "$@"
+        mount_configfs
+        udc="$(detect_udc)"
+        ip_cidr="${2:-${DEFAULT_IP}}"
+        stop_gadget >/dev/null 2>&1 || true
+        init_gadget_base "PlayStation Vita USB Ethernet" "CDC NCM" "0x0104"
+        mkdir -p "${GADGET_DIR}/functions/ncm.usb0"
+        echo "${DEV_MAC}" > "${GADGET_DIR}/functions/ncm.usb0/dev_addr"
+        echo "${HOST_MAC}" > "${GADGET_DIR}/functions/ncm.usb0/host_addr"
+        ln -s "${GADGET_DIR}/functions/ncm.usb0" "${GADGET_DIR}/configs/c.1/"
+        echo "${udc}" > "${GADGET_DIR}/UDC"
+        bring_up_net "${ip_cidr}"
+        echo "Host setup example (Linux PC):"
+        echo "  sudo ip addr add 172.16.42.2/24 dev <usb-iface>"
+        echo "  ssh alpine@${ip_cidr%/*}"
+        ;;
+    rndis)
+        require_root "$@"
+        mount_configfs
+        udc="$(detect_udc)"
+        ip_cidr="${2:-${DEFAULT_IP}}"
+        stop_gadget >/dev/null 2>&1 || true
+        init_gadget_base "PlayStation Vita RNDIS Ethernet" "RNDIS" "0x0104"
+        mkdir -p "${GADGET_DIR}/functions/rndis.usb0"
+        echo "${DEV_MAC}" > "${GADGET_DIR}/functions/rndis.usb0/dev_addr"
+        echo "${HOST_MAC}" > "${GADGET_DIR}/functions/rndis.usb0/host_addr"
+        ln -s "${GADGET_DIR}/functions/rndis.usb0" "${GADGET_DIR}/configs/c.1/"
+        echo "${udc}" > "${GADGET_DIR}/UDC"
+        bring_up_net "${ip_cidr}"
+        ;;
+    serial|acm)
+        require_root "$@"
+        mount_configfs
+        udc="$(detect_udc)"
+        stop_gadget >/dev/null 2>&1 || true
+        init_gadget_base "PlayStation Vita USB Serial" "CDC ACM" "0x0104"
+        mkdir -p "${GADGET_DIR}/functions/acm.usb0"
+        ln -s "${GADGET_DIR}/functions/acm.usb0" "${GADGET_DIR}/configs/c.1/"
+        echo "${udc}" > "${GADGET_DIR}/UDC"
+        echo "[OK] USB ACM serial gadget bound to ${udc} (/dev/ttyGS0)."
+        ;;
+    composite|ncm+serial)
+        require_root "$@"
+        mount_configfs
+        udc="$(detect_udc)"
+        ip_cidr="${2:-${DEFAULT_IP}}"
+        stop_gadget >/dev/null 2>&1 || true
+        init_gadget_base "PlayStation Vita USB Composite" "CDC NCM + ACM" "0x0104"
+        mkdir -p "${GADGET_DIR}/functions/ncm.usb0"
+        echo "${DEV_MAC}" > "${GADGET_DIR}/functions/ncm.usb0/dev_addr"
+        echo "${HOST_MAC}" > "${GADGET_DIR}/functions/ncm.usb0/host_addr"
+        mkdir -p "${GADGET_DIR}/functions/acm.usb0"
+        ln -s "${GADGET_DIR}/functions/ncm.usb0" "${GADGET_DIR}/configs/c.1/"
+        ln -s "${GADGET_DIR}/functions/acm.usb0" "${GADGET_DIR}/configs/c.1/"
+        echo "${udc}" > "${GADGET_DIR}/UDC"
+        bring_up_net "${ip_cidr}"
+        echo "[OK] USB ACM serial available on /dev/ttyGS0."
+        ;;
+    mass-storage)
+        require_root "$@"
+        backing="${2:-}"
+        mode="${3:-rw}"
+        if [ -z "${backing}" ] || [ ! -e "${backing}" ]; then
+            echo "[!] Usage: sudo vita-usb-gadget mass-storage <image-or-device> [ro]"
+            exit 1
+        fi
+        mount_configfs
+        udc="$(detect_udc)"
+        stop_gadget >/dev/null 2>&1 || true
+        init_gadget_base "PlayStation Vita Mass Storage" "Mass Storage" "0x0104" "0"
+        mkdir -p "${GADGET_DIR}/functions/mass_storage.usb0"
+        echo 1 > "${GADGET_DIR}/functions/mass_storage.usb0/stall"
+        echo 0 > "${GADGET_DIR}/functions/mass_storage.usb0/lun.0/removable"
+        if [ "${mode}" = "ro" ]; then
+            echo 1 > "${GADGET_DIR}/functions/mass_storage.usb0/lun.0/ro"
+        else
+            echo 0 > "${GADGET_DIR}/functions/mass_storage.usb0/lun.0/ro"
+        fi
+        echo "${backing}" > "${GADGET_DIR}/functions/mass_storage.usb0/lun.0/file"
+        ln -s "${GADGET_DIR}/functions/mass_storage.usb0" "${GADGET_DIR}/configs/c.1/"
+        echo "${udc}" > "${GADGET_DIR}/UDC"
+        echo "[OK] Exposing ${backing} (${mode}) on ${udc}."
+        ;;
+    stop)
+        require_root "$@"
+        mount_configfs
+        stop_gadget
+        ;;
+    gui)
+        if [ -n "${DISPLAY:-}" ] && [ -x /usr/bin/vita-usb-gui ]; then
+            exec /usr/bin/vita-usb-gui
+        else
+            echo "[!] Graphical USB Gadget manager requires an active X11 desktop session."
+            exit 1
+        fi
+        ;;
+    help|-h|--help)
+        usage
+        ;;
+    *)
+        echo "[!] Unknown command: '${cmd}'"
+        usage
+        exit 1
+        ;;
+esac

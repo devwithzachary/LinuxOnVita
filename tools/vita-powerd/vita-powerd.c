@@ -238,6 +238,7 @@ static void enter_low_power_sleep(void) {
     write_sysfs_str("/sys/bus/platform/devices/e0400000.audio/standby", "1");
     write_sysfs_str("/sys/bus/platform/devices/e0420000.audio/standby", "1");
     write_sysfs_str("/sys/bus/platform/devices/vita-syscon-buttons/sleep_mode", "1");
+    write_sysfs_str("/sys/bus/platform/devices/vita-syscon-ts/sleep_mode", "1");
     set_led_state(0);
     int res = system("chroot /mnt/alpine iw dev wlan0 set power_save on >/dev/null 2>&1 || true");
     (void)res;
@@ -247,6 +248,7 @@ static void exit_low_power_sleep(void) {
     char freq_buf[32];
     int target_freq = (g_saved_cpu_max_freq >= 111000) ? g_saved_cpu_max_freq : 444000;
 
+    write_sysfs_str("/sys/bus/platform/devices/vita-syscon-ts/sleep_mode", "0");
     write_sysfs_str("/sys/bus/platform/devices/vita-syscon-buttons/sleep_mode", "0");
     snprintf(freq_buf, sizeof(freq_buf), "%d", target_freq);
     write_sysfs_str("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq", freq_buf);
@@ -535,6 +537,11 @@ static void scan_input_devices(void) {
         memset(name, 0, sizeof(name));
         if (ioctl(fd, EVIOCGNAME(sizeof(name)), name) < 0) {
             snprintf(name, sizeof(name), "event%d", i);
+        }
+
+        if (strstr(name, "Motion Sensors") != NULL) {
+            close(fd);
+            continue;
         }
 
         g_devs[g_num_devs].fd = fd;

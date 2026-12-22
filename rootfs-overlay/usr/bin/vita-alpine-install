@@ -85,6 +85,12 @@ while [ $# -gt 0 ]; do
 done
 
 [ -z "$HOST_NAME" ] && HOST_NAME="vita"
+case "$USER_NAME" in
+    *[!a-z0-9_-]*|-*)
+        echo "Error: Invalid Alpine username." >&2
+        exit 1
+        ;;
+esac
 
 mkdir -p /var/run
 OWN_INHIBIT=0
@@ -295,11 +301,15 @@ export SDL_VIDEO_EGL_DRIVER=/usr/local/lib/libEGL.so.1
 EOF
 
 emit_progress 43 gpu "Linking Vita hardware control tools..."
-for tool in vita-cpu vita-brightness vita-reboot vita-power vita-gpu vita-drm-test vita-storage vita-swap vita-led; do
+mkdir -p "${MOUNT_POINT}/usr/bin"
+for tool in vita-cpu vita-hw-probe vita-motion-test vita-usb-gadget vita-brightness vita-reboot vita-gpu vita-drm-test vita-storage vita-swap vita-led; do
+    rm -f "${MOUNT_POINT}/usr/local/bin/${tool}" 2>/dev/null || true
     if [ -x "/usr/bin/${tool}" ]; then
-        cp -f "/usr/bin/${tool}" "${MOUNT_POINT}/usr/local/bin/${tool}" 2>/dev/null || true
+        cp -f "/usr/bin/${tool}" "${MOUNT_POINT}/usr/bin/${tool}" 2>/dev/null && chmod 0755 "${MOUNT_POINT}/usr/bin/${tool}" 2>/dev/null || true
     fi
 done
+rm -f "${MOUNT_POINT}/usr/local/bin/vita-power" 2>/dev/null || true
+ln -sf vita-cpu "${MOUNT_POINT}/usr/bin/vita-power" 2>/dev/null || true
 
 mkdir -p "${MOUNT_POINT}/etc/udev/rules.d"
 cat << 'EOF' > "${MOUNT_POINT}/etc/udev/rules.d/90-vita-devices.rules"
@@ -309,19 +319,31 @@ SUBSYSTEM=="drm", MODE="0666"
 EOF
 chmod 644 "${MOUNT_POINT}/etc/udev/rules.d/90-vita-devices.rules"
 
+NEW_USER=0
+PASSWORD_SET=0
 if [ -n "${USER_NAME}" ] && [ "${USER_NAME}" != "root" ]; then
     emit_progress 48 account "Creating user '${USER_NAME}' and hardware groups..."
     for grp in wheel video input audio render netdev plugdev dialout; do
         grep -q "^${grp}:" "${MOUNT_POINT}/etc/group" 2>/dev/null || chroot "${MOUNT_POINT}" addgroup "${grp}" >/dev/null 2>&1 || true
     done
     if ! grep -q "^${USER_NAME}:" "${MOUNT_POINT}/etc/passwd" 2>/dev/null; then
-        chroot "${MOUNT_POINT}" adduser -D -s /bin/sh "${USER_NAME}" >/dev/null 2>&1 || true
+        chroot "${MOUNT_POINT}" adduser -D -s /bin/sh "${USER_NAME}" >/dev/null
+        NEW_USER=1
     fi
     for grp in wheel video input audio render netdev plugdev dialout; do
         chroot "${MOUNT_POINT}" adduser "${USER_NAME}" "${grp}" >/dev/null 2>&1 || true
     done
     if [ -n "${USER_PASS}" ]; then
-        printf '%s:%s\n' "${USER_NAME}" "${USER_PASS}" | chroot "${MOUNT_POINT}" chpasswd 2>/dev/null || true
+        printf '%s:%s\n' "${USER_NAME}" "${USER_PASS}" | chroot "${MOUNT_POINT}" chpasswd
+        PASSWORD_SET=1
+    fi
+    if [ "$PASSWORD_SET" = 1 ] || [ "$ENABLE_SUDO" != 1 ]; then
+        # Remove only the installer-managed exception for this account.
+        managed_rule="$MOUNT_POINT/etc/sudoers.d/zzz-vita-passwordless-$USER_NAME"
+        if [ -f "$managed_rule" ] && [ ! -L "$managed_rule" ] &&
+           [ "$(cat "$managed_rule")" = "$USER_NAME ALL=(ALL:ALL) NOPASSWD: ALL" ]; then
+            rm -f "$managed_rule"
+        fi
     fi
     mkdir -p "${MOUNT_POINT}/home/${USER_NAME}"
     chroot "${MOUNT_POINT}" chown -R "${USER_NAME}:${USER_NAME}" "/home/${USER_NAME}" 2>/dev/null || true
@@ -329,8 +351,10 @@ if [ -n "${USER_NAME}" ] && [ "${USER_NAME}" != "root" ]; then
     if [ "${ENABLE_SUDO}" = "1" ]; then
         emit_progress 52 account "Configuring sudoers access for '${USER_NAME}'..."
         mkdir -p "${MOUNT_POINT}/etc/sudoers.d"
-        printf '%%wheel ALL=(ALL:ALL) ALL\n' > "${MOUNT_POINT}/etc/sudoers.d/wheel"
-        chmod 0440 "${MOUNT_POINT}/etc/sudoers.d/wheel"
+        if [ ! -e "${MOUNT_POINT}/etc/sudoers.d/wheel" ]; then
+            printf '%%wheel ALL=(ALL:ALL) ALL\n' > "${MOUNT_POINT}/etc/sudoers.d/wheel"
+            chmod 0440 "${MOUNT_POINT}/etc/sudoers.d/wheel"
+        fi
     fi
 fi
 
@@ -344,7 +368,7 @@ if [ $ONLINE -eq 1 ]; then
     emit_progress 60 packages "Updating Alpine apk package index..."
     chroot "${MOUNT_POINT}" apk update || true
 
-    BASE_PKGS="bash sudo nano curl htop openssh dbus wpa_supplicant networkmanager networkmanager-wifi networkmanager-tui networkmanager-cli bluez alsa-utils lm-sensors"
+    BASE_PKGS="bash sudo busybox-suid nano curl htop openssh dbus wpa_supplicant networkmanager networkmanager-wifi networkmanager-tui networkmanager-cli bluez alsa-utils lm-sensors"
     DESKTOP_PKGS="xinit xorg-server xf86-video-fbdev xf86-input-evdev xf86-input-libinput eudev dbus-x11 xfwm4 xfce4-panel xfdesktop xfce4-session xfce4-settings xfce4-whiskermenu-plugin xfce4-terminal thunar xfce4-taskmanager mousepad ristretto matchbox-keyboard xprop xdotool font-noto font-dejavu papirus-icon-theme adwaita-icon-theme hicolor-icon-theme shared-mime-info librsvg gdk-pixbuf gtk-update-icon-cache network-manager-applet gnome-keyring bluez blueman pipewire pipewire-tools pipewire-pulse pipewire-alsa pipewire-spa-bluez wireplumber pavucontrol xfce4-pulseaudio-plugin xfce4-battery-plugin xfce4-notifyd xvinfo unzip"
 
     ALL_PKGS="${BASE_PKGS}"
@@ -360,7 +384,7 @@ if [ $ONLINE -eq 1 ]; then
                 case "$b" in
                     games)     PKGS="quakespasm@testing supertux luanti mesa-demos sdl2" ;;
                     emulators) PKGS="retroarch dosbox-staging" ;;
-                    browsers)  PKGS="badwolf dillo" ;;
+                    browsers)  PKGS="badwolf dillo netsurf setpriv" ;;
                     ide)       PKGS="geany git gcc g++ make cmake python3 musl-dev" ;;
                     creative)  PKGS="gimp mpv ffmpeg" ;;
                     remote)    PKGS="remmina htop btop fastfetch ncdu" ;;
@@ -417,8 +441,28 @@ if [ $ONLINE -eq 1 ]; then
     fi
     [ -x "${MOUNT_POINT}/usr/bin/bwrap" ] && chmod 0755 "${MOUNT_POINT}/usr/bin/bwrap" 2>/dev/null || true
     if [ "${ENABLE_SUDO}" = "1" ] && [ -f "${MOUNT_POINT}/etc/sudoers" ]; then
-        if ! grep -q '#includedir /etc/sudoers.d' "${MOUNT_POINT}/etc/sudoers" 2>/dev/null; then
-            printf '\n#includedir /etc/sudoers.d\n' >> "${MOUNT_POINT}/etc/sudoers"
+        if ! grep -Eq '^[[:space:]]*[@#]includedir[[:space:]]+/etc/sudoers[.]d([[:space:]]|$)' "${MOUNT_POINT}/etc/sudoers"; then
+            printf '\n@includedir /etc/sudoers.d\n' >> "${MOUNT_POINT}/etc/sudoers"
+        fi
+        if [ "$NEW_USER" = 1 ] && [ -z "$USER_PASS" ]; then
+            # A newly created account without a password cannot authenticate to sudo.
+            # Scope the exception to the account selected during setup.
+            sudoers_dir="$MOUNT_POINT/etc/sudoers.d"
+            rule="zzz-vita-passwordless-$USER_NAME"
+            if [ ! -e "$sudoers_dir/$rule" ] && [ ! -L "$sudoers_dir/$rule" ]; then
+                temp_rule=$(mktemp "$sudoers_dir/.vita-sudo.XXXXXX")
+                printf '%s ALL=(ALL:ALL) NOPASSWD: ALL\n' "$USER_NAME" > "$temp_rule"
+                chmod 0440 "$temp_rule"
+                if ! chroot "$MOUNT_POINT" /usr/sbin/visudo -cf "/etc/sudoers.d/${temp_rule##*/}"; then
+                    rm -f "$temp_rule"
+                    exit 1
+                fi
+                mv "$temp_rule" "$sudoers_dir/$rule"
+                if ! chroot "$MOUNT_POINT" /usr/sbin/visudo -c; then
+                    rm -f "$sudoers_dir/$rule"
+                    exit 1
+                fi
+            fi
         fi
     fi
 

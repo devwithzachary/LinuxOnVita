@@ -51,6 +51,8 @@ RUN git clone https://github.com/vitasdk/vdpm /tmp/vdpm && \
 # Set environment PATH
 ENV PATH="${TOOLCHAIN_DIR}/bin:${VITASDK}/bin:${PATH}"
 
+RUN apt-get update && apt-get install -y --no-install-recommends lz4 && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /build
 
 CMD ["/bin/bash"]

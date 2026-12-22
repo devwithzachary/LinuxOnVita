@@ -13,11 +13,12 @@ done
 usage() {
     echo "Usage: vita-extras {list|install <bundle>|remove <bundle>}"
     echo ""
-    echo "Optional local bundles:"
+    echo "Optional bundles:"
     echo "  webui     Web Management Portal (vita-webui, vita-webui-server on :8080)"
     echo "  gputools  GPU Benchmark & Diagnostics (vita-gpu-gui, vita-drm-test, vita-gl-test)"
     echo "  vpn       Virtual Network Tunnel helper (vita-tun)"
     echo "  quake     Quake 1 (QuakeSpasm + LibreQuake 3D campaign)"
+    echo "  dissent   GTK4 Discord client (downloads from Alpine)"
 }
 
 is_installed() {
@@ -26,11 +27,16 @@ is_installed() {
         gputools) [ -x /usr/bin/vita-drm-test ] && [ -x /usr/local/bin/vita-gl-test ] && [ -x /usr/bin/vita-gpu-gui ] ;;
         vpn)      [ -x /usr/bin/vita-tun ] ;;
         quake)    [ -x /usr/bin/quakespasm ] && [ -s /usr/share/games/quake/id1/pak0.pak ] ;;
+        dissent)  apk info -e dissent >/dev/null 2>&1 ;;
         *)        return 1 ;;
     esac
 }
 
 install_bundle() {
+    if [ "$1" = dissent ]; then
+        apk add --no-cache dissent
+        return
+    fi
     if [ -z "$EXTRAS_SRC" ]; then
         echo "Error: Extras payload directory not found (/usr/share/linuxonvita/extras)." >&2
         exit 1
@@ -111,6 +117,9 @@ EOF
 
 remove_bundle() {
     case "$1" in
+        dissent)
+            apk del dissent
+            ;;
         webui)
             killall vita-webui-server 2>/dev/null || true
             rm -f /usr/bin/vita-webui-server /usr/bin/vita-webui
@@ -141,7 +150,7 @@ remove_bundle() {
 case "${1:-list}" in
     list)
         echo "LinuxOnVita Optional Bundles:"
-        for b in webui gputools vpn quake; do
+        for b in webui gputools vpn quake dissent; do
             if is_installed "$b"; then
                 printf "  %-10s [installed]\n" "$b"
             else

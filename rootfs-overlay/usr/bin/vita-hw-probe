@@ -1,0 +1,78 @@
+#!/bin/sh
+# LinuxOnVita Read-Only Hardware Silicon, Clock & Kernel Tuning Probe
+
+OUT_TMP="/tmp/vita-hw-probe.txt"
+OUT_UX0="/mnt/ux0/linux/hw-probe.txt"
+
+collect_report() {
+    echo "========================================================"
+    echo " LinuxOnVita Read-Only Hardware & Kernel Tuning Probe"
+    echo " Date: $(date 2>/dev/null || echo 'N/A')"
+    echo "========================================================"
+    echo ""
+    echo "--- Kernel & Boot Args ---"
+    uname -a 2>/dev/null || true
+    cat /proc/cmdline 2>/dev/null || true
+    echo ""
+
+    if [ -r /proc/vita_hw_probe ]; then
+        cat /proc/vita_hw_probe
+    else
+        echo "[WARN] /proc/vita_hw_probe is not available."
+    fi
+    echo ""
+
+    echo "--- Clock, Idle & CPUFreq ---"
+    echo "clocksource:       $(cat /sys/devices/system/clocksource/clocksource0/current_clocksource 2>/dev/null || echo 'N/A')"
+    echo "cpuidle governor:  $(cat /sys/devices/system/cpu/cpuidle/current_governor 2>/dev/null || echo 'N/A')"
+    echo "cpufreq governor:  $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo 'N/A')"
+    echo "cpufreq avail gov: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_governors 2>/dev/null || echo 'N/A')"
+    echo "cpufreq cur kHz:   $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null || echo 'N/A')"
+    echo "cpufreq avail kHz: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_frequencies 2>/dev/null || echo 'N/A')"
+    echo ""
+
+    echo "--- Memory, MGLRU, ZRAM, PSI & Cgroups ---"
+    echo "lru_gen enabled:   $(cat /sys/kernel/mm/lru_gen/enabled 2>/dev/null || echo 'N/A')"
+    echo "zram algorithm:    $(cat /sys/block/zram0/comp_algorithm 2>/dev/null || echo 'N/A')"
+    echo "zram mm_stat:      $(cat /sys/block/zram0/mm_stat 2>/dev/null || echo 'N/A')"
+    for p in cpu memory io; do
+        if [ -r "/proc/pressure/${p}" ]; then
+            echo "psi ${p}: $(tr '\n' ' ' < "/proc/pressure/${p}")"
+        fi
+    done
+    if [ -r /proc/cgroups ]; then
+        echo "cgroups:"
+        cat /proc/cgroups
+    fi
+    echo ""
+
+    echo "--- Network Qdisc & TCP Congestion Control ---"
+    echo "default_qdisc:     $(cat /proc/sys/net/core/default_qdisc 2>/dev/null || echo 'N/A')"
+    echo "tcp_avail_cc:      $(cat /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null || echo 'N/A')"
+    echo "tcp_cur_cc:        $(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || echo 'N/A')"
+    echo ""
+
+    echo "--- Storage (MMC IOS) ---"
+    for ios in /sys/kernel/debug/mmc*/ios; do
+        if [ -r "$ios" ]; then
+            echo "[$ios]"
+            cat "$ios" 2>/dev/null || true
+        fi
+    done
+    echo ""
+
+    echo "--- Kernel Log Audit (tail) ---"
+    dmesg 2>/dev/null | grep -E "vita-hw-probe|L2C|SDIF|mmc[0-9]|mwifiex|btmrvl|vita-cpufreq" | tail -n 80 || true
+    echo ""
+}
+
+collect_report > "$OUT_TMP"
+cat "$OUT_TMP"
+
+if [ -d /mnt/ux0/linux ] && ( : >> "$OUT_UX0" ) >/dev/null 2>&1; then
+    cp "$OUT_TMP" "$OUT_UX0" 2>/dev/null || true
+    sync
+    echo "[OK] Saved report to $OUT_UX0 (and $OUT_TMP)"
+else
+    echo "[OK] Saved report to $OUT_TMP"
+fi

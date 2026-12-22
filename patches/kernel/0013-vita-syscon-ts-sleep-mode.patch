@@ -1,0 +1,278 @@
+diff --git a/drivers/gpio/gpio-vita.c b/drivers/gpio/gpio-vita.c
+--- a/drivers/gpio/gpio-vita.c
++++ b/drivers/gpio/gpio-vita.c
+@@ -114,6 +114,7 @@ static int vita_gpio_irq_set_type(struct irq_data *d, unsigned int type)
+ 	val &= ~(3 << shift);
+ 	val |= mode << shift;
+ 	iowrite32(val, vgpio->regs + reg);
++	iowrite32(BIT(d->hwirq), vgpio->regs + VITA_GPIO_INT_STATUS_GATE0);
+ 
+ 	raw_spin_unlock_irqrestore(&chip->bgpio_lock, flags);
+ 
+@@ -137,8 +138,9 @@ static void vita_gpio_irq_handler(struct irq_desc *desc)
+ 	chained_irq_enter(irqchip, desc);
+ 
+ 	for_each_set_bit(hwirq, &valid, chip->ngpio) {
+-		generic_handle_irq(irq_find_mapping(chip->irq.domain, hwirq));
+ 		iowrite32(BIT(hwirq), vgpio->regs + VITA_GPIO_INT_STATUS_GATE0);
++		ioread32(vgpio->regs + VITA_GPIO_INT_STATUS_GATE0);
++		generic_handle_irq(irq_find_mapping(chip->irq.domain, hwirq));
+ 	}
+ 
+ 	chained_irq_exit(irqchip, desc);
+diff --git a/drivers/input/joystick/vita-buttons.c b/drivers/input/joystick/vita-buttons.c
+--- a/drivers/input/joystick/vita-buttons.c
++++ b/drivers/input/joystick/vita-buttons.c
+@@ -80,8 +80,10 @@ static void vita_syscon_buttons_poll(struct input_dev *input)
+ 
+ 	// Packet 0x101 is 10 bytes long
+ 	// Packet 0x104 is 14 bytes long, includes arrows pressure
++	memset(data, 0xFF, sizeof(data));
+ 	ret = pad->syscon->command_read(pad->syscon, 0x101, data, sizeof(data));
+-	if (ret < 0)
++	if (ret < 0 || data[SYSCON_RX_RESULT] != 0x00 ||
++	    data[SYSCON_RX_LENGTH] < 10)
+ 		return;
+ 
+ 	buttons = (data[4] | (data[5] << 8) | (data[6] << 16) |
+diff --git a/drivers/input/touchscreen/vita-syscon-ts.c b/drivers/input/touchscreen/vita-syscon-ts.c
+--- a/drivers/input/touchscreen/vita-syscon-ts.c
++++ b/drivers/input/touchscreen/vita-syscon-ts.c
+@@ -2,6 +2,7 @@
+ // Copyright (C) 2021 Sergi Granell
+ 
+ #include <linux/bitops.h>
++#include <linux/delay.h>
+ #include <linux/input.h>
+ #include <linux/input/mt.h>
+ #include <linux/io.h>
+@@ -11,6 +12,7 @@
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/regmap.h>
++#include <linux/sysfs.h>
+ #include <linux/input/touchscreen.h>
+ 
+ #define TOUCH_PORT_FRONT (1 << 0)
+@@ -66,6 +68,7 @@ struct vita_syscon_ts {
+ 	struct device *dev;
+ 	struct vita_vendor_data vendor;
+ 	struct touchscreen_properties prop;
++	bool sleep_mode;
+ };
+ 
+ struct touch_finger {
+@@ -361,6 +364,9 @@ static inline bool touch_parse_finger(struct touch_finger *finger, const u8 *dat
+ 	finger->x = data[1] | (((u16)data[2] & 7) << 8);
+ 	finger->y = data[3] | (((u16)data[4] & 7) << 8);
+ 
++	if (finger->x > 1920 || finger->y > 1080)
++		return false;
++
+ 	return true;
+ }
+ 
+@@ -372,21 +378,38 @@ static int touch_read(struct vita_syscon_ts *ts, int port_mask, struct touch_rep
+ 	struct touch_finger *finger;
+ 	int offset;
+ 	u8 cmd_lo;
+-	int i, ret;
++	int i, ret, data_len;
+ 
+ 	if ((port_mask & 3) == 3)
+ 		cmd_lo = 0;
+ 	else
+ 		cmd_lo = port_mask & 3;
+ 
++	memset(buffer, 0xFF, sizeof(buffer));
++
+ 	ret = syscon->command_read(syscon, 0x300 + cmd_lo, buffer, sizeof(buffer));
+ 	if (ret < 0)
+ 		return ret;
+ 
++	if (buffer[SYSCON_RX_RESULT] != 0x00) {
++		dev_warn_ratelimited(ts->dev,
++				     "touch_read bad status: res=0x%02x len=0x%02x\n",
++				     buffer[SYSCON_RX_RESULT],
++				     buffer[SYSCON_RX_LENGTH]);
++		return -EIO;
++	}
++
++	data_len = (buffer[SYSCON_RX_LENGTH] >= 2) ?
++		   (buffer[SYSCON_RX_LENGTH] - 2) : 0;
++	if (data_len > TOUCH_REPORT_DATA_SIZE)
++		data_len = TOUCH_REPORT_DATA_SIZE;
++
+ 	report->num_front = 0;
+ 	if (port_mask & TOUCH_PORT_FRONT) {
+ 		offset = 0;
+ 		for (i = 0; i < TOUCH_MAX_REPORT_FRONT; i++) {
++			if (offset + 6 > data_len)
++				break;
+ 			finger = &report->front[report->num_front];
+ 
+ 			if (touch_parse_finger(finger, &raw_data[offset]))
+@@ -400,6 +423,8 @@ static int touch_read(struct vita_syscon_ts *ts, int port_mask, struct touch_rep
+ 	if (port_mask & TOUCH_PORT_BACK) {
+ 		offset = TOUCH_REPORT_PORT_ENTRIES * 6;
+ 		for (i = 0; i < TOUCH_MAX_REPORT_BACK; i++) {
++			if (offset + 6 > data_len)
++				break;
+ 			finger = &report->back[report->num_back];
+ 
+ 			if (touch_parse_finger(finger, &raw_data[offset]))
+@@ -412,12 +437,58 @@ static int touch_read(struct vita_syscon_ts *ts, int port_mask, struct touch_rep
+ 	return 0;
+ }
+ 
++static ssize_t sleep_mode_show(struct device *dev,
++			       struct device_attribute *attr, char *buf)
++{
++	struct vita_syscon_ts *ts = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%d\n", ts && ts->sleep_mode ? 1 : 0);
++}
++
++static ssize_t sleep_mode_store(struct device *dev,
++				struct device_attribute *attr,
++				const char *buf, size_t count)
++{
++	struct vita_syscon_ts *ts = dev_get_drvdata(dev);
++	unsigned int val;
++	int ret;
++
++	if (!ts || !ts->input)
++		return -ENODEV;
++
++	ret = kstrtouint(buf, 0, &val);
++	if (ret)
++		return ret;
++
++	ts->sleep_mode = !!val;
++	if (ts->sleep_mode) {
++		input_mt_sync_frame(ts->input);
++		input_sync(ts->input);
++		input_set_poll_interval(ts->input, 500);
++	} else {
++		input_set_poll_interval(ts->input, 16);
++	}
++
++	return count;
++}
++
++static DEVICE_ATTR_RW(sleep_mode);
++
++static struct attribute *vita_ts_attrs[] = {
++	&dev_attr_sleep_mode.attr,
++	NULL,
++};
++ATTRIBUTE_GROUPS(vita_ts);
++
+ static void vita_syscon_ts_poll(struct input_dev *input_dev)
+ {
+ 	struct vita_syscon_ts *ts = input_get_drvdata(input_dev);
+ 	struct touch_report touch;
+ 	int i, ret;
+ 
++	if (ts->sleep_mode)
++		return;
++
+ 	ret = touch_read(ts, TOUCH_PORT_FRONT, &touch);
+ 	if (ret < 0)
+ 		return;
+@@ -441,7 +512,11 @@ static int vita_syscon_ts_open(struct input_dev *input)
+ 	//pr_info("vita_syscon_ts_open\n");
+ 
+ 	syscon_ctrl_device_reset(ts->syscon, 0xC, 1);
+-	mdelay(100);
++	msleep(100);
++	if (ts->syscon->baryon_version > 0x90002)
++		syscon_touch_set_sampling_cycle(ts->syscon, 0, 0);
++	touch_configure(ts, TOUCH_PORT_FRONT, TOUCH_MAX_REPORT_FRONT, 0);
++	touch_set_sampling_cycle(ts, TOUCH_PORT_FRONT, 0xFF, 0);
+ 
+ 	return 0;
+ }
+@@ -472,6 +547,7 @@ static int vita_syscon_ts_probe(struct platform_device *pdev)
+ 
+ 	ts->syscon = syscon;
+ 	ts->dev = dev;
++	platform_set_drvdata(pdev, ts);
+ 
+ 	input_dev = devm_input_allocate_device(dev);
+ 	if (!input_dev)
+@@ -524,6 +599,10 @@ static int vita_syscon_ts_probe(struct platform_device *pdev)
+ 	ret = input_register_device(input_dev);
+ 	if (ret)
+ 		return ret;
+ 
++	dev_info(dev, "front touch ready (baryon=0x%x vendor=0x%04x fw=0x%04x)\n",
++		 syscon->baryon_version, ts->vendor.front.vendor_id,
++		 ts->vendor.front.fw_version);
++
+ 	return 0;
+ }
+@@ -538,6 +616,7 @@ static struct platform_driver vita_syscon_ts_driver = {
+ 	.driver = {
+ 		.name = "vita-syscon-ts",
+ 		.of_match_table = vita_syscon_ts_of_match,
++		.dev_groups = vita_ts_groups,
+ 	},
+ 	.probe = vita_syscon_ts_probe,
+ };
+diff --git a/drivers/mfd/vita-syscon.c b/drivers/mfd/vita-syscon.c
+--- a/drivers/mfd/vita-syscon.c
++++ b/drivers/mfd/vita-syscon.c
+@@ -475,6 +475,7 @@ static int vita_syscon_transfer(struct vita_syscon *syscon, u8 *tx, void *rx, in
+ 	struct spi_device *spi = syscon->spi;
+ 	unsigned int timeout;
+ 	int ret = 0;
++	int retries = 0;
+ 	int tx_size = SYSCON_TX_HEADER_SIZE + tx[SYSCON_TX_LENGTH];
+ 	u8 res;
+ 
+@@ -491,6 +492,4 @@ static int vita_syscon_transfer(struct vita_syscon *syscon, u8 *tx, void *rx, in
+ 	do {
+-		reinit_completion(&syscon->rx_irq);
+-
+ 		syscon_set_tx_gpio(syscon, true);
+ 
+ 		/* Send data */
+@@ -504,6 +503,7 @@ static int vita_syscon_transfer(struct vita_syscon *syscon, u8 *tx, void *rx, in
+ 			goto out;
+ 		}
+ 
++		reinit_completion(&syscon->rx_irq);
+ 		syscon_set_tx_gpio(syscon, false);
+ 
+ 		/* Wait RX interrupt */
+@@ -516,13 +517,19 @@ static int vita_syscon_transfer(struct vita_syscon *syscon, u8 *tx, void *rx, in
+ 		}
+ 
+ 		/* Receive data */
++		memset(rx, 0xFF, rx_size);
+ 		spi_message_init(&msg);
+ 		spi_message_add_tail(&rx_xfer, &msg);
+ 		ret = spi_sync_locked(spi, &msg);
+ 		if (ret < 0)
+ 			goto out;
+ 		res = ((u8 *)rx)[SYSCON_RX_RESULT];
+-	} while (res == 0x80 || res == 0x81);
++		if (res == 0xFF)
++			usleep_range(200, 500);
++	} while ((res == 0x80 || res == 0x81 || res == 0xFF) && ++retries < 256);
++
++	if (res == 0x80 || res == 0x81 || res == 0xFF)
++		ret = -EBUSY;
+ 
+ out:
+ 	spi_bus_unlock(spi->controller);
+@@ -753,5 +758,7 @@ static int vita_syscon_probe(struct spi_device *spi)
+ 	memcpy(&syscon->baryon_version, &baryon_version[SYSCON_RX_DATA],
+ 	       sizeof(syscon->baryon_version));
+ 
+-	pr_info("Vita Syscon Baryon version: 0x%X\n", syscon->baryon_version);
++	pr_info("Vita Syscon Baryon version: 0x%X (len=0x%02x res=0x%02x)\n",
++		syscon->baryon_version, baryon_version[SYSCON_RX_LENGTH],
++		baryon_version[SYSCON_RX_RESULT]);
+ 

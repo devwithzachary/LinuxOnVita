@@ -53,7 +53,7 @@ CRT_POST=(
 echo "=== Compiling dynamically linked Alpine 3.25 ARMv7 tools ==="
 
 rm -f "${BIN_OUT}/vita-reboot-gui" "${BIN_OUT}/vita-gpu-gui"
-for gui in vita-cpu-gui vita-welcome-gui vita-power-gui; do
+for gui in vita-cpu-gui vita-usb-gui vita-welcome-gui vita-power-gui; do
     "${CC_BIN}" "${CFLAGS[@]}" "${LDFLAGS[@]}" \
         "${CRT_PRE[@]}" \
         "${SCRIPT_DIR}/${gui}.c" \

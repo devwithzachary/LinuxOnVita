@@ -95,6 +95,14 @@ start)
                         echo "--- Desktop Session Log (/tmp/vita-xinitrc.log) ---"
                         [ -f /tmp/vita-xinitrc.log ] && tail -n 50 /tmp/vita-xinitrc.log
                         echo ""
+                        echo "--- Hardware Silicon & Clock Probe (/proc/vita_hw_probe) ---"
+                        if [ -r /proc/vita_hw_probe ]; then
+                            cat /proc/vita_hw_probe 2>/dev/null || true
+                        else
+                            echo "(not available)"
+                        fi
+                        echo "Tuning: clocksource=$(cat /sys/devices/system/clocksource/clocksource0/current_clocksource 2>/dev/null || echo N/A) cpuidle=$(cat /sys/devices/system/cpu/cpuidle/current_governor 2>/dev/null || echo N/A) cpufreq=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo N/A) lru_gen=$(cat /sys/kernel/mm/lru_gen/enabled 2>/dev/null || echo N/A) zram=$(cat /sys/block/zram0/comp_algorithm 2>/dev/null || echo N/A) psi=$( [ -r /proc/pressure/memory ] && echo yes || echo no )"
+                        echo ""
                     } > "$target" 2>/dev/null || true
 
                     if [ "$target" = "/mnt/ux0/linux/boot.log" ] || [ "$target" = "/mnt/ur0/boot.log" ]; then
