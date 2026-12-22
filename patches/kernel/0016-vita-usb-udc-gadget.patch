@@ -1,0 +1,1647 @@
+diff --git a/arch/arm/boot/dts/vita.dtsi b/arch/arm/boot/dts/vita.dtsi
+index 000000000..111111111 100644
+--- a/arch/arm/boot/dts/vita.dtsi
++++ b/arch/arm/boot/dts/vita.dtsi
+@@ -424,6 +424,18 @@
+ 			phys = <&usbphy 2>;
+ 			status = "disabled";
+ 		};
++
++		udc2: usb@e40d0000 {
++			compatible = "vita,udc";
++			reg = <0xe40d0000 0x1000>;
++			interrupts = <GIC_SPI 123 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 124 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 138 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 139 IRQ_TYPE_LEVEL_HIGH>;
++			interrupt-names = "ep0", "ep", "phy", "vbus";
++			vita,usb-port = <2>;
++			status = "disabled";
++		};
+ 	};
+ 
+ 	wlan_pwrseq: wlan-pwrseq {
+diff --git a/arch/arm/boot/dts/vita1000.dts b/arch/arm/boot/dts/vita1000.dts
+index 000000000..111111111 100644
+--- a/arch/arm/boot/dts/vita1000.dts
++++ b/arch/arm/boot/dts/vita1000.dts
+@@ -63,3 +63,7 @@
+ 	vita,motion-type = "barkley";
+ 	status = "okay";
+ };
++
++&udc2 {
++	status = "okay";
++};
+diff --git a/arch/arm/boot/dts/vita2000.dts b/arch/arm/boot/dts/vita2000.dts
+index 000000000..111111111 100644
+--- a/arch/arm/boot/dts/vita2000.dts
++++ b/arch/arm/boot/dts/vita2000.dts
+@@ -62,3 +62,7 @@
+ 	vita,motion-type = "mpu6500";
+ 	status = "okay";
+ };
++
++&udc2 {
++	status = "okay";
++};
+diff --git a/drivers/usb/gadget/udc/Kconfig b/drivers/usb/gadget/udc/Kconfig
+index 000000000..111111111 100644
+--- a/drivers/usb/gadget/udc/Kconfig
++++ b/drivers/usb/gadget/udc/Kconfig
+@@ -465,6 +465,15 @@
+ 
+ source "drivers/usb/gadget/udc/cdns2/Kconfig"
+ 
++config USB_VITA_UDC
++	tristate "Sony PlayStation Vita USB 2.0 Device Controller"
++	depends on ARM && OF
++	help
++	  Enables the custom Sony Kermit USB 2.0 Device Controller (UDC)
++	  driver for PlayStation Vita 1000 and 2000 handhelds, allowing
++	  USB gadget modes such as NCM Ethernet, ACM serial, and mass
++	  storage via ConfigFS.
++
+ #
+ # LAST -- dummy/emulated controller
+ #
+diff --git a/drivers/usb/gadget/udc/Makefile b/drivers/usb/gadget/udc/Makefile
+index 000000000..111111111 100644
+--- a/drivers/usb/gadget/udc/Makefile
++++ b/drivers/usb/gadget/udc/Makefile
+@@ -43,3 +43,4 @@
+ obj-$(CONFIG_USB_BDC_UDC)	+= bdc/
+ obj-$(CONFIG_USB_MAX3420_UDC)	+= max3420_udc.o
+ obj-$(CONFIG_USB_CDNS2_UDC)	+= cdns2/
++obj-$(CONFIG_USB_VITA_UDC)	+= vita-udc.o
+diff --git a/drivers/usb/gadget/udc/vita-udc.c b/drivers/usb/gadget/udc/vita-udc.c
+new file mode 100644
+index 000000000..111111111
+--- /dev/null
++++ b/drivers/usb/gadget/udc/vita-udc.c
+@@ -0,0 +1,1565 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Sony PlayStation Vita USB 2.0 Device Controller (Kermit UDC) Driver
++ *
++ * Supports the custom Sony Kermit UDC on PS Vita 1000 (OLED) and PS Vita 2000
++ * (LCD) models. Not enabled on PlayStation TV (PSTV) where Port 2 is wired to
++ * the internal Realtek RTL8152 Host Ethernet controller.
++ *
++ * Hardware layout:
++ * - EP0: Bidirectional control endpoint (PIO, 64-byte max packet)
++ * - EP1, EP3, EP5, EP7: IN endpoints (DMA)
++ * - EP2, EP4, EP6: OUT endpoints (DMA)
++ */
++
++#include <linux/bitops.h>
++#include <linux/delay.h>
++#include <linux/dma-mapping.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/list.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/types.h>
++#include <linux/usb/ch9.h>
++#include <linux/usb/gadget.h>
++#include <linux/workqueue.h>
++
++#define VITA_UDC_NUM_EPS		8
++#define VITA_UDC_NUM_DMA_EPS		7
++#define VITA_UDC_EP0_MAXPKT		64U
++#define VITA_UDC_DMA_DESC_NEXT_END	0xFFFFFFFFU
++
++/* Shared Pervasive, Pervasive2, and GPIO physical base addresses */
++#define VITA_PERV_MISC_PA		0xE3100000UL
++#define VITA_PERV_RESET_PA		0xE3101000UL
++#define VITA_PERV_GATE_PA		0xE3102000UL
++#define VITA_PERV2_PA			0xE3110000UL
++#define VITA_GPIO0_PA			0xE20A0000UL
++#define VITA_GPIO1_PA			0xE0100000UL
++
++#define PERV_MISC_USB_MODE(ch)		(0x084U + (ch) * 4U)
++#define PERV_MISC_USB_PHY_MUX		0x17CU
++#define PERV_USB_RST_GATE_OFF(ch)	(0x090U + (ch) * 4U)
++
++#define PERV2_USB_PHY_READY		0xF30U
++#define PERV2_USB_PHY_INT_CLR		0xF34U
++#define PERV2_USB_VBUS_STAT		0xF50U
++#define PERV2_USB_VBUS_INT_STAT		0xF54U
++#define PERV2_USB_VBUS_INT_MASK		0xF58U
++
++#define GPIO_DIR_OFF			0x00U
++#define GPIO_READ_OFF			0x04U
++#define GPIO_SET_OFF			0x08U
++#define GPIO_CLEAR_OFF			0x0CU
++#define GPIO_LATCH_OFF			0x34U
++
++/* UDC global registers */
++#define UDC_EP_INT_STAT			0x004U
++#define UDC_INT_MASK			0x010U
++#define UDC_GLOBAL_CTRL			0x014U
++#define UDC_DEV_EP0_INT_STAT		0x024U
++#define UDC_DEV_INT_MASK		0x028U
++#define UDC_INIT_2C			0x02CU
++#define UDC_INIT_30			0x030U
++#define UDC_DEV_CTRL			0x034U
++#define UDC_DEV_STAT			0x038U
++
++/* UDC DEV_EP0_INT_STAT bits */
++#define UDC_INT_EP0_SETUP		BIT(0)
++#define UDC_INT_EP0_STATUS_OUT		BIT(1)
++#define UDC_INT_EP0_STATUS_DONE		BIT(2)
++#define UDC_INT_EP0_BIT3		BIT(3)
++#define UDC_INT_EP0_BIT4		BIT(4)
++#define UDC_INT_EP0_DATA		BIT(5)
++#define UDC_INT_EP0_BIT7		BIT(7)
++#define UDC_INT_BUS_RESET		BIT(16)
++#define UDC_INT_SPEED_DONE		BIT(17)
++#define UDC_INT_SUSPEND_RESUME		BIT(18)
++#define UDC_INT_MISC_MASK		0x00380000U
++
++/* UDC DEV_CTRL / DEV_STAT bits */
++#define UDC_DEV_CTRL_SUSPEND_ACK	0x02U
++#define UDC_DEV_CTRL_RESUME_ACK		0x04U
++#define UDC_DEV_STAT_SUSPENDED		BIT(1)
++#define UDC_DEV_STAT_FIFO_READY		BIT(2)
++
++/* UDC EP0 and per-endpoint control registers */
++#define UDC_DEV_ADDR_SPEED		0x200U
++#define UDC_EP_CMD			0x20CU
++#define UDC_SETUP_WORD(i)		(0x210U + (i) * 4U)
++#define UDC_EP0_INT_CLEAR		0x220U
++#define UDC_EP_INT_ENABLE		0x228U
++#define UDC_EP_MAXPKT(n)		(0x230U + (n) * 0x10U)
++#define UDC_EP_CFG_STAT(n)		(0x234U + (n) * 0x10U)
++#define UDC_EP0_FIFO_CNT		0x238U
++#define UDC_EP0_FIFO_DATA		0x23CU
++
++/* EP_CMD command codes (low nibble, EP number in bits [7:4]) */
++#define UDC_EP_CMD_STATUS_ACK		0x01U
++#define UDC_EP_CMD_UNSTALL		0x03U
++#define UDC_EP_CMD_STALL		0x04U
++#define UDC_EP_CMD_DISABLE		0x05U
++#define UDC_EP_CMD_ENABLE		0x07U
++#define UDC_EP_CMD_SET_CFG0		0x09U
++#define UDC_EP_CMD_INIT			0x0AU
++#define UDC_EP_CMD_SETUP_ACK		0x0BU
++#define UDC_EP_CMD_IN_COMMIT		0x0CU
++#define UDC_EP_CMD_FLUSH		0x0DU
++
++/* UDC per-endpoint DMA registers (n = 1..7) */
++#define UDC_EP_DMA_BASE(n)		(0x500U + ((n) - 1U) * 0x100U)
++#define UDC_DMA_MAXPKT			0x00U
++#define UDC_DMA_STATUS			0x04U
++#define UDC_DMA_CTRL			0x08U
++#define UDC_DMA_INT_STAT		0x0CU
++#define UDC_DMA_INT_MASK		0x10U
++#define UDC_DMA_DESC_ADDR		0x18U
++#define UDC_DMA_RX_COUNT		0x28U
++
++/* UDC DMA INT_STAT bits */
++#define UDC_DMA_INT_DONE		BIT(0)
++#define UDC_DMA_INT_BIT1		BIT(1)
++#define UDC_DMA_INT_SHORT_PKT		BIT(2)
++#define UDC_DMA_INT_DESC_END		BIT(3)
++#define UDC_DMA_INT_OVERFLOW		BIT(4)
++#define UDC_DMA_INT_BIT5		BIT(5)
++#define UDC_DMA_INT_ERR_BIT6		BIT(6)
++#define UDC_DMA_INT_BIT7		BIT(7)
++#define UDC_DMA_INT_ERR_BIT8		BIT(8)
++#define UDC_DMA_INT_BIT17		BIT(17)
++#define UDC_DMA_INT_ERR_BIT18		BIT(18)
++
++struct vita_udc_dma_desc {
++	__le32 flags;
++	__le32 buf_paddr;
++	__le32 length;
++	__le32 next_paddr;
++} __packed __aligned(16);
++
++struct vita_udc_request {
++	struct usb_request req;
++	struct list_head queue;
++	bool mapped;
++	bool zlp_pending;
++};
++
++struct vita_udc_ep {
++	struct usb_ep ep;
++	struct vita_udc *udc;
++	struct list_head queue;
++	const struct usb_endpoint_descriptor *desc;
++	char name[12];
++	u8 num;
++	bool is_in;
++	bool is_iso;
++	bool enabled;
++	bool halted;
++	bool busy;
++	struct vita_udc_dma_desc *descs;
++	dma_addr_t descs_dma;
++};
++
++struct vita_udc {
++	struct device *dev;
++	struct usb_gadget gadget;
++	struct usb_gadget_driver *driver;
++
++	void __iomem *base;
++	void __iomem *misc;
++	void __iomem *reset;
++	void __iomem *gate;
++	void __iomem *perv2;
++	void __iomem *gpio0;
++	void __iomem *gpio1;
++
++	int irq_ep0;
++	int irq_ep;
++	int irq_phy;
++	int irq_vbus;
++
++	unsigned int port;
++	bool is_vita1000;
++
++	spinlock_t lock;
++	struct mutex conn_mutex;
++	struct work_struct vbus_work;
++
++	bool pullup_on;
++	bool hw_active;
++	bool connected;
++	bool ep_irqs_enabled;
++
++	u32 ep0_int_mask;
++	u8 dev_addr;
++	bool ep0_last_is_in;
++	bool ep0_data_is_in;
++	u16 ep0_wlength;
++
++	struct vita_udc_dma_desc *dma_pool;
++	dma_addr_t dma_pool_phys;
++
++	struct vita_udc_ep eps[VITA_UDC_NUM_EPS];
++};
++
++#define to_vita_udc(g)		container_of((g), struct vita_udc, gadget)
++#define to_vita_ep(e)		container_of((e), struct vita_udc_ep, ep)
++#define to_vita_req(r)		container_of((r), struct vita_udc_request, req)
++
++static inline u32 vita_udc_read(struct vita_udc *udc, u32 off)
++{
++	return readl(udc->base + off);
++}
++
++static inline void vita_udc_write(struct vita_udc *udc, u32 val, u32 off)
++{
++	writel(val, udc->base + off);
++}
++
++static inline void vita_udc_ep_cmd(struct vita_udc *udc, u8 ep_num, u8 cmd)
++{
++	vita_udc_write(udc, ((u32)ep_num << 4) | cmd, UDC_EP_CMD);
++}
++
++static bool vita_udc_vbus_present(struct vita_udc *udc)
++{
++	return (readl(udc->perv2 + PERV2_USB_VBUS_STAT) & BIT(udc->port)) != 0;
++}
++
++static void vita_udc_done(struct vita_udc_ep *ep, struct vita_udc_request *req,
++			  int status)
++	__releases(&ep->udc->lock)
++	__acquires(&ep->udc->lock)
++{
++	struct vita_udc *udc = ep->udc;
++	bool is_in = (ep->num == 0) ? udc->ep0_data_is_in : ep->is_in;
++
++	list_del_init(&req->queue);
++	if (req->req.status == -EINPROGRESS)
++		req->req.status = status;
++
++	if (ep->num != 0 && req->mapped) {
++		usb_gadget_unmap_request(&udc->gadget, &req->req, is_in);
++		req->mapped = false;
++	}
++
++	req->zlp_pending = false;
++	ep->busy = false;
++
++	spin_unlock(&udc->lock);
++	usb_gadget_giveback_request(&ep->ep, &req->req);
++	spin_lock(&udc->lock);
++}
++
++static void vita_udc_nuke(struct vita_udc_ep *ep, int status)
++	__releases(&ep->udc->lock)
++	__acquires(&ep->udc->lock)
++{
++	while (!list_empty(&ep->queue)) {
++		struct vita_udc_request *req;
++
++		req = list_first_entry(&ep->queue, struct vita_udc_request, queue);
++		vita_udc_done(ep, req, status);
++	}
++	ep->busy = false;
++}
++
++static void vita_udc_ep0_stall(struct vita_udc *udc)
++{
++	u32 val;
++
++	vita_udc_ep_cmd(udc, 0, UDC_EP_CMD_STALL);
++	readl_poll_timeout_atomic(udc->base + UDC_EP_CFG_STAT(0),
++				  val, (val & 0xE00U) == 0x600U, 10, 1000);
++}
++
++static void vita_udc_ep0_send_packet(struct vita_udc *udc,
++				     struct vita_udc_request *req)
++{
++	u32 rem = req->req.length - req->req.actual;
++	u32 chunk = min_t(u32, rem, VITA_UDC_EP0_MAXPKT);
++	const u8 *buf = (const u8 *)req->req.buf + req->req.actual;
++	u32 i = 0;
++
++	while (i < chunk) {
++		if (chunk - i > 1) {
++			u32 word = (u32)buf[i] | ((u32)buf[i + 1] << 8);
++
++			vita_udc_write(udc, word, UDC_EP0_FIFO_DATA);
++			i += 2;
++		} else {
++			/* Trailing odd byte must be an 8-bit write */
++			writeb(buf[i], udc->base + UDC_EP0_FIFO_DATA);
++			i += 1;
++		}
++	}
++
++	req->req.actual += chunk;
++
++	if (chunk < VITA_UDC_EP0_MAXPKT) {
++		req->zlp_pending = false;
++		vita_udc_ep_cmd(udc, 0, UDC_EP_CMD_IN_COMMIT);
++	} else if (req->req.actual >= req->req.length && !req->req.zero) {
++		req->zlp_pending = false;
++	} else if (req->req.actual >= req->req.length && req->req.zero) {
++		req->zlp_pending = true;
++	}
++}
++
++static u32 vita_udc_ep0_read_packet(struct vita_udc *udc,
++				    struct vita_udc_request *req)
++{
++	u32 got = 0;
++
++	while (got < VITA_UDC_EP0_MAXPKT &&
++	       req->req.actual < req->req.length &&
++	       vita_udc_read(udc, UDC_EP0_FIFO_CNT) != 0) {
++		u32 rem = req->req.length - req->req.actual;
++		u32 word = vita_udc_read(udc, UDC_EP0_FIFO_DATA);
++		u8 *buf = (u8 *)req->req.buf + req->req.actual;
++
++		buf[0] = word & 0xFFU;
++		req->req.actual++;
++		got++;
++		if (rem > 1 && got < VITA_UDC_EP0_MAXPKT) {
++			buf[1] = (word >> 8) & 0xFFU;
++			req->req.actual++;
++			got++;
++		}
++	}
++
++	return got;
++}
++
++static int vita_udc_start_dma(struct vita_udc_ep *ep,
++			      struct vita_udc_request *req)
++{
++	struct vita_udc *udc = ep->udc;
++	u32 dma_base = UDC_EP_DMA_BASE(ep->num);
++	u32 len = req->req.length;
++	bool need_zlp = ep->is_in && req->req.zero && len > 0 &&
++			ep->ep.maxpacket > 0 && (len % ep->ep.maxpacket) == 0;
++	u32 buf_dma = 0;
++	int ret;
++
++	if (len > 0) {
++		ret = usb_gadget_map_request(&udc->gadget, &req->req, ep->is_in);
++		if (ret)
++			return ret;
++		req->mapped = true;
++		buf_dma = (u32)req->req.dma;
++	}
++
++	if (ep->is_in) {
++		if (need_zlp) {
++			ep->descs[0].flags = cpu_to_le32(ep->is_iso ? 0x30U : 0x20U);
++			ep->descs[0].buf_paddr = cpu_to_le32(buf_dma);
++			ep->descs[0].length = cpu_to_le32(len);
++			ep->descs[0].next_paddr = cpu_to_le32(
++				(u32)(ep->descs_dma + sizeof(struct vita_udc_dma_desc)));
++
++			ep->descs[1].flags = cpu_to_le32(ep->is_iso ? 0x3CU : 0x2CU);
++			ep->descs[1].buf_paddr = cpu_to_le32(0);
++			ep->descs[1].length = cpu_to_le32(0);
++			ep->descs[1].next_paddr = cpu_to_le32(VITA_UDC_DMA_DESC_NEXT_END);
++		} else {
++			ep->descs[0].flags = cpu_to_le32(ep->is_iso ? 0x3CU : 0x2CU);
++			ep->descs[0].buf_paddr = cpu_to_le32(buf_dma);
++			ep->descs[0].length = cpu_to_le32(len);
++			ep->descs[0].next_paddr = cpu_to_le32(VITA_UDC_DMA_DESC_NEXT_END);
++		}
++	} else {
++		ep->descs[0].flags = cpu_to_le32(ep->is_iso ? 0x1DU : 0x0DU);
++		ep->descs[0].buf_paddr = cpu_to_le32(buf_dma);
++		ep->descs[0].length = cpu_to_le32(len);
++		ep->descs[0].next_paddr = cpu_to_le32(VITA_UDC_DMA_DESC_NEXT_END);
++	}
++
++	dma_wmb();
++	ep->busy = true;
++	vita_udc_write(udc, (u32)ep->descs_dma, dma_base + UDC_DMA_DESC_ADDR);
++	vita_udc_write(udc, 1U, dma_base + UDC_DMA_CTRL);
++	return 0;
++}
++
++static void vita_udc_dma_abort(struct vita_udc_ep *ep)
++{
++	struct vita_udc *udc = ep->udc;
++	u32 dma_base = UDC_EP_DMA_BASE(ep->num);
++	u32 val;
++
++	if (ep->num == 0 || !udc->hw_active)
++		return;
++
++	if (vita_udc_read(udc, dma_base + UDC_DMA_STATUS) & BIT(0)) {
++		u32 ctrl = vita_udc_read(udc, dma_base + UDC_DMA_CTRL) & ~BIT(0);
++
++		vita_udc_write(udc, ctrl, dma_base + UDC_DMA_CTRL);
++		return;
++	}
++
++	vita_udc_write(udc, 2U, dma_base + UDC_DMA_CTRL);
++	readl_poll_timeout_atomic(udc->base + dma_base + UDC_DMA_CTRL, val,
++				  val == 2U || (vita_udc_read(udc, UDC_DEV_STAT) & 0x3U) != 0,
++				  10, 2000);
++	vita_udc_write(udc, 0U, dma_base + UDC_DMA_CTRL);
++}
++
++static void vita_udc_kick_ep(struct vita_udc_ep *ep)
++	__releases(&ep->udc->lock)
++	__acquires(&ep->udc->lock)
++{
++	struct vita_udc *udc = ep->udc;
++
++	while (!ep->busy && !ep->halted && udc->hw_active && !list_empty(&ep->queue)) {
++		struct vita_udc_request *req;
++		int ret;
++
++		req = list_first_entry(&ep->queue, struct vita_udc_request, queue);
++
++		if (ep->num == 0) {
++			if (req->req.length == 0) {
++				ep->busy = true;
++				if (udc->ep0_wlength > 0 && udc->ep0_data_is_in)
++					vita_udc_ep_cmd(udc, 0, UDC_EP_CMD_IN_COMMIT);
++				else
++					vita_udc_ep_cmd(udc, 0, UDC_EP_CMD_STATUS_ACK);
++				return;
++			}
++			if (udc->ep0_data_is_in) {
++				ep->busy = true;
++				vita_udc_ep0_send_packet(udc, req);
++			} else {
++				ep->busy = true;
++			}
++			return;
++		}
++
++		ret = vita_udc_start_dma(ep, req);
++		if (ret) {
++			vita_udc_done(ep, req, ret);
++			continue;
++		}
++		return;
++	}
++}
++
++static void vita_udc_ep_flush_hw(struct vita_udc_ep *ep)
++{
++	struct vita_udc *udc = ep->udc;
++	u32 val;
++
++	if (!udc->hw_active)
++		return;
++
++	vita_udc_ep_cmd(udc, ep->num, UDC_EP_CMD_FLUSH);
++	readl_poll_timeout_atomic(udc->base + UDC_EP_CFG_STAT(ep->num), val,
++				  (vita_udc_read(udc, UDC_EP0_FIFO_CNT + ep->num * 0x10U) == 0) &&
++				  !(val & 0x1000U),
++				  10, 1000);
++}
++
++static void vita_udc_ep_halt_hw(struct vita_udc_ep *ep, bool halt)
++{
++	struct vita_udc *udc = ep->udc;
++	u32 val;
++
++	if (!udc->hw_active)
++		return;
++
++	if (halt) {
++		if (ep->num != 0)
++			vita_udc_dma_abort(ep);
++		if (vita_udc_read(udc, UDC_DEV_STAT) & UDC_DEV_STAT_FIFO_READY) {
++			vita_udc_ep_cmd(udc, ep->num, UDC_EP_CMD_STALL);
++			readl_poll_timeout_atomic(udc->base + UDC_EP_CFG_STAT(ep->num), val,
++						  (val & 0xE00U) == 0x600U, 10, 1000);
++		}
++	} else {
++		if (ep->num != 0)
++			vita_udc_dma_abort(ep);
++		if (vita_udc_read(udc, UDC_DEV_STAT) & UDC_DEV_STAT_FIFO_READY) {
++			vita_udc_ep_flush_hw(ep);
++			vita_udc_ep_cmd(udc, ep->num, UDC_EP_CMD_UNSTALL);
++			readl_poll_timeout_atomic(udc->base + UDC_EP_CFG_STAT(ep->num), val,
++						  (val & 0xF00U) == 0, 10, 1000);
++		}
++	}
++}
++
++/* ------------------------------------------------------------------ */
++/* Endpoint ops                                                        */
++/* ------------------------------------------------------------------ */
++
++static int vita_udc_ep_enable(struct usb_ep *_ep,
++			      const struct usb_endpoint_descriptor *desc)
++{
++	struct vita_udc_ep *ep = to_vita_ep(_ep);
++	struct vita_udc *udc = ep->udc;
++	unsigned long flags;
++	u32 maxpkt, cfg = 0, val;
++	u8 xfer;
++
++	if (!_ep || !desc || ep->num == 0 ||
++	    desc->bDescriptorType != USB_DT_ENDPOINT)
++		return -EINVAL;
++
++	maxpkt = usb_endpoint_maxp(desc);
++	if (maxpkt == 0 || maxpkt > ep->ep.maxpacket_limit)
++		return -EINVAL;
++
++	if (usb_endpoint_dir_in(desc) != ep->is_in)
++		return -EINVAL;
++
++	xfer = usb_endpoint_type(desc);
++	if (((ep->num == 1 || ep->num == 2) && maxpkt <= 1024U) ||
++	    (ep->num >= 3 && maxpkt <= 512U))
++		cfg |= 0xC000U;
++	else
++		cfg |= 0x4000U;
++
++	switch (xfer) {
++	case USB_ENDPOINT_XFER_ISOC:
++		cfg |= 0x04U;
++		break;
++	case USB_ENDPOINT_XFER_BULK:
++		cfg |= 0x08U;
++		break;
++	case USB_ENDPOINT_XFER_INT:
++		cfg |= 0x0CU;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	if (ep->is_in)
++		cfg |= 0x80U;
++
++	spin_lock_irqsave(&udc->lock, flags);
++
++	ep->desc = desc;
++	ep->ep.desc = desc;
++	ep->ep.maxpacket = maxpkt;
++	ep->is_iso = (xfer == USB_ENDPOINT_XFER_ISOC);
++	ep->enabled = true;
++	ep->halted = false;
++	ep->busy = false;
++
++	if (udc->hw_active) {
++		u32 hw_maxpkt = (maxpkt & 1U) ? (maxpkt + 1U) : maxpkt;
++		u32 dma_base = UDC_EP_DMA_BASE(ep->num);
++
++		vita_udc_write(udc, hw_maxpkt, UDC_EP_MAXPKT(ep->num));
++		vita_udc_write(udc, cfg, UDC_EP_CFG_STAT(ep->num));
++		vita_udc_write(udc, maxpkt, dma_base + UDC_DMA_MAXPKT);
++
++		vita_udc_ep_cmd(udc, ep->num, UDC_EP_CMD_ENABLE);
++		readl_poll_timeout_atomic(udc->base + UDC_EP_CFG_STAT(ep->num), val,
++					  (val & 0x100U) != 0, 10, 1000);
++
++		vita_udc_ep_cmd(udc, ep->num, UDC_EP_CMD_UNSTALL);
++		readl_poll_timeout_atomic(udc->base + UDC_EP_CFG_STAT(ep->num), val,
++					  (val & 0xF00U) == 0, 10, 1000);
++
++		vita_udc_write(udc, 0x10000U, dma_base + UDC_DMA_INT_MASK);
++	}
++
++	spin_unlock_irqrestore(&udc->lock, flags);
++	return 0;
++}
++
++static int vita_udc_ep_disable(struct usb_ep *_ep)
++{
++	struct vita_udc_ep *ep = to_vita_ep(_ep);
++	struct vita_udc *udc = ep->udc;
++	unsigned long flags;
++	u32 val;
++
++	if (!_ep || ep->num == 0)
++		return -EINVAL;
++
++	spin_lock_irqsave(&udc->lock, flags);
++
++	if (udc->hw_active && ep->enabled) {
++		vita_udc_dma_abort(ep);
++		if (vita_udc_read(udc, UDC_DEV_STAT) & UDC_DEV_STAT_FIFO_READY) {
++			vita_udc_ep_flush_hw(ep);
++			vita_udc_ep_cmd(udc, ep->num, UDC_EP_CMD_DISABLE);
++			readl_poll_timeout_atomic(udc->base + UDC_EP_CFG_STAT(ep->num), val,
++						  (val & 0xE00U) == 0xE00U, 10, 1000);
++		}
++	}
++
++	ep->enabled = false;
++	ep->halted = false;
++	ep->desc = NULL;
++	ep->ep.desc = NULL;
++
++	vita_udc_nuke(ep, -ESHUTDOWN);
++
++	spin_unlock_irqrestore(&udc->lock, flags);
++	return 0;
++}
++
++static struct usb_request *vita_udc_alloc_request(struct usb_ep *_ep,
++						  gfp_t gfp_flags)
++{
++	struct vita_udc_request *req;
++
++	req = kzalloc(sizeof(*req), gfp_flags);
++	if (!req)
++		return NULL;
++
++	INIT_LIST_HEAD(&req->queue);
++	return &req->req;
++}
++
++static void vita_udc_free_request(struct usb_ep *_ep, struct usb_request *_req)
++{
++	struct vita_udc_request *req = to_vita_req(_req);
++
++	WARN_ON(!list_empty(&req->queue));
++	kfree(req);
++}
++
++static int vita_udc_ep_queue(struct usb_ep *_ep, struct usb_request *_req,
++			     gfp_t gfp_flags)
++{
++	struct vita_udc_ep *ep = to_vita_ep(_ep);
++	struct vita_udc_request *req = to_vita_req(_req);
++	struct vita_udc *udc = ep->udc;
++	unsigned long flags;
++
++	if (!_ep || !_req || (!req->req.complete) ||
++	    (req->req.length > 0 && !req->req.buf))
++		return -EINVAL;
++
++	if (ep->num != 0 && !ep->enabled)
++		return -ESHUTDOWN;
++
++	spin_lock_irqsave(&udc->lock, flags);
++
++	if (!udc->hw_active) {
++		spin_unlock_irqrestore(&udc->lock, flags);
++		return -ESHUTDOWN;
++	}
++
++	req->req.status = -EINPROGRESS;
++	req->req.actual = 0;
++	req->mapped = false;
++	req->zlp_pending = false;
++
++	list_add_tail(&req->queue, &ep->queue);
++	vita_udc_kick_ep(ep);
++
++	spin_unlock_irqrestore(&udc->lock, flags);
++	return 0;
++}
++
++static int vita_udc_ep_dequeue(struct usb_ep *_ep, struct usb_request *_req)
++{
++	struct vita_udc_ep *ep = to_vita_ep(_ep);
++	struct vita_udc_request *req = NULL, *iter;
++	struct vita_udc *udc = ep->udc;
++	unsigned long flags;
++	bool was_head = false;
++
++	if (!_ep || !_req)
++		return -EINVAL;
++
++	spin_lock_irqsave(&udc->lock, flags);
++
++	list_for_each_entry(iter, &ep->queue, queue) {
++		if (&iter->req == _req) {
++			req = iter;
++			break;
++		}
++	}
++
++	if (!req) {
++		spin_unlock_irqrestore(&udc->lock, flags);
++		return -EINVAL;
++	}
++
++	was_head = (list_first_entry(&ep->queue, struct vita_udc_request, queue) == req);
++	if (was_head && ep->busy && ep->num != 0)
++		vita_udc_dma_abort(ep);
++
++	vita_udc_done(ep, req, -ECONNRESET);
++
++	if (was_head && udc->hw_active)
++		vita_udc_kick_ep(ep);
++
++	spin_unlock_irqrestore(&udc->lock, flags);
++	return 0;
++}
++
++static int vita_udc_ep_set_halt(struct usb_ep *_ep, int value)
++{
++	struct vita_udc_ep *ep = to_vita_ep(_ep);
++	struct vita_udc *udc = ep->udc;
++	unsigned long flags;
++
++	if (!_ep)
++		return -EINVAL;
++
++	spin_lock_irqsave(&udc->lock, flags);
++
++	if (value && ep->is_in && ep->num != 0 && !list_empty(&ep->queue)) {
++		spin_unlock_irqrestore(&udc->lock, flags);
++		return -EAGAIN;
++	}
++
++	ep->halted = !!value;
++	vita_udc_ep_halt_hw(ep, !!value);
++	if (!value && udc->hw_active)
++		vita_udc_kick_ep(ep);
++
++	spin_unlock_irqrestore(&udc->lock, flags);
++	return 0;
++}
++
++static void vita_udc_ep_fifo_flush(struct usb_ep *_ep)
++{
++	struct vita_udc_ep *ep = to_vita_ep(_ep);
++	struct vita_udc *udc = ep->udc;
++	unsigned long flags;
++
++	if (!_ep)
++		return;
++
++	spin_lock_irqsave(&udc->lock, flags);
++	if (udc->hw_active)
++		vita_udc_ep_flush_hw(ep);
++	spin_unlock_irqrestore(&udc->lock, flags);
++}
++
++static const struct usb_ep_ops vita_udc_ep_ops = {
++	.enable		= vita_udc_ep_enable,
++	.disable	= vita_udc_ep_disable,
++	.alloc_request	= vita_udc_alloc_request,
++	.free_request	= vita_udc_free_request,
++	.queue		= vita_udc_ep_queue,
++	.dequeue	= vita_udc_ep_dequeue,
++	.set_halt	= vita_udc_ep_set_halt,
++	.fifo_flush	= vita_udc_ep_fifo_flush,
++};
++
++/* ------------------------------------------------------------------ */
++/* Hardware connect / disconnect                                       */
++/* ------------------------------------------------------------------ */
++
++static void vita_udc_enable_ep_irqs(struct vita_udc *udc)
++{
++	if (!udc->ep_irqs_enabled) {
++		enable_irq(udc->irq_ep0);
++		enable_irq(udc->irq_ep);
++		udc->ep_irqs_enabled = true;
++	}
++}
++
++static void vita_udc_disable_ep_irqs(struct vita_udc *udc)
++{
++	if (udc->ep_irqs_enabled) {
++		disable_irq(udc->irq_ep0);
++		disable_irq(udc->irq_ep);
++		udc->ep_irqs_enabled = false;
++	}
++}
++
++static void vita_udc_hw_connect(struct vita_udc *udc)
++{
++	unsigned int ch = udc->port;
++	u32 val, rdy = 0;
++	int ret;
++
++	if (udc->hw_active)
++		return;
++
++	/* Configure pull-up / switch GPIOs before enabling PHY */
++	if (udc->is_vita1000) {
++		val = readl(udc->gpio0 + GPIO_DIR_OFF) | BIT(24);
++		writel(val, udc->gpio0 + GPIO_DIR_OFF);
++		writel(BIT(24), udc->gpio0 + GPIO_CLEAR_OFF);
++		(void)readl(udc->gpio0 + GPIO_LATCH_OFF);
++	}
++
++	val = readl(udc->gpio1 + GPIO_DIR_OFF) | BIT(3);
++	writel(val, udc->gpio1 + GPIO_DIR_OFF);
++
++	/* Step 1: Assert full reset (0x0B), disable gate (0x0B), select UDC mode (1) */
++	val = readl(udc->reset + PERV_USB_RST_GATE_OFF(ch)) | 0x0BU;
++	writel(val, udc->reset + PERV_USB_RST_GATE_OFF(ch));
++
++	val = readl(udc->gate + PERV_USB_RST_GATE_OFF(ch)) & ~0x0BU;
++	writel(val, udc->gate + PERV_USB_RST_GATE_OFF(ch));
++
++	writel(1U, udc->misc + PERV_MISC_USB_MODE(ch));
++
++	/* Step 2: Assert PHY reset (0x08) and clear PHY mux bits */
++	val = readl(udc->reset + PERV_USB_RST_GATE_OFF(ch)) | 0x08U;
++	writel(val, udc->reset + PERV_USB_RST_GATE_OFF(ch));
++
++	val = readl(udc->misc + PERV_MISC_USB_PHY_MUX) & ~(0x3U << (2U * ch));
++	writel(val, udc->misc + PERV_MISC_USB_PHY_MUX);
++
++	/* Step 3: Enable UDC + PHY clock gate (0x0A) and release reset (0x0A) */
++	val = readl(udc->gate + PERV_USB_RST_GATE_OFF(ch)) | 0x0AU;
++	writel(val, udc->gate + PERV_USB_RST_GATE_OFF(ch));
++
++	val = readl(udc->reset + PERV_USB_RST_GATE_OFF(ch)) & ~0x0AU;
++	writel(val, udc->reset + PERV_USB_RST_GATE_OFF(ch));
++	(void)readl(udc->reset + PERV_USB_RST_GATE_OFF(ch));
++
++	/* Step 4: Initialize and wait for USB PHY ready */
++	vita_udc_write(udc, 0U, UDC_INIT_2C);
++	vita_udc_write(udc, 0U, UDC_INIT_30);
++
++	ret = readl_poll_timeout(udc->perv2 + PERV2_USB_PHY_READY,
++				 rdy, (rdy & BIT(ch)) != 0, 500, 200000);
++	if (ret)
++		dev_warn(udc->dev, "usb%u phy_ready timeout (reg=0x%08x)\n", ch, rdy);
++
++	/* Step 5: Program global UDC registers */
++	vita_udc_write(udc, ~1U, UDC_INT_MASK);
++	vita_udc_write(udc, 1U, UDC_GLOBAL_CTRL);
++	vita_udc_write(udc, UDC_INT_MISC_MASK, UDC_DEV_INT_MASK);
++
++	udc->ep0_int_mask = 0xD800U;
++	vita_udc_write(udc, udc->ep0_int_mask | 0x10U, UDC_EP0_INT_CLEAR);
++	vita_udc_write(udc, VITA_UDC_EP0_MAXPKT, UDC_EP_MAXPKT(0));
++	vita_udc_write(udc, UDC_EP_CMD_INIT, UDC_EP_CMD);
++
++	/* Step 6: Assert pull-up / switch GPIOs */
++	writel(BIT(3), udc->gpio1 + GPIO_SET_OFF);
++	(void)readl(udc->gpio1 + GPIO_LATCH_OFF);
++
++	if (udc->is_vita1000) {
++		writel(BIT(24), udc->gpio0 + GPIO_SET_OFF);
++		(void)readl(udc->gpio0 + GPIO_LATCH_OFF);
++	}
++
++	spin_lock_irq(&udc->lock);
++	udc->hw_active = true;
++	udc->connected = true;
++	udc->dev_addr = 0;
++	udc->gadget.speed = USB_SPEED_UNKNOWN;
++	spin_unlock_irq(&udc->lock);
++
++	vita_udc_enable_ep_irqs(udc);
++	dev_info(udc->dev, "usb%u UDC connected (vbus=1)\n", ch);
++}
++
++static void vita_udc_hw_disconnect(struct vita_udc *udc)
++{
++	unsigned int ch = udc->port;
++	unsigned long flags;
++	bool was_connected;
++	u32 val;
++	int i;
++
++	vita_udc_disable_ep_irqs(udc);
++
++	spin_lock_irqsave(&udc->lock, flags);
++	was_connected = udc->connected;
++	udc->hw_active = false;
++	udc->connected = false;
++	udc->gadget.speed = USB_SPEED_UNKNOWN;
++	udc->dev_addr = 0;
++
++	/* Deassert pull-up / switch GPIOs */
++	writel(BIT(3), udc->gpio1 + GPIO_CLEAR_OFF);
++	(void)readl(udc->gpio1 + GPIO_LATCH_OFF);
++
++	if (udc->is_vita1000) {
++		writel(BIT(24), udc->gpio0 + GPIO_CLEAR_OFF);
++		(void)readl(udc->gpio0 + GPIO_LATCH_OFF);
++	}
++
++	for (i = 0; i < VITA_UDC_NUM_EPS; i++) {
++		udc->eps[i].enabled = (i == 0);
++		udc->eps[i].halted = false;
++		vita_udc_nuke(&udc->eps[i], -ESHUTDOWN);
++	}
++
++	/* Hold controller in reset and gate clocks */
++	val = readl(udc->reset + PERV_USB_RST_GATE_OFF(ch)) | 0x0BU;
++	writel(val, udc->reset + PERV_USB_RST_GATE_OFF(ch));
++
++	val = readl(udc->gate + PERV_USB_RST_GATE_OFF(ch)) & ~0x0BU;
++	writel(val, udc->gate + PERV_USB_RST_GATE_OFF(ch));
++
++	writel(1U, udc->misc + PERV_MISC_USB_MODE(ch));
++
++	spin_unlock_irqrestore(&udc->lock, flags);
++
++	if (was_connected && udc->driver && udc->driver->disconnect) {
++		udc->driver->disconnect(&udc->gadget);
++		dev_info(udc->dev, "usb%u UDC disconnected\n", ch);
++	}
++}
++
++static void vita_udc_reconcile(struct vita_udc *udc)
++{
++	bool should_connect;
++
++	mutex_lock(&udc->conn_mutex);
++	should_connect = udc->pullup_on && vita_udc_vbus_present(udc);
++
++	if (should_connect && !udc->hw_active)
++		vita_udc_hw_connect(udc);
++	else if (!should_connect && udc->hw_active)
++		vita_udc_hw_disconnect(udc);
++	mutex_unlock(&udc->conn_mutex);
++}
++
++static void vita_udc_vbus_work_fn(struct work_struct *work)
++{
++	struct vita_udc *udc = container_of(work, struct vita_udc, vbus_work);
++
++	vita_udc_reconcile(udc);
++}
++
++/* ------------------------------------------------------------------ */
++/* Interrupt handlers                                                  */
++/* ------------------------------------------------------------------ */
++
++static irqreturn_t vita_udc_phy_irq(int irq, void *dev_id)
++{
++	struct vita_udc *udc = dev_id;
++
++	writel(BIT(udc->port), udc->perv2 + PERV2_USB_PHY_INT_CLR);
++	return IRQ_HANDLED;
++}
++
++static irqreturn_t vita_udc_vbus_irq(int irq, void *dev_id)
++{
++	struct vita_udc *udc = dev_id;
++	u32 mask = 0x3U << (4U * udc->port);
++	u32 st = readl(udc->perv2 + PERV2_USB_VBUS_INT_STAT);
++
++	if (!(st & mask))
++		return IRQ_NONE;
++
++	writel(st & mask, udc->perv2 + PERV2_USB_VBUS_INT_STAT);
++	schedule_work(&udc->vbus_work);
++	return IRQ_HANDLED;
++}
++
++static irqreturn_t vita_udc_ep_irq(int irq, void *dev_id)
++{
++	struct vita_udc *udc = dev_id;
++	u32 ep_map;
++	int n;
++
++	spin_lock(&udc->lock);
++
++	if (!udc->hw_active) {
++		spin_unlock(&udc->lock);
++		return IRQ_NONE;
++	}
++
++	ep_map = vita_udc_read(udc, UDC_EP_INT_STAT);
++	if (!ep_map) {
++		spin_unlock(&udc->lock);
++		return IRQ_NONE;
++	}
++
++	for (n = 1; n < VITA_UDC_NUM_EPS; n++) {
++		struct vita_udc_ep *ep = &udc->eps[n];
++		struct vita_udc_request *req;
++		u32 dma_base = UDC_EP_DMA_BASE(n);
++		u32 stat;
++
++		if (!(ep_map & BIT(n)))
++			continue;
++
++		stat = vita_udc_read(udc, dma_base + UDC_DMA_INT_STAT);
++		if (stat)
++			vita_udc_write(udc, stat, dma_base + UDC_DMA_INT_STAT);
++
++		if (list_empty(&ep->queue))
++			continue;
++
++		req = list_first_entry(&ep->queue, struct vita_udc_request, queue);
++
++		if (stat & (UDC_DMA_INT_ERR_BIT6 | UDC_DMA_INT_ERR_BIT8 |
++			    UDC_DMA_INT_ERR_BIT18)) {
++			vita_udc_dma_abort(ep);
++			vita_udc_done(ep, req, -EPROTO);
++			vita_udc_kick_ep(ep);
++			continue;
++		}
++
++		if (ep->is_in) {
++			if (stat & UDC_DMA_INT_DONE) {
++				req->req.actual = req->req.length;
++				vita_udc_done(ep, req, 0);
++				vita_udc_kick_ep(ep);
++			}
++		} else {
++			if (stat & UDC_DMA_INT_OVERFLOW) {
++				u32 actual = vita_udc_read(udc, dma_base + UDC_DMA_RX_COUNT);
++
++				req->req.actual = min_t(u32, actual, req->req.length);
++				vita_udc_done(ep, req, -EOVERFLOW);
++				vita_udc_kick_ep(ep);
++			} else if (stat & (UDC_DMA_INT_DONE | UDC_DMA_INT_SHORT_PKT |
++					   UDC_DMA_INT_DESC_END)) {
++				u32 actual = vita_udc_read(udc, dma_base + UDC_DMA_RX_COUNT);
++
++				req->req.actual = min_t(u32, actual, req->req.length);
++				vita_udc_done(ep, req, 0);
++				vita_udc_kick_ep(ep);
++			}
++		}
++	}
++
++	spin_unlock(&udc->lock);
++	return IRQ_HANDLED;
++}
++
++static void vita_udc_handle_setup(struct vita_udc *udc)
++	__releases(&udc->lock)
++	__acquires(&udc->lock)
++{
++	struct usb_ctrlrequest ctrl;
++	struct vita_udc_ep *ep0 = &udc->eps[0];
++	u32 w0, w1, w2, w3;
++	u16 w_value, w_index, w_length;
++	int ret = -EOPNOTSUPP;
++
++	vita_udc_nuke(ep0, -ECONNRESET);
++
++	w0 = vita_udc_read(udc, UDC_SETUP_WORD(0));
++	w1 = vita_udc_read(udc, UDC_SETUP_WORD(1));
++	w2 = vita_udc_read(udc, UDC_SETUP_WORD(2));
++	w3 = vita_udc_read(udc, UDC_SETUP_WORD(3));
++
++	ctrl.bRequestType = w0 & 0xFFU;
++	ctrl.bRequest = (w0 >> 8) & 0xFFU;
++	w_value = w1 & 0xFFFFU;
++	w_index = w2 & 0xFFFFU;
++	w_length = w3 & 0xFFFFU;
++	ctrl.wValue = cpu_to_le16(w_value);
++	ctrl.wIndex = cpu_to_le16(w_index);
++	ctrl.wLength = cpu_to_le16(w_length);
++
++	udc->ep0_last_is_in = (ctrl.bRequestType & USB_DIR_IN) != 0;
++	udc->ep0_data_is_in = udc->ep0_last_is_in;
++	udc->ep0_wlength = w_length;
++
++	vita_udc_ep_cmd(udc, 0, UDC_EP_CMD_SETUP_ACK);
++
++	/* Standard requests handled directly in UDC */
++	if ((ctrl.bRequestType & USB_TYPE_MASK) == USB_TYPE_STANDARD) {
++		switch (ctrl.bRequest) {
++		case USB_REQ_SET_ADDRESS:
++			if (ctrl.bRequestType == 0x00 && w_index == 0 && w_length == 0) {
++				u8 addr = w_value & 0x7FU;
++
++				udc->dev_addr = addr;
++				vita_udc_write(udc, addr ? (0x200U | addr) : 0x100U,
++					       UDC_DEV_ADDR_SPEED);
++				vita_udc_ep_cmd(udc, 0, UDC_EP_CMD_STATUS_ACK);
++				usb_gadget_set_state(&udc->gadget,
++						     addr ? USB_STATE_ADDRESS :
++						     USB_STATE_DEFAULT);
++				return;
++			}
++			break;
++
++		case USB_REQ_CLEAR_FEATURE:
++		case USB_REQ_SET_FEATURE:
++			if (ctrl.bRequestType == 0x02 && w_value == 0 && w_length == 0) {
++				u8 ep_num = w_index & 0x0FU;
++
++				if (ep_num < VITA_UDC_NUM_EPS) {
++					bool halt = (ctrl.bRequest == USB_REQ_SET_FEATURE);
++					struct vita_udc_ep *target = &udc->eps[ep_num];
++
++					target->halted = halt;
++					vita_udc_ep_halt_hw(target, halt);
++					if (!halt)
++						vita_udc_kick_ep(target);
++					vita_udc_ep_cmd(udc, 0, UDC_EP_CMD_STATUS_ACK);
++					return;
++				}
++			}
++			break;
++
++		case USB_REQ_GET_STATUS:
++			if (ctrl.bRequestType == 0x82 && w_value == 0 && w_length == 2) {
++				u8 ep_num = w_index & 0x0FU;
++
++				if (ep_num < VITA_UDC_NUM_EPS) {
++					u16 st = udc->eps[ep_num].halted ? 1U : 0U;
++
++					vita_udc_write(udc, st, UDC_EP0_FIFO_DATA);
++					vita_udc_ep_cmd(udc, 0, UDC_EP_CMD_IN_COMMIT);
++					return;
++				}
++			}
++			break;
++
++		case USB_REQ_SET_CONFIGURATION:
++			if (ctrl.bRequestType == 0x00 && w_index == 0 && w_length == 0) {
++				if (w_value) {
++					vita_udc_write(udc, 0x400U | udc->dev_addr,
++						       UDC_DEV_ADDR_SPEED);
++				} else {
++					vita_udc_write(udc, 0x200U | udc->dev_addr,
++						       UDC_DEV_ADDR_SPEED);
++					vita_udc_ep_cmd(udc, 0, UDC_EP_CMD_SET_CFG0);
++				}
++			}
++			break;
++
++		default:
++			break;
++		}
++	}
++
++	if (udc->driver && udc->driver->setup) {
++		spin_unlock(&udc->lock);
++		ret = udc->driver->setup(&udc->gadget, &ctrl);
++		spin_lock(&udc->lock);
++	}
++
++	if (ret < 0)
++		vita_udc_ep0_stall(udc);
++}
++
++static irqreturn_t vita_udc_ep0_irq(int irq, void *dev_id)
++{
++	struct vita_udc *udc = dev_id;
++	struct vita_udc_ep *ep0 = &udc->eps[0];
++	u32 stat;
++
++	spin_lock(&udc->lock);
++
++	if (!udc->hw_active) {
++		spin_unlock(&udc->lock);
++		return IRQ_NONE;
++	}
++
++	stat = vita_udc_read(udc, UDC_DEV_EP0_INT_STAT);
++	if (!stat) {
++		spin_unlock(&udc->lock);
++		return IRQ_NONE;
++	}
++
++	if (stat & UDC_INT_EP0_BIT7)
++		vita_udc_write(udc, udc->ep0_int_mask | UDC_INT_EP0_BIT7,
++			       UDC_EP0_INT_CLEAR);
++
++	if (stat & UDC_INT_EP0_DATA) {
++		u32 cnt;
++
++		vita_udc_write(udc, udc->ep0_int_mask | UDC_INT_EP0_DATA,
++			       UDC_EP0_INT_CLEAR);
++		cnt = vita_udc_read(udc, UDC_EP0_FIFO_CNT);
++
++		if (!list_empty(&ep0->queue)) {
++			struct vita_udc_request *req;
++
++			req = list_first_entry(&ep0->queue,
++					       struct vita_udc_request, queue);
++
++			if (udc->ep0_data_is_in && cnt == 0) {
++				if (req->req.actual < req->req.length) {
++					vita_udc_ep0_send_packet(udc, req);
++				} else if (req->zlp_pending) {
++					req->zlp_pending = false;
++					vita_udc_ep_cmd(udc, 0, UDC_EP_CMD_IN_COMMIT);
++				} else {
++					vita_udc_done(ep0, req, 0);
++				}
++			} else if (!udc->ep0_data_is_in && cnt > 0) {
++				u32 got = vita_udc_ep0_read_packet(udc, req);
++
++				if (req->req.actual >= req->req.length ||
++				    got < VITA_UDC_EP0_MAXPKT) {
++					vita_udc_done(ep0, req, 0);
++					vita_udc_ep_cmd(udc, 0, UDC_EP_CMD_STATUS_ACK);
++				}
++			}
++		}
++	}
++
++	if (stat & UDC_INT_EP0_BIT3)
++		vita_udc_write(udc, udc->ep0_int_mask | UDC_INT_EP0_BIT3,
++			       UDC_EP0_INT_CLEAR);
++
++	if (stat & UDC_INT_EP0_SETUP) {
++		vita_udc_write(udc, udc->ep0_int_mask | UDC_INT_EP0_SETUP,
++			       UDC_EP0_INT_CLEAR);
++		vita_udc_handle_setup(udc);
++	}
++
++	if (stat & UDC_INT_EP0_STATUS_OUT) {
++		vita_udc_write(udc, udc->ep0_int_mask | UDC_INT_EP0_STATUS_OUT,
++			       UDC_EP0_INT_CLEAR);
++		if (vita_udc_read(udc, UDC_EP0_FIFO_CNT) == 0 && udc->ep0_last_is_in)
++			vita_udc_ep_cmd(udc, 0, UDC_EP_CMD_STATUS_ACK);
++	}
++
++	if (stat & UDC_INT_EP0_STATUS_DONE) {
++		vita_udc_write(udc, udc->ep0_int_mask | UDC_INT_EP0_STATUS_DONE,
++			       UDC_EP0_INT_CLEAR);
++		if (!list_empty(&ep0->queue)) {
++			struct vita_udc_request *req;
++
++			req = list_first_entry(&ep0->queue,
++					       struct vita_udc_request, queue);
++			if (req->req.length == 0)
++				vita_udc_done(ep0, req, 0);
++		}
++	}
++
++	if (stat & UDC_INT_EP0_BIT4) {
++		udc->ep0_int_mask |= 0x1000U;
++		vita_udc_write(udc, udc->ep0_int_mask | UDC_INT_EP0_BIT4,
++			       UDC_EP0_INT_CLEAR);
++	}
++
++	if (stat & UDC_INT_BUS_RESET) {
++		int i;
++
++		vita_udc_write(udc, UDC_INT_BUS_RESET, UDC_DEV_EP0_INT_STAT);
++		if (udc->is_vita1000) {
++			writel(BIT(24), udc->gpio0 + GPIO_SET_OFF);
++			(void)readl(udc->gpio0 + GPIO_LATCH_OFF);
++		}
++		udc->dev_addr = 0;
++		udc->gadget.speed = USB_SPEED_UNKNOWN;
++		for (i = 0; i < VITA_UDC_NUM_EPS; i++) {
++			udc->eps[i].halted = false;
++			vita_udc_nuke(&udc->eps[i], -ECONNRESET);
++		}
++		if (udc->driver) {
++			spin_unlock(&udc->lock);
++			usb_gadget_udc_reset(&udc->gadget, udc->driver);
++			spin_lock(&udc->lock);
++		}
++	}
++
++	if (stat & UDC_INT_SPEED_DONE) {
++		u32 spd;
++
++		vita_udc_write(udc, UDC_INT_SPEED_DONE, UDC_DEV_EP0_INT_STAT);
++		if (udc->is_vita1000) {
++			writel(BIT(24), udc->gpio0 + GPIO_CLEAR_OFF);
++			(void)readl(udc->gpio0 + GPIO_LATCH_OFF);
++		}
++		spd = vita_udc_read(udc, UDC_DEV_ADDR_SPEED) & 0x3000U;
++		udc->gadget.speed = (spd == 0x2000U) ? USB_SPEED_HIGH : USB_SPEED_FULL;
++		vita_udc_write(udc, 0xFFU, UDC_EP_INT_ENABLE);
++		dev_info(udc->dev, "usb%u enumerated: %s\n",
++			 udc->port, usb_speed_string(udc->gadget.speed));
++	}
++
++	if (stat & UDC_INT_SUSPEND_RESUME) {
++		vita_udc_write(udc, UDC_INT_SUSPEND_RESUME, UDC_DEV_EP0_INT_STAT);
++		if (vita_udc_read(udc, UDC_DEV_STAT) & UDC_DEV_STAT_SUSPENDED) {
++			vita_udc_write(udc, UDC_DEV_CTRL_SUSPEND_ACK, UDC_DEV_CTRL);
++			if (udc->driver && udc->driver->suspend) {
++				spin_unlock(&udc->lock);
++				udc->driver->suspend(&udc->gadget);
++				spin_lock(&udc->lock);
++			}
++		} else {
++			vita_udc_write(udc, UDC_DEV_CTRL_RESUME_ACK, UDC_DEV_CTRL);
++			udc->ep0_int_mask &= ~0x1000U;
++			vita_udc_write(udc, udc->ep0_int_mask | UDC_INT_EP0_BIT4,
++				       UDC_EP0_INT_CLEAR);
++			if (udc->driver && udc->driver->resume) {
++				spin_unlock(&udc->lock);
++				udc->driver->resume(&udc->gadget);
++				spin_lock(&udc->lock);
++			}
++		}
++	}
++
++	if (stat & UDC_INT_MISC_MASK)
++		vita_udc_write(udc, stat & UDC_INT_MISC_MASK, UDC_DEV_EP0_INT_STAT);
++
++	spin_unlock(&udc->lock);
++	return IRQ_HANDLED;
++}
++
++/* ------------------------------------------------------------------ */
++/* Gadget ops                                                          */
++/* ------------------------------------------------------------------ */
++
++static int vita_udc_get_frame(struct usb_gadget *g)
++{
++	return -EOPNOTSUPP;
++}
++
++static int vita_udc_pullup(struct usb_gadget *g, int is_on)
++{
++	struct vita_udc *udc = to_vita_udc(g);
++	unsigned long flags;
++
++	spin_lock_irqsave(&udc->lock, flags);
++	udc->pullup_on = !!is_on;
++	spin_unlock_irqrestore(&udc->lock, flags);
++
++	vita_udc_reconcile(udc);
++	return 0;
++}
++
++static int vita_udc_start(struct usb_gadget *g,
++			  struct usb_gadget_driver *driver)
++{
++	struct vita_udc *udc = to_vita_udc(g);
++	u32 mask = 0x3U << (4U * udc->port);
++	u32 reg;
++
++	mutex_lock(&udc->conn_mutex);
++	udc->driver = driver;
++	udc->gadget.dev.of_node = udc->dev->of_node;
++
++	/* Unmask VBUS rise/fall IRQ for this port */
++	reg = readl(udc->perv2 + PERV2_USB_VBUS_INT_MASK) & ~mask;
++	writel(reg, udc->perv2 + PERV2_USB_VBUS_INT_MASK);
++	mutex_unlock(&udc->conn_mutex);
++
++	return 0;
++}
++
++static int vita_udc_stop(struct usb_gadget *g)
++{
++	struct vita_udc *udc = to_vita_udc(g);
++	u32 mask = 0x3U << (4U * udc->port);
++	u32 reg;
++
++	mutex_lock(&udc->conn_mutex);
++	udc->pullup_on = false;
++
++	/* Mask VBUS IRQ for this port */
++	reg = readl(udc->perv2 + PERV2_USB_VBUS_INT_MASK) | mask;
++	writel(reg, udc->perv2 + PERV2_USB_VBUS_INT_MASK);
++
++	if (udc->hw_active)
++		vita_udc_hw_disconnect(udc);
++
++	udc->driver = NULL;
++	mutex_unlock(&udc->conn_mutex);
++
++	return 0;
++}
++
++static const struct usb_gadget_ops vita_udc_gadget_ops = {
++	.get_frame	= vita_udc_get_frame,
++	.pullup		= vita_udc_pullup,
++	.udc_start	= vita_udc_start,
++	.udc_stop	= vita_udc_stop,
++};
++
++/* ------------------------------------------------------------------ */
++/* Platform driver probe / remove / shutdown                           */
++/* ------------------------------------------------------------------ */
++
++static void vita_udc_init_eps(struct vita_udc *udc)
++{
++	int i;
++
++	INIT_LIST_HEAD(&udc->gadget.ep_list);
++
++	for (i = 0; i < VITA_UDC_NUM_EPS; i++) {
++		struct vita_udc_ep *ep = &udc->eps[i];
++
++		ep->udc = udc;
++		ep->num = i;
++		ep->ep.ops = &vita_udc_ep_ops;
++		INIT_LIST_HEAD(&ep->queue);
++
++		if (i == 0) {
++			strscpy(ep->name, "ep0", sizeof(ep->name));
++			ep->ep.name = ep->name;
++			ep->ep.caps = (struct usb_ep_caps)USB_EP_CAPS(
++				USB_EP_CAPS_TYPE_CONTROL, USB_EP_CAPS_DIR_ALL);
++			usb_ep_set_maxpacket_limit(&ep->ep, VITA_UDC_EP0_MAXPKT);
++			ep->ep.maxpacket = VITA_UDC_EP0_MAXPKT;
++			ep->enabled = true;
++			udc->gadget.ep0 = &ep->ep;
++		} else {
++			ep->is_in = (i & 1) != 0;
++			snprintf(ep->name, sizeof(ep->name), "ep%d%s",
++				 i, ep->is_in ? "in" : "out");
++			ep->ep.name = ep->name;
++			if (ep->is_in)
++				ep->ep.caps = (struct usb_ep_caps)USB_EP_CAPS(
++					USB_EP_CAPS_TYPE_ALL, USB_EP_CAPS_DIR_IN);
++			else
++				ep->ep.caps = (struct usb_ep_caps)USB_EP_CAPS(
++					USB_EP_CAPS_TYPE_ALL, USB_EP_CAPS_DIR_OUT);
++			usb_ep_set_maxpacket_limit(&ep->ep,
++						   (i <= 2) ? 1024 : 512);
++			ep->ep.maxpacket = (i <= 2) ? 1024 : 512;
++			ep->descs = udc->dma_pool + (i - 1) * 2;
++			ep->descs_dma = udc->dma_pool_phys +
++					(i - 1) * 2 * sizeof(struct vita_udc_dma_desc);
++			list_add_tail(&ep->ep.ep_list, &udc->gadget.ep_list);
++		}
++	}
++}
++
++static int vita_udc_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct vita_udc *udc;
++	size_t pool_sz;
++	u32 mask;
++	int ret;
++
++	udc = devm_kzalloc(dev, sizeof(*udc), GFP_KERNEL);
++	if (!udc)
++		return -ENOMEM;
++
++	udc->dev = dev;
++	spin_lock_init(&udc->lock);
++	mutex_init(&udc->conn_mutex);
++	INIT_WORK(&udc->vbus_work, vita_udc_vbus_work_fn);
++
++	udc->port = 2;
++	of_property_read_u32(dev->of_node, "vita,usb-port", &udc->port);
++	udc->is_vita1000 = of_machine_is_compatible("sony,vita1000");
++
++	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
++	if (ret)
++		return ret;
++
++	udc->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(udc->base))
++		return PTR_ERR(udc->base);
++
++	/* Shared regions must use non-exclusive devm_ioremap() */
++	udc->misc = devm_ioremap(dev, VITA_PERV_MISC_PA, 0x1000);
++	udc->reset = devm_ioremap(dev, VITA_PERV_RESET_PA, 0x1000);
++	udc->gate = devm_ioremap(dev, VITA_PERV_GATE_PA, 0x1000);
++	udc->perv2 = devm_ioremap(dev, VITA_PERV2_PA, 0x1000);
++	udc->gpio0 = devm_ioremap(dev, VITA_GPIO0_PA, 0x1000);
++	udc->gpio1 = devm_ioremap(dev, VITA_GPIO1_PA, 0x1000);
++	if (!udc->misc || !udc->reset || !udc->gate || !udc->perv2 ||
++	    !udc->gpio0 || !udc->gpio1)
++		return -ENOMEM;
++
++	pool_sz = VITA_UDC_NUM_DMA_EPS * 2 * sizeof(struct vita_udc_dma_desc);
++	udc->dma_pool = dmam_alloc_coherent(dev, pool_sz, &udc->dma_pool_phys,
++					    GFP_KERNEL);
++	if (!udc->dma_pool)
++		return -ENOMEM;
++
++	udc->irq_ep0 = platform_get_irq_byname(pdev, "ep0");
++	udc->irq_ep = platform_get_irq_byname(pdev, "ep");
++	udc->irq_phy = platform_get_irq_byname(pdev, "phy");
++	udc->irq_vbus = platform_get_irq_byname(pdev, "vbus");
++	if (udc->irq_ep0 < 0 || udc->irq_ep < 0 ||
++	    udc->irq_phy < 0 || udc->irq_vbus < 0)
++		return -ENXIO;
++
++	/* Mask VBUS IRQ for this port until gadget driver starts */
++	mask = 0x3U << (4U * udc->port);
++	writel(readl(udc->perv2 + PERV2_USB_VBUS_INT_MASK) | mask,
++	       udc->perv2 + PERV2_USB_VBUS_INT_MASK);
++	writel(mask, udc->perv2 + PERV2_USB_VBUS_INT_STAT);
++
++	udc->gadget.ops = &vita_udc_gadget_ops;
++	udc->gadget.name = "vita-udc";
++	udc->gadget.max_speed = USB_SPEED_HIGH;
++	udc->gadget.speed = USB_SPEED_UNKNOWN;
++	udc->gadget.quirk_ep_out_aligned_size = false;
++	vita_udc_init_eps(udc);
++
++	ret = devm_request_irq(dev, udc->irq_ep0, vita_udc_ep0_irq,
++			       IRQF_NO_AUTOEN, "vita-udc-ep0", udc);
++	if (ret)
++		return ret;
++
++	ret = devm_request_irq(dev, udc->irq_ep, vita_udc_ep_irq,
++			       IRQF_NO_AUTOEN, "vita-udc-ep", udc);
++	if (ret)
++		return ret;
++
++	ret = devm_request_irq(dev, udc->irq_phy, vita_udc_phy_irq,
++			       0, "vita-udc-phy", udc);
++	if (ret)
++		return ret;
++
++	ret = devm_request_irq(dev, udc->irq_vbus, vita_udc_vbus_irq,
++			       0, "vita-udc-vbus", udc);
++	if (ret)
++		return ret;
++
++	platform_set_drvdata(pdev, udc);
++
++	ret = usb_add_gadget_udc(dev, &udc->gadget);
++	if (ret) {
++		dev_err(dev, "failed to register UDC: %d\n", ret);
++		return ret;
++	}
++
++	dev_info(dev, "PlayStation Vita Kermit UDC ready on usb%u (%s)\n",
++		 udc->port, udc->is_vita1000 ? "Vita 1000" : "Vita 2000");
++	return 0;
++}
++
++static void vita_udc_remove(struct platform_device *pdev)
++{
++	struct vita_udc *udc = platform_get_drvdata(pdev);
++	u32 mask = 0x3U << (4U * udc->port);
++
++	writel(readl(udc->perv2 + PERV2_USB_VBUS_INT_MASK) | mask,
++	       udc->perv2 + PERV2_USB_VBUS_INT_MASK);
++	cancel_work_sync(&udc->vbus_work);
++
++	usb_del_gadget_udc(&udc->gadget);
++
++	mutex_lock(&udc->conn_mutex);
++	if (udc->hw_active)
++		vita_udc_hw_disconnect(udc);
++	mutex_unlock(&udc->conn_mutex);
++}
++
++static void vita_udc_shutdown(struct platform_device *pdev)
++{
++	struct vita_udc *udc = platform_get_drvdata(pdev);
++	u32 mask = 0x3U << (4U * udc->port);
++
++	writel(readl(udc->perv2 + PERV2_USB_VBUS_INT_MASK) | mask,
++	       udc->perv2 + PERV2_USB_VBUS_INT_MASK);
++
++	mutex_lock(&udc->conn_mutex);
++	udc->pullup_on = false;
++	if (udc->hw_active)
++		vita_udc_hw_disconnect(udc);
++	mutex_unlock(&udc->conn_mutex);
++}
++
++static const struct of_device_id vita_udc_of_match[] = {
++	{ .compatible = "vita,udc" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, vita_udc_of_match);
++
++static struct platform_driver vita_udc_driver = {
++	.probe		= vita_udc_probe,
++	.remove		= vita_udc_remove,
++	.shutdown	= vita_udc_shutdown,
++	.driver		= {
++		.name		= "vita-udc",
++		.of_match_table	= vita_udc_of_match,
++	},
++};
++module_platform_driver(vita_udc_driver);
++
++MODULE_DESCRIPTION("Sony PlayStation Vita USB 2.0 Device Controller (Kermit UDC)");
++MODULE_LICENSE("GPL");

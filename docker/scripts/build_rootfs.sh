@@ -78,6 +78,7 @@ if [ -d "${TOOLS_DIR}" ]; then
     chmod +x "${ROOTFS_OVERLAY}/usr/bin/vita-alpine-services" 2>/dev/null || true
     chmod +x "${ROOTFS_OVERLAY}/usr/bin/vita-hw-probe" 2>/dev/null || true
     chmod +x "${ROOTFS_OVERLAY}/usr/bin/vita-motion-test" 2>/dev/null || true
+    chmod +x "${ROOTFS_OVERLAY}/usr/bin/vita-usb-gadget" 2>/dev/null || true
     chmod +x "${ROOTFS_OVERLAY}/usr/share/udhcpc/default.script.d/"* 2>/dev/null || true
     echo "Tools compiled and staged to ${ROOTFS_OVERLAY}/usr/bin/"
 fi

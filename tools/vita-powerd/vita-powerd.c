@@ -539,6 +539,11 @@ static void scan_input_devices(void) {
             snprintf(name, sizeof(name), "event%d", i);
         }
 
+        if (strstr(name, "Motion Sensors") != NULL) {
+            close(fd);
+            continue;
+        }
+
         g_devs[g_num_devs].fd = fd;
         g_devs[g_num_devs].index = i;
         snprintf(g_devs[g_num_devs].name, sizeof(g_devs[g_num_devs].name), "%s", name);
